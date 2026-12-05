@@ -1,0 +1,36 @@
+import { beforeEach, expect, it, vi } from "vitest";
+import { invoke } from "@tauri-apps/api/core";
+import { safeError, tasksApi } from "./tasks";
+
+vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
+beforeEach(() => vi.mocked(invoke).mockReset());
+const task = {
+  id: "00000000-0000-4000-8000-000000000001",
+  title: "literal <script>text</script>", createdAt: "2026-12-05T18:00:00.000Z", revision: 1,
+};
+it("rejects malformed and success-shaped transport responses", async () => {
+  for (const response of [null, { tasks: [{}] }, { tasks: [task, task] }, { tasks: [{ ...task, revision: 1e20 }] }]) {
+    vi.mocked(invoke).mockResolvedValueOnce(response);
+    await expect(tasksApi.list()).rejects.toMatchObject({ code: "TRANSPORT_ERROR" });
+  }
+  vi.mocked(invoke).mockResolvedValueOnce({ task: { ...task, id: crypto.randomUUID() }, replayed: false });
+  await expect(tasksApi.create({ captureId: task.id, title: task.title })).rejects.toMatchObject({ writeOutcome: "unknown" });
+});
+it("retains canonical typed results and sanitizes raw rejections", async () => {
+  vi.mocked(invoke).mockResolvedValueOnce({ tasks: [task] });
+  expect(await tasksApi.list()).toEqual([task]);
+  expect(JSON.stringify(safeError("SQL contains private title", true))).not.toContain("private title");
+  expect(safeError({ code: "constructor", diagnosticId: task.id, writeOutcome: "unknown" }, true).code).toBe("TRANSPORT_ERROR");
+});
+it("preserves a native known-failure envelope and only allowlisted diagnostics", async () => {
+  const native = {
+    code: "DATABASE_BUSY", diagnosticId: task.id, writeOutcome: "notCommitted",
+    details: { databasePath: "C:\\disposable\\cue.sqlite3", rawSql: "private task title" },
+  };
+  vi.mocked(invoke).mockRejectedValueOnce(native);
+  await expect(tasksApi.create({ captureId: task.id, title: task.title })).rejects.toMatchObject({
+    code: "DATABASE_BUSY", writeOutcome: "notCommitted",
+    details: { databasePath: "C:\\disposable\\cue.sqlite3" },
+  });
+  expect(JSON.stringify(safeError(native, true))).not.toContain("private task title");
+});

@@ -1,0 +1,13 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "main",
+  "description": "Local Inbox commands and guarded close for the main webview only",
+  "windows": ["main"],
+  "permissions": [
+    "allow-list-tasks",
+    "allow-create-task",
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "core:window:allow-destroy"
+  ]
+}

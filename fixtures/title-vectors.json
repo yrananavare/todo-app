@@ -1,0 +1,13 @@
+[
+  {"raw":"  Draft the packing list  ","title":"Draft the packing list"},
+  {"raw":"\u0085\u00a0\u1680\u2003\u2028\u2029\u202f\u205f\u3000","code":"TITLE_EMPTY"},
+  {"raw":"\u0085Hello\u3000","title":"Hello"},
+  {"raw":"\ufeffHello\ufeff","title":"\ufeffHello\ufeff"},
+  {"raw":"First\nSecond","code":"TITLE_CONTROL_CHARACTER"},
+  {"raw":"Hello\u0000world","code":"TITLE_CONTROL_CHARACTER"},
+  {"raw":"Hello\u007fworld","code":"TITLE_CONTROL_CHARACTER"},
+  {"raw":"Hello\u0085world","code":"TITLE_CONTROL_CHARACTER"},
+  {"raw":"Hello\u2028world","code":"TITLE_CONTROL_CHARACTER"},
+  {"raw":"Hello\u2029world","code":"TITLE_CONTROL_CHARACTER"},
+  {"raw":"📝 é مرحبا  <script>alert(1)</script>","title":"📝 é مرحبا  <script>alert(1)</script>"}
+]

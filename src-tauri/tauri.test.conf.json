@@ -1,0 +1,13 @@
+{
+  "identifier": "local.cue.desktop.acceptance",
+  "app": {
+    "windows": [{
+      "label": "main",
+      "title": "Cue (Acceptance)",
+      "width": 1024,
+      "height": 768,
+      "minWidth": 640,
+      "minHeight": 480
+    }]
+  }
+}

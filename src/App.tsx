@@ -1,0 +1,221 @@
+import { useEffect, useRef, useState } from "react";
+import { CloseGuard } from "./components/CloseGuard";
+import { TaskList } from "./components/TaskList";
+import { messages, safeError, tasksApi, type AppError, type CreateRequest, type Task } from "./lib/tasks";
+import { normalizeTitle, titleError, type TitleCode } from "./lib/title";
+import { windowApi } from "./lib/window";
+import "./styles.css";
+
+type Attempt = { request: CreateRequest; unresolved: boolean };
+type Model = {
+  tasks: Task[] | null;
+  ready: boolean;
+  draft: string;
+  busy: "load" | "save" | null;
+  attempt: Attempt | null;
+  error: AppError | null;
+  errorOperation: "read" | "write";
+  validation: TitleCode | null;
+  status: string;
+  closeDialog: boolean;
+  windowError: AppError | null;
+  windowReady: boolean;
+};
+const hardStops = new Set(["SCHEMA_TOO_NEW", "SCHEMA_UNRECOGNIZED", "DATABASE_CORRUPT", "DATABASE_INVALID_DATA"]);
+const initial: Model = {
+  tasks: null, ready: false, draft: "", busy: null, attempt: null,
+  error: null, errorOperation: "read", validation: null, status: "",
+  closeDialog: false, windowError: null, windowReady: false,
+};
+
+export default function App() {
+  const [model, setModel] = useState<Model>(initial);
+  const current = useRef(model);
+  const input = useRef<HTMLInputElement>(null);
+  const composing = useRef(false);
+  const operation = useRef(0);
+  const mounted = useRef(false);
+  const update = (patch: Partial<Model>) => {
+    current.current = { ...current.current, ...patch };
+    setModel(current.current);
+  };
+  const focusCapture = () => { if (!current.current.closeDialog) input.current?.focus(); };
+  const close = async () => {
+    try { await windowApi.close(); }
+    catch (error: unknown) { update({ windowError: safeError(error, false), closeDialog: false }); }
+  };
+  const requestClose = () => {
+    const state = current.current;
+    if (state.draft || state.attempt || state.busy === "save") update({ closeDialog: true });
+    else void close();
+  };
+  const load = async () => {
+    if (current.current.busy || current.current.attempt?.unresolved) return;
+    const token = ++operation.current;
+    update({ busy: "load", status: "", error: null });
+    try {
+      const tasks = await tasksApi.list();
+      if (!mounted.current || token !== operation.current) return;
+      update({ tasks, ready: true, busy: null, error: null, status: "Your Inbox is up to date." });
+      focusCapture();
+    } catch (error: unknown) {
+      if (!mounted.current || token !== operation.current) return;
+      update({ busy: null, ready: false, error: safeError(error, false), errorOperation: "read" });
+    }
+  };
+  useEffect(() => {
+    mounted.current = true;
+    let unlisten: (() => void) | undefined;
+    let disposed = false;
+    void windowApi.onClose(requestClose).then(stop => {
+      if (disposed) { stop(); return; }
+      unlisten = stop;
+      update({ windowReady: true });
+    }).catch((error: unknown) => {
+      if (!disposed) update({ windowError: safeError(error, false) });
+    });
+    void load();
+    const keyboard = (event: KeyboardEvent) => {
+      if (event.ctrlKey && !event.altKey && event.key.toLowerCase() === "n" && !current.current.closeDialog) {
+        event.preventDefault();
+        input.current?.focus();
+      }
+    };
+    document.addEventListener("keydown", keyboard);
+    return () => {
+      disposed = true;
+      mounted.current = false;
+      operation.current++;
+      current.current = { ...current.current, busy: null, windowReady: false };
+      unlisten?.();
+      document.removeEventListener("keydown", keyboard);
+    };
+  }, []);
+
+  const submit = async () => {
+    const state = current.current;
+    if (state.busy || composing.current || !state.windowReady || state.windowError) return;
+    if (!state.ready && !state.attempt?.unresolved) return;
+    if (state.error && hardStops.has(state.error.code)) return;
+    const validation = titleError(state.draft);
+    if (validation) {
+      update({ validation, status: "" });
+      focusCapture();
+      return;
+    }
+    const title = normalizeTitle(state.draft);
+    const attempt = state.attempt ?? {
+      request: { captureId: crypto.randomUUID(), title }, unresolved: false,
+    };
+    const token = ++operation.current;
+    update({ attempt, draft: attempt.request.title, busy: "save", validation: null, error: null, status: "" });
+    try {
+      const response = await tasksApi.create(attempt.request);
+      if (!mounted.current || token !== operation.current) return;
+      const rows = current.current.tasks ?? [];
+      // A replay already in the snapshot keeps its insertion position.
+      const tasks = rows.some(task => task.id === response.task.id)
+        ? rows.map(task => task.id === response.task.id ? response.task : task)
+        : [response.task, ...rows];
+      update({ tasks, ready: true, draft: "", attempt: null, busy: null, error: null, status: "Task saved on this device." });
+      focusCapture();
+    } catch (value: unknown) {
+      if (!mounted.current || token !== operation.current) return;
+      const error = safeError(value, true);
+      const unresolved = attempt.unresolved || error.writeOutcome !== "notCommitted";
+      update({
+        busy: null, attempt: { ...attempt, unresolved }, error, errorOperation: "write",
+        ready: hardStops.has(error.code) ? false : current.current.ready,
+      });
+    }
+  };
+  const changeDraft = (draft: string) => {
+    const state = current.current;
+    if (state.busy === "save" || state.attempt?.unresolved) return;
+    const attempt = state.attempt?.request.title === normalizeTitle(draft) ? state.attempt : null;
+    update({ draft, attempt, validation: null, status: "", error: state.errorOperation === "write" && state.ready ? null : state.error });
+  };
+  const uncertain = Boolean(model.attempt?.unresolved);
+  const frozen = model.busy === "save" || uncertain;
+  const count = Array.from(normalizeTitle(model.draft)).length;
+  const blocked = model.error !== null && hardStops.has(model.error.code);
+  const canSave = model.windowReady && !model.busy && !blocked && (model.ready || uncertain) && !model.windowError;
+  const error = model.error;
+  const closeKind = model.busy === "save" ? "saving" : uncertain ? "uncertain" : model.draft ? "draft" : "saved";
+
+  return <>
+    <main className="app-body">
+      <div className="brand-row"><strong className="brand">Cue</strong><span className="local-badge">On this device</span></div>
+      <header className="page-heading"><h1>Inbox</h1><p>A place for what comes next.</p></header>
+      {model.windowError && <section className="notice">
+        <p role="alert">Cue couldn't prepare or close its window safely. Reopen Cue before capturing tasks.</p>
+        <p>Diagnostic ID: {model.windowError.diagnosticId}</p>
+      </section>}
+      {error && <section className={`notice ${uncertain || model.tasks ? "warning" : ""}`}>
+        <div role="alert">
+          <h2>{uncertain ? "We couldn't confirm the save." : model.errorOperation === "write"
+            ? "Couldn't save this task. Your draft is still here."
+            : model.tasks ? "Couldn't refresh your Inbox. Showing the last successful load."
+            : "Your Inbox couldn't be opened."}</h2>
+          <p>{messages[error.code]}</p>
+          {uncertain && <p>Retry safely checks this capture before adding another. Keep this draft unchanged until the result is confirmed.</p>}
+          {blocked && <p>{error.code === "SCHEMA_TOO_NEW" ? "Update Cue. This version won't downgrade or reset your data."
+            : "Preserve the data folder and sidecar files before recovery. Cue won't replace it with an empty Inbox."}</p>}
+        </div>
+        {!blocked && model.errorOperation === "read" && !uncertain &&
+          <button disabled={!!model.busy} onClick={() => void load()}>{model.tasks ? "Retry refresh" : "Retry"}</button>}
+        <details><summary>Technical details</summary>
+          <dl><dt>Code</dt><dd>{error.code}</dd><dt>Write outcome</dt><dd>{uncertain ? "unknown" : error.writeOutcome}</dd>
+            <dt>Diagnostic ID</dt><dd>{error.diagnosticId}</dd>
+            {error.details?.databasePath && <><dt>Data location</dt><dd>{error.details.databasePath}</dd></>}
+            {error.details?.foundSchemaVersion !== undefined && <><dt>Found schema</dt><dd>{error.details.foundSchemaVersion}</dd></>}
+            {error.details?.supportedSchemaVersion !== undefined && <><dt>Supported schema</dt><dd>{error.details.supportedSchemaVersion}</dd></>}
+          </dl>
+        </details>
+      </section>}
+      <form className="capture" aria-busy={model.busy === "save"}
+        onSubmit={event => { event.preventDefault(); void submit(); }}>
+        <label htmlFor="task-title">Task title</label>
+        <div className="capture-line">
+          <input id="task-title" ref={input} value={model.draft} placeholder="What do you need to do?"
+            autoComplete="off" dir="auto" readOnly={frozen}
+            disabled={model.tasks === null && !model.ready && !uncertain}
+            aria-invalid={!!model.validation} aria-describedby="title-help counter field-error"
+            onChange={event => changeDraft(event.target.value)}
+            onCompositionStart={() => { composing.current = true; }}
+            onCompositionEnd={() => { composing.current = false; }}
+            onKeyDown={event => {
+              if (event.key === "Enter" && (event.nativeEvent.isComposing || composing.current || event.keyCode === 229))
+                event.preventDefault();
+            }}
+            onPaste={event => {
+              if (frozen) return;
+              const element = event.currentTarget;
+              const candidate = model.draft.slice(0, element.selectionStart ?? 0) +
+                event.clipboardData.getData("text") + model.draft.slice(element.selectionEnd ?? model.draft.length);
+              const code = titleError(candidate);
+              if (code === "TITLE_CONTROL_CHARACTER" || code === "TITLE_INVALID_UNICODE") {
+                event.preventDefault();
+                update({ validation: code, status: "" });
+              }
+            }} />
+          <button className="primary" type="submit" disabled={!canSave}>
+            {model.busy === "save" ? "Saving..." : model.attempt ? "Retry save" : "Add task"}
+          </button>
+        </div>
+        <div className="input-meta"><p id="title-help">Only added tasks are saved.</p><span id="counter" className={count > 240 ? "over" : ""}>{count} / 240</span></div>
+        <p id="field-error" className="field-error" role={model.validation ? "alert" : undefined}>{model.validation ? messages[model.validation] : ""}</p>
+      </form>
+      <p className="save-status" role="status">{model.busy === "save" ? "Saving..." : model.status}</p>
+      {model.busy === "load" && <p role="status">{model.tasks ? "Refreshing your Inbox..." : "Opening your Inbox..."}</p>}
+      {model.tasks !== null && <section aria-labelledby="list-title" aria-busy={model.busy === "load"}>
+        <div className="list-heading"><h2 id="list-title">Captured tasks <span className="task-count">{model.tasks.length}</span></h2>
+          <button disabled={!!model.busy || uncertain || blocked} onClick={() => void load()}>Refresh</button></div>
+        <TaskList tasks={model.tasks} />
+      </section>}
+      <footer className="app-footer"><p>Stored on this device. No account or AI needed.</p><span><kbd>Ctrl</kbd> + <kbd>N</kbd> to capture</span></footer>
+    </main>
+    {model.closeDialog && <CloseGuard kind={closeKind}
+      onCancel={() => update({ closeDialog: false })} onConfirm={() => void close()} />}
+  </>;
+}
