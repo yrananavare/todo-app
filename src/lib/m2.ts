@@ -6,7 +6,7 @@ export type Status = "todo" | "in_progress" | "done";
 export type Importance = "none" | "low" | "medium" | "high";
 export type View = "inbox" | "all" | "upcoming" | "project" | "completed" | "archived" | "trash";
 export type Sort = "newest" | "oldest" | "due" | "importance" | "title";
-export type DueFilter = "any" | "overdue" | "today" | "next_seven" | "later" | "none";
+export type DueFilter = "any" | "overdue" | "past" | "today" | "future" | "next_seven" | "later" | "none";
 export type ChecklistItem = { id: string; title: string; completed: boolean };
 export type EditableTask = {
   title: string; notes: string; status: Status; importance: Importance;
@@ -27,7 +27,7 @@ export type Catalog = { epoch: string; generation: number; projects: Group[]; ta
 export type Detail = { epoch: string; generation: number; task: TaskDetail; catalog: Catalog };
 export type Query = {
   view: View; projectId: string | null; search: string; status: Status | null;
-  importance: Importance | null; filterProjectId: string | null; tagId: string | null;
+  importance: Importance | null; filterProjectId: string | null; tagIds: string[];
   due: DueFilter; sort: Sort; cursor: string | null;
 };
 export type Totals = {
@@ -250,7 +250,7 @@ const queryRequest = (request: Query) => ({
     view: request.view, projectId: request.projectId, query: request.search,
     filters: { statuses: request.status ? [request.status] : [], importances: request.importance ? [request.importance] : [],
       projectIds: request.filterProjectId && request.filterProjectId !== "none" ? [request.filterProjectId] : [],
-      noProject: request.filterProjectId === "none", tagIds: request.tagId ? [request.tagId] : [], due: request.due },
+      noProject: request.filterProjectId === "none", tagIds: [...request.tagIds], due: request.due },
     sort: request.sort, cursor: request.cursor,
 });
 type WireBrowse = { page: Page; catalog: Catalog; detail: TaskDetail | null };

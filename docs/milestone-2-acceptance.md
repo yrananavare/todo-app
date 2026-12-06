@@ -5,7 +5,8 @@ The original integrated baseline passed 78 frontend/safety tests and 54 Rust
 tests (one additional profile is explicitly ignored by default and was run
 separately). The combined-read follow-up passes 53 focused frontend/authority
 tests and four file-backed read/cursor regressions, plus production builds and
-strict Rust linting. The optimized isolated native evidence and separate reopen
+strict Rust linting. The subsequent browse-filter conformance correction passes
+65 focused frontend tests and TypeScript/Vite checks. The optimized isolated native evidence and separate reopen
 pass the covered functional flows below. Mocked UI and
 browser prototypes are not counted as native evidence. The specified x64
 performance baseline and manual Windows gates remain open.
@@ -23,7 +24,7 @@ design's 40 requirements and 32 scenarios remain the full selected scope.
 | R06-R07 | `Groups.tsx`; native normalization/conflict/referential tests and native create/rename/assign/remove flow |
 | R08 | Aggregate checklist edit/reorder/remove with keyboard focus preservation, explicit completion/reopen confirmation; focused Done checklist regressions |
 | R09-R10 | Native composite completion, archive, Trash, Undo, unarchive and exact task state after restart; file-backed lifecycle tests |
-| R11-R14 | Native exact predicates/Unicode/composed-filter tests, every sort reaching all 1,001 records exactly once, and native 10,000-row pagination |
+| R11-R14 | Native exact predicates/Unicode/composed-filter tests, every sort reaching all 1,001 records exactly once, native 10,000-row pagination, and frontend multi-tag/contextual deadline/status conformance regressions |
 | R15-R17 | Separate capture/editor drafts, safe modal/window close, revision comparison/reapply, exact-intent mutation gate and receipt checks; pending/uncertain/delayed read regressions |
 | R18-R19 | Native Save/export/cancellation, explicit Archived Done/Trash/checklist export, SHA-256 verification and exact full-graph roundtrip; file-backed atomic publication failure test |
 | R20-R24 | Strict parser/plans/transactions; real Open-selected merge with explicit taxonomy/task conflicts and absent-local preservation, then 10,000-task replace |
@@ -36,6 +37,44 @@ design's 40 requirements and 32 scenarios remain the full selected scope.
 | R39-R40 | README commands/storage/recovery; `backup-format.md`; this evidence register; later milestones explicitly excluded |
 
 IDs in this table abbreviate `M2-R01` through `M2-R40`.
+
+## Section 4 browse-filter conformance
+
+The frontend `Query` uses a typed `tagIds` collection, passed intact as the
+existing native tag-array filter by both standalone and combined reads. Browse
+offers labelled checkboxes in a bounded, scrollable fieldset explicitly stating
+**any selected tag**. Unchecking removes one selection; removed taxonomy entries
+remain explicitly clearable rather than becoming hidden filters. Filter counts,
+empty states, independent Clear search/Clear filters, combined clearing, and view
+navigation use the collection. Native OR-within-tags, AND-between-dimensions,
+authoritative matching totals, snapshot identity and cursor guards are unchanged.
+
+Inbox and Upcoming offer Todo/In progress only; Completed displays a disabled
+**Done only** status control with an explanation. All tasks, projects, Archived
+and Trash retain all applicable statuses. View changes reset filters, and query
+scope changes remove incompatible status selections.
+
+Live scopes offer **Overdue (open)**; Completed, Archived and Trash offer
+**Past deadline** instead. All scopes expose future deadlines and retain today,
+next-seven-day, later and no-deadline choices. Active filter summaries use these
+labels. Past deadlines on archived, trashed or Done rows are historical, not
+active overdue commitments. Search all tasks preserves compatible filters but
+clears a historical past-deadline filter when moving to the live All tasks scope,
+so no unavailable menu value remains selected.
+
+Validation for this correction: `src\App.test.tsx` and `src\lib\m2.test.ts`
+passed 65 tests using Vitest with two workers; `npm.cmd run typecheck` and
+`npm.cmd run build` passed. `npm.cmd run native:build` also produced the optimized
+normal executable with the corrected frontend assets; it was not launched.
+Regressions cover two-tag payloads, selection/removal,
+OR tags composed with importance, authoritative matching counts, independent and
+combined clearing, every view's status/deadline controls (including projects),
+scope transitions, and archived/Trash/Done deadline wording. Mocked UI results
+are not native evidence. Native predicates, storage and wire contracts did not
+change; Rust suites and native profiling were not repeated for this UI-only
+correction. The measurements below belong to the shared-snapshot follow-up,
+not a new measurement of these controls. Existing datasets and evidence remain
+intact; x64 and manual native acceptance gates remain open.
 
 ## Acceptance scenario register
 
@@ -51,8 +90,8 @@ IDs in this table abbreviate `M2-R01` through `M2-R40`.
 | T08 | Frontend reorder/focus and Done-reopen tests; native composite completion passed; file-backed aggregate revision/rules covered |
 | T09 | Native archive/Trash preserve notes, completion, groups and checklist |
 | T10 | Native Undo preserves archived Done state, then unarchive survives restart; file-backed restore rules covered |
-| T11 | Exact native view/filter/count tests; 10,000-task native paging and separate reopen passed |
-| T12 | Native literal Unicode/filter tests and submitted-search usable-render measurements; frontend debounce/clear coverage |
+| T11 | Exact native view/filter/count tests; 10,000-task native paging and separate reopen passed; frontend multi-tag counts and contextual status/deadline controls covered |
+| T12 | Native literal Unicode/filter tests and submitted-search usable-render measurements; frontend debounce, independent clearing and two-tag composed-filter coverage |
 | T13 | Every sort reaches all 1,001 records once in Rust; native 10,000-row paging and final 10,105-record reopen passed |
 | T14 | Dirty navigation, IME, pending/uncertain close and safe focus: frontend coverage; complete keyboard native checks open |
 | T15 | Revision/epoch conflict and explicit reviewed reapply: frontend and file-backed native coverage |

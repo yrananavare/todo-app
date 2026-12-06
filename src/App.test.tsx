@@ -16,15 +16,18 @@ const now = "2026-12-06T12:00:00.000Z";
 const saved: TaskDetail = { id: "00000000-0000-4000-8000-000000000001", title: "Already saved", notes: "",
   revision: 1, captureOrder: 1, createdAt: now, updatedAt: now, status: "todo", importance: "none", dueOn: null,
   projectId: null, tagIds: [], subtasks: [], completedAt: null, archivedAt: null, trashedAt: null };
+const group = (id: string, name: string): Group => ({ id, name, revision: 1, createdAt: now, updatedAt: now,
+  affectedTasks: 2, openTasks: 2, completedTasks: 0 });
 let records: TaskDetail[];
 let generation: number;
 let projects: Group[];
+let tags: Group[];
 let closeRequest: () => void;
 const summary = (task: TaskDetail): TaskSummary => {
   const { notes: _notes, subtasks, ...rest } = task;
   return { ...rest, subtaskCount: subtasks.length, completedSubtaskCount: subtasks.filter(s => s.completed).length };
 };
-const catalog = (): Catalog => ({ epoch, generation, projects, tags: [] });
+const catalog = (): Catalog => ({ epoch, generation, projects, tags });
 const page = (tasks = records) => ({ epoch, generation, localDate: "2026-12-06", tasks: tasks.map(summary),
   total: tasks.length, viewTotals: { inbox: tasks.length, all: tasks.length, upcoming: 0, completed: 0, archived: 0, trash: 0, projects: {} }, nextCursor: null });
 const detail = (task = records[0]): Detail => ({ epoch, generation, task, catalog: catalog() });
@@ -36,7 +39,7 @@ const ackFor = (intent: Mutation): Ack => ({ ...intent.request.context, resultEp
 const failure = (code: AppError["code"], writeOutcome: AppError["writeOutcome"]): AppError => ({ code, writeOutcome, diagnosticId: crypto.randomUUID() });
 beforeEach(() => {
   vi.clearAllMocks();
-  records = [{ ...saved, subtasks: [] }]; generation = 1; projects = [];
+  records = [{ ...saved, subtasks: [] }]; generation = 1; projects = []; tags = [];
   vi.mocked(m2Api.browse).mockReset().mockImplementation(async (_query, detailId) => browse(records, detailId));
   vi.mocked(m2Api.detail).mockReset().mockImplementation(async id => detail(records.find(t => t.id === id)!));
   vi.mocked(m2Api.mutate).mockReset().mockImplementation(async intent => {
@@ -62,6 +65,119 @@ const open = async (user: ReturnType<typeof userEvent.setup>) => {
   await user.click(screen.getByRole("button", { name: saved.title }));
   return screen.findByLabelText("Title");
 };
+
+it("selects any of multiple tags, removes selections, renders matching counts and clears independently", async () => {
+  const alpha = "00000000-0000-4000-8000-000000000010";
+  const beta = "00000000-0000-4000-8000-000000000011";
+  tags = [group(alpha, "Alpha"), group(beta, "Beta")];
+  records = [{ ...saved, tagIds: [alpha], importance: "high" },
+    { ...saved, id: beta, title: "Beta task", tagIds: [beta], importance: "high" },
+    { ...saved, id: alpha, title: "Both tags, low importance", tagIds: [alpha, beta], importance: "low" }];
+  vi.mocked(m2Api.browse).mockImplementation(async (query, detailId) => browse(records.filter(task =>
+    (!query.tagIds.length || task.tagIds.some(id => query.tagIds.includes(id))) &&
+    (!query.importance || task.importance === query.importance) &&
+    (!query.search || task.title.includes(query.search))), detailId));
+  const { user } = await start();
+  const filters = within(screen.getByRole("group", { name: "Tags (any selected tag)" }));
+  await user.click(filters.getByRole("checkbox", { name: "Alpha" }));
+  await screen.findByRole("heading", { name: "2 matching tasks" });
+  await user.selectOptions(screen.getByLabelText("Importance"), "high");
+  await screen.findByRole("heading", { name: "1 matching tasks" });
+  await user.click(filters.getByRole("checkbox", { name: "Beta" }));
+  await screen.findByRole("heading", { name: "2 matching tasks" });
+  expect(m2Api.browse).toHaveBeenLastCalledWith(expect.objectContaining({ tagIds: [alpha, beta], importance: "high", cursor: null }), null);
+  expect(filters.getByRole("checkbox", { name: "Alpha" })).toBeChecked();
+  expect(filters.getByRole("checkbox", { name: "Beta" })).toBeChecked();
+  expect(screen.queryByRole("button", { name: "Both tags, low importance" })).not.toBeInTheDocument();
+  await user.click(filters.getByRole("checkbox", { name: "Alpha" }));
+  await screen.findByRole("heading", { name: "1 matching tasks" });
+  expect(m2Api.browse).toHaveBeenLastCalledWith(expect.objectContaining({ tagIds: [beta], importance: "high" }), null);
+  await user.click(screen.getByRole("button", { name: "Clear filters" }));
+  await screen.findByRole("heading", { name: "3 matching tasks" });
+  expect(filters.getAllByRole("checkbox").every(el => !(el as HTMLInputElement).checked)).toBe(true);
+  await user.click(filters.getByRole("checkbox", { name: "Alpha" }));
+  const search = screen.getByLabelText("Search title or notes in this view");
+  fireEvent.change(search, { target: { value: saved.title } });
+  fireEvent.submit(search.closest("form")!);
+  await screen.findByRole("heading", { name: "1 matching tasks" });
+  await user.click(screen.getByRole("button", { name: "Clear filters" }));
+  expect(m2Api.browse).toHaveBeenLastCalledWith(expect.objectContaining({ tagIds: [], search: saved.title }), null);
+  await user.click(filters.getByRole("checkbox", { name: "Alpha" }));
+  await user.click(screen.getByRole("button", { name: "Clear search" }));
+  await screen.findByRole("heading", { name: "2 matching tasks" });
+  expect(m2Api.browse).toHaveBeenLastCalledWith(expect.objectContaining({ tagIds: [alpha], search: "" }), null);
+  fireEvent.change(search, { target: { value: saved.title } });
+  fireEvent.submit(search.closest("form")!);
+  await screen.findByRole("heading", { name: "1 matching tasks" });
+  await user.click(screen.getByRole("button", { name: "Clear search and filters" }));
+  await screen.findByRole("heading", { name: "3 matching tasks" });
+  expect(m2Api.browse).toHaveBeenLastCalledWith(expect.objectContaining({ tagIds: [], search: "", importance: null }), null);
+  await user.click(filters.getByRole("checkbox", { name: "Beta" }));
+  await screen.findByRole("heading", { name: "2 matching tasks" });
+  await user.click(screen.getByRole("button", { name: /^Upcoming/ }));
+  await waitFor(() => expect(m2Api.browse).toHaveBeenLastCalledWith(expect.objectContaining({ view: "upcoming", tagIds: [], cursor: null }), null));
+  expect(filters.getByRole("checkbox", { name: "Beta" })).not.toBeChecked();
+});
+
+it.each(["Inbox", "Upcoming", "All tasks", "Work", "Completed", "Archived", "Trash"])("offers only compatible browse statuses in %s", async view => {
+  projects = [group("00000000-0000-4000-8000-000000000010", "Work")];
+  const { user } = await start();
+  await user.click(screen.getByRole("button", { name: new RegExp(`^${view}`) }));
+  const status = screen.getByLabelText("Status");
+  await waitFor(() => expect(screen.getByRole("button", { name: "Refresh" })).toBeEnabled());
+  const options = within(status).getAllByRole("option").map(option => option.textContent);
+  expect(options).toEqual(view === "Completed" ? ["Done only"] :
+    view === "Inbox" || view === "Upcoming" ? ["Any open status", "Todo", "In progress"] :
+      ["Any status", "Todo", "In progress", "Done"]);
+  if (view === "Completed") expect(status).toBeDisabled(); else expect(status).toBeEnabled();
+});
+
+it.each(["Inbox", "Upcoming", "All tasks", "Work", "Completed", "Archived", "Trash"])("offers contextual past and future deadlines in %s", async view => {
+  projects = [group("00000000-0000-4000-8000-000000000010", "Work")];
+  const { user } = await start();
+  await user.click(screen.getByRole("button", { name: new RegExp(`^${view}`) }));
+  const deadline = screen.getByLabelText("Deadline");
+  await waitFor(() => expect(deadline).toBeEnabled());
+  const historical = ["Completed", "Archived", "Trash"].includes(view);
+  expect(within(deadline).queryByRole("option", { name: "Past deadline" }) !== null).toBe(historical);
+  expect(within(deadline).queryByRole("option", { name: "Overdue (open)" }) !== null).toBe(!historical);
+  await user.selectOptions(deadline, historical ? "past" : "overdue");
+  expect(m2Api.browse).toHaveBeenLastCalledWith(expect.objectContaining({ due: historical ? "past" : "overdue" }), null);
+  await user.selectOptions(deadline, "future");
+  expect(m2Api.browse).toHaveBeenLastCalledWith(expect.objectContaining({ due: "future" }), null);
+  expect(within(deadline).getByRole("option", { name: "Next 7 days" })).toHaveValue("next_seven");
+  expect(within(deadline).getByRole("option", { name: "Later" })).toHaveValue("later");
+});
+
+it("clears incompatible filters on scope changes without leaving hidden status or deadline selections", async () => {
+  const { user } = await start();
+  await user.click(screen.getByRole("button", { name: /^All tasks/ }));
+  await user.selectOptions(screen.getByLabelText("Status"), "done");
+  await user.click(screen.getByRole("button", { name: /^Inbox/ }));
+  expect(m2Api.browse).toHaveBeenLastCalledWith(expect.objectContaining({ view: "inbox", status: null }), null);
+  await user.selectOptions(screen.getByLabelText("Status"), "in_progress");
+  await user.click(screen.getByRole("button", { name: /^Completed/ }));
+  expect(m2Api.browse).toHaveBeenLastCalledWith(expect.objectContaining({ view: "completed", status: null }), null);
+  await user.selectOptions(screen.getByLabelText("Deadline"), "past");
+  await user.click(screen.getByRole("button", { name: "Search all tasks" }));
+  expect(m2Api.browse).toHaveBeenLastCalledWith(expect.objectContaining({ view: "all", status: null, due: "any" }), null);
+  expect(screen.getByLabelText("Status")).toHaveValue("");
+  expect(screen.getByLabelText("Deadline")).toHaveValue("any");
+});
+
+it.each(["Archived", "Trash", "Completed"])("labels %s past deadlines as historical, not active overdue commitments", async view => {
+  records[0] = { ...saved, dueOn: "2026-12-05" };
+  records.push({ ...saved, id: "00000000-0000-4000-8000-000000000002", title: "Historical task", dueOn: "2026-12-05",
+    archivedAt: view === "Archived" ? now : null, trashedAt: view === "Trash" ? now : null,
+    status: view === "Completed" ? "done" : "todo", completedAt: view === "Completed" ? now : null });
+  vi.mocked(m2Api.browse).mockImplementation(async query => browse(query.view === view.toLowerCase() ? records.slice(1) : records.slice(0, 1)));
+  const { user } = await start();
+  expect(screen.getByText(/Overdue 2026-12-05/)).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: new RegExp(`^${view}\\b`) }));
+  await screen.findByRole("button", { name: "Historical task" });
+  expect(screen.getByText(/Past deadline 2026-12-05/)).toBeInTheDocument();
+  expect(screen.queryByText(/Overdue 2026-12-05/)).not.toBeInTheDocument();
+});
 
 it("refreshes saved editor state in one combined read without a second detail read", async () => {
   const { user } = await start();

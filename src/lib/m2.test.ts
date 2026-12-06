@@ -11,7 +11,7 @@ const intent: Mutation = { command: "create_task_v2", request: { context: { oper
 const ack: Ack = { operationId: taskId, requestEpoch: epoch, resultEpoch: epoch, committedGeneration: 2,
   replayed: false, effect: { kind: "task", taskId, revision: 1, changed: true } };
 const query = { view: "inbox" as const, projectId: null, search: "", status: null, importance: null,
-  filterProjectId: null, tagId: null, due: "any" as const, sort: "newest" as const, cursor: null };
+  filterProjectId: null, tagIds: [], due: "any" as const, sort: "newest" as const, cursor: null };
 beforeEach(() => vi.resetAllMocks());
 it("validates real Gregorian dates without local-time conversion", () => {
   for (const date of ["0001-01-01", "2000-02-29", "2024-02-29", "9999-12-31"]) expect(validDate(date)).toBe(true);
@@ -97,10 +97,19 @@ it("rejects oversized pages, empty cursors and detail content in summaries", asy
 it("encodes composed filters without silently widening their scope", async () => {
   vi.mocked(invoke).mockResolvedValue(page);
   await m2Api.query({ ...query, search: "Literal % _", status: "todo", importance: "high",
-    filterProjectId: "none", tagId: taskId, due: "next_seven" });
+    filterProjectId: "none", tagIds: [taskId, epoch], due: "next_seven" });
   expect(invoke).toHaveBeenLastCalledWith("query_tasks", { request: {
     view: "inbox", projectId: null, query: "Literal % _", sort: "newest", cursor: null,
-    filters: { statuses: ["todo"], importances: ["high"], projectIds: [], noProject: true, tagIds: [taskId], due: "next_seven" },
+    filters: { statuses: ["todo"], importances: ["high"], projectIds: [], noProject: true, tagIds: [taskId, epoch], due: "next_seven" },
+  } });
+});
+it.each(["past", "future"] as const)("passes multiple tag filters and the %s deadline through the combined native query", async due => {
+  vi.mocked(invoke).mockResolvedValue({ page, catalog: { epoch, generation: 1, projects: [], tags: [] }, detail: null });
+  await m2Api.browse({ ...query, view: "completed", tagIds: [taskId, epoch], due });
+  expect(invoke).toHaveBeenLastCalledWith("browse_tasks", { request: {
+    query: { view: "completed", projectId: null, query: "", filters: {
+      statuses: [], importances: [], projectIds: [], noProject: false, tagIds: [taskId, epoch], due,
+    }, sort: "newest", cursor: null }, detailId: null,
   } });
 });
 it("uses the detail snapshot's authoritative catalog identity and rejects unrelated task responses", async () => {

@@ -14,7 +14,7 @@ import { windowApi } from "./lib/window";
 import "./styles.css";
 
 const initialQuery: Query = { view: "inbox", projectId: null, search: "", status: null, importance: null,
-  filterProjectId: null, tagId: null, due: "any", sort: "newest", cursor: null };
+  filterProjectId: null, tagIds: [], due: "any", sort: "newest", cursor: null };
 const hardStops = new Set(["SCHEMA_TOO_NEW", "SCHEMA_UNRECOGNIZED", "DATABASE_CORRUPT", "DATABASE_INVALID_DATA"]);
 type Screen = "browse" | "projects" | "groups" | "backup";
 type Pending = { intent: Mutation; unknown: boolean; done: () => void };
@@ -37,6 +37,10 @@ const initial: Model = { query: initialQuery, screen: "browse", page: null, cata
   dialog: null, windowReady: false, windowError: null, otherDirty: false, componentKey: 0, undo: null };
 const viewLabels: Record<View, string> = { inbox: "Inbox", all: "All tasks", upcoming: "Upcoming",
   project: "Project", completed: "Completed", archived: "Archived", trash: "Trash" };
+const openOnlyView = (view: View) => view === "inbox" || view === "upcoming";
+const historicalView = (view: View) => view === "completed" || view === "archived" || view === "trash";
+const deadlineLabels: Record<Query["due"], string> = { any: "Any deadline", overdue: "Overdue (open)", past: "Past deadline",
+  today: "Due today", future: "Future deadlines", next_seven: "Next 7 days", later: "Later", none: "No deadline" };
 
 export default function App() {
   const [model, setModel] = useState<Model>(initial);
@@ -274,6 +278,8 @@ export default function App() {
   };
   const changeQuery = (patch: Partial<Query>) => navigate(() => {
     const query = { ...current.current.query, ...patch, cursor: null };
+    if (query.view === "completed" || (openOnlyView(query.view) && query.status === "done")) query.status = null;
+    if ((historicalView(query.view) && query.due === "overdue") || (!historicalView(query.view) && query.due === "past")) query.due = "any";
     update({ query, detail: null, draft: null, pending: null });
     void refresh(query);
   });
@@ -363,6 +369,7 @@ export default function App() {
   };
   const liveStatus = model.busy === "load" ? model.page ? "Refreshing your tasks..." : "Opening your tasks..." :
     model.busy === "detail" ? "Opening task details..." : model.status;
+  const deadlineChoices: Query["due"][] = ["any", historicalView(model.query.view) ? "past" : "overdue", "today", "future", "next_seven", "later", "none"];
   return <>
     <div className="app-shell">
       <aside className="sidebar"><strong className="brand">Cue</strong>
@@ -445,32 +452,40 @@ export default function App() {
               <div className="actions"><button disabled={frozen} type="button" onClick={() => { setSearchDraft(""); search(""); }}>Clear search</button>
                 <button disabled={frozen} type="button" onClick={() => changeQuery({ view: "all", projectId: null, search: searchDraft })}>Search all tasks</button></div></form>
             <div className="filters">
-              <label>Status<select disabled={frozen} value={model.query.status ?? ""} onChange={e => changeQuery({ status: e.target.value as Query["status"] || null })}>
-                <option value="">Any status</option>{statuses.map(s => <option key={s} value={s}>{statusLabel[s]}</option>)}</select></label>
+              <label>Status<select disabled={frozen || model.query.view === "completed"} aria-describedby={model.query.view === "completed" ? "completed-status-help" : undefined}
+                value={model.query.status ?? ""} onChange={e => changeQuery({ status: e.target.value as Query["status"] || null })}>
+                <option value="">{model.query.view === "completed" ? "Done only" : openOnlyView(model.query.view) ? "Any open status" : "Any status"}</option>
+                {statuses.filter(s => model.query.view !== "completed" && (!openOnlyView(model.query.view) || s !== "done"))
+                  .map(s => <option key={s} value={s}>{statusLabel[s]}</option>)}</select></label>
               <label>Importance<select disabled={frozen} value={model.query.importance ?? ""} onChange={e => changeQuery({ importance: e.target.value as Query["importance"] || null })}>
                 <option value="">Any importance</option>{importances.map(s => <option key={s}>{s}</option>)}</select></label>
               <label>Project filter<select disabled={frozen} value={model.query.filterProjectId ?? ""} onChange={e => changeQuery({ filterProjectId: e.target.value || null })}>
                 <option value="">Any project</option><option value="none">No project</option>{model.catalog?.projects.map(g => <option key={g.id} value={g.id}>{g.name}</option>)}</select></label>
-              <label>Tag<select disabled={frozen} value={model.query.tagId ?? ""} onChange={e => changeQuery({ tagId: e.target.value || null })}>
-                <option value="">Any tag</option>{model.catalog?.tags.map(g => <option key={g.id} value={g.id}>{g.name}</option>)}</select></label>
+              <fieldset className="tag-options" disabled={frozen}><legend>Tags (any selected tag)</legend>
+                {model.catalog?.tags.map(g => <label key={g.id}><input type="checkbox" checked={model.query.tagIds.includes(g.id)}
+                  onChange={e => changeQuery({ tagIds: e.target.checked ? [...model.query.tagIds, g.id] : model.query.tagIds.filter(id => id !== g.id) })} /><bdi>{g.name}</bdi></label>)}
+                {model.query.tagIds.filter(id => !model.catalog?.tags.some(g => g.id === id)).map(id =>
+                  <label key={id}><input type="checkbox" checked onChange={() => changeQuery({ tagIds: model.query.tagIds.filter(v => v !== id) })} />Removed tag - clear this filter</label>)}
+                {model.catalog?.tags.length === 0 && model.query.tagIds.length === 0 && <p className="helper">No tags yet.</p>}
+              </fieldset>
               <label>Deadline<select disabled={frozen} value={model.query.due} onChange={e => changeQuery({ due: e.target.value as Query["due"] })}>
-                <option value="any">Any deadline</option><option value="overdue">Overdue</option><option value="today">Due today</option>
-                <option value="next_seven">Next 7 days</option><option value="later">Later</option><option value="none">No deadline</option></select></label>
+                {deadlineChoices.map(due => <option key={due} value={due}>{deadlineLabels[due]}</option>)}</select></label>
               <label>Sort<select disabled={frozen || model.query.view === "upcoming"} value={model.query.sort} onChange={e => changeQuery({ sort: e.target.value as Query["sort"] })}>
                 <option value="newest">Newest captured</option><option value="oldest">Oldest captured</option><option value="due">Due date</option>
                 <option value="importance">Importance</option><option value="title">Title</option></select></label>
             </div>
+            {model.query.view === "completed" && <p className="helper" id="completed-status-help">Completed contains only Done tasks; status filtering is unavailable.</p>}
             {model.query.view === "upcoming" && <p className="helper">Upcoming groups deadlines by Overdue, Today, Next 7 days, and Later, then sorts by date.</p>}
             <div className="filter-tools"><p>{model.query.search && <>Search: <bdi>{model.query.search}</bdi>. </>}{model.query.status && `Status: ${statusLabel[model.query.status]}. `}
-              {model.query.importance && `Importance: ${model.query.importance}. `}{model.query.due !== "any" && `Deadline: ${model.query.due}. `}
-              {model.query.filterProjectId && `Project filter active. `}{model.query.tagId && `Tag filter active. `}</p>
+              {model.query.importance && `Importance: ${model.query.importance}. `}{model.query.due !== "any" && `Deadline: ${deadlineLabels[model.query.due]}. `}
+              {model.query.filterProjectId && `Project filter active. `}{model.query.tagIds.length > 0 && `Tag filters: ${model.query.tagIds.length} (any selected tag). `}</p>
               <button disabled={frozen} onClick={clear}>Clear search and filters</button></div>
-            <button disabled={frozen} onClick={() => changeQuery({ status: null, importance: null, filterProjectId: null, tagId: null, due: "any" })}>Clear filters</button>
+            <button disabled={frozen} onClick={() => changeQuery({ status: null, importance: null, filterProjectId: null, tagIds: [], due: "any" })}>Clear filters</button>
             <div className="list-heading"><h2>{model.page ? `${model.page.total} matching tasks` : "Tasks"}</h2>
               <button disabled={frozen} onClick={() => void refresh()}>Refresh</button></div>
             {model.stale && <p className="helper">Showing the previous result until this query refreshes. Don't interpret it as the new view.</p>}
             {model.query.view === "trash" && <p className="helper">Deleted tasks stay here until you restore them. There is no expiry or permanent-delete action.</p>}
-            {model.page && model.page.tasks.length === 0 && <div className="empty"><h3>{model.query.search || model.query.status || model.query.importance || model.query.tagId || model.query.due !== "any" || model.query.filterProjectId ? "No tasks match this view and its filters." : "A clear place to start."}</h3></div>}
+            {model.page && model.page.tasks.length === 0 && <div className="empty"><h3>{model.query.search || model.query.status || model.query.importance || model.query.tagIds.length > 0 || model.query.due !== "any" || model.query.filterProjectId ? "No tasks match this view and its filters." : "A clear place to start."}</h3></div>}
             <ul className="task-list">{model.page?.tasks.map((task, i, tasks) => <li className="task-row" key={task.id} data-task-id={task.id}>
               {model.query.view === "upcoming" && (i === 0 || bucket(task.dueOn, model.page!.localDate) !== bucket(tasks[i - 1].dueOn, model.page!.localDate)) &&
                 <h3 className="deadline-bucket">{bucket(task.dueOn, model.page!.localDate)}</h3>}
@@ -479,7 +494,7 @@ export default function App() {
                   onClick={() => statusAction(task)}>{task.status === "done" ? "Done" : "Complete"}</button>}
                 <div className="row-content"><button className="task-title title-button" disabled={frozen || model.stale} onClick={() => navigate(() => void loadDetail(task.id))}><bdi>{task.title}</bdi></button>
                   <p className="task-meta">{statusLabel[task.status]}{task.importance !== "none" && ` · ${task.importance} importance`}
-                    {task.dueOn && ` · ${task.dueOn < model.page!.localDate && task.status !== "done" ? "Overdue" : task.dueOn === model.page!.localDate ? "Due today" : "Due"} ${task.dueOn}`}
+                    {task.dueOn && ` · ${task.dueOn < model.page!.localDate ? task.status !== "done" && !task.archivedAt && !task.trashedAt ? "Overdue" : "Past deadline" : task.dueOn === model.page!.localDate ? "Due today" : "Due"} ${task.dueOn}`}
                     {task.projectId && <> · <bdi>{model.catalog?.projects.find(g => g.id === task.projectId)?.name}</bdi></>}
                     {task.tagIds.map(id => <bdi key={id}> · {model.catalog?.tags.find(g => g.id === id)?.name}</bdi>)}
                     {task.subtaskCount > 0 && ` · ${task.completedSubtaskCount} of ${task.subtaskCount} checklist items done`}</p>
