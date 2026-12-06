@@ -1185,6 +1185,8 @@ impl Storage {
             .get(&r.token)
             .cloned()
             .ok_or_else(|| AppError::new("IMPORT_TOKEN_INVALID"))?;
+        // A changed review supersedes prior plans, even if its new choices are invalid.
+        self.imports.plans.retain(|_, p| p.preview.token != r.token);
         let (before, epoch, generation) = self.snapshot()?;
         let high_water = database::capture_high_water(self.ensure_open()?)?;
         let (after, counts, conflicts, lifecycle) =

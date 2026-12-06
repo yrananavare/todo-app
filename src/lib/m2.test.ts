@@ -74,6 +74,17 @@ it("treats malformed or unrelated mutation acknowledgements as unknown", async (
     await expect(m2Api.mutate(intent)).rejects.toMatchObject({ code: "TRANSPORT_ERROR", writeOutcome: "unknown" });
   }
 });
+it("rejects acknowledgements for the wrong effect, entity or dataset even when operation identity matches", async () => {
+  for (const invalid of [
+    { ...ack, effect: { kind: "task", taskId: epoch, revision: 1, changed: true } },
+    { ...ack, effect: { kind: "project", id: taskId, affectedTasks: 0 } },
+    { ...ack, resultEpoch: taskId },
+    { ...ack, recoveryCopyId: taskId },
+  ]) {
+    vi.mocked(invoke).mockResolvedValueOnce(invalid);
+    await expect(m2Api.mutate(intent)).rejects.toMatchObject({ code: "TRANSPORT_ERROR", writeOutcome: "unknown" });
+  }
+});
 it("a receipt query must match the exact epoch and operation identity", async () => {
   vi.mocked(invoke).mockResolvedValueOnce({ status: "committed", ack, currentEpoch: epoch });
   expect(await m2Api.operation(intent.request.context)).toMatchObject({ status: "committed" });
@@ -136,11 +147,12 @@ it("flattens mutation guards into native requests without changing the retained 
   expect(invoke).toHaveBeenLastCalledWith("update_task", { request: { ...intent.request.context,
     id: taskId, expectedRevision: 1, expectedCatalogGeneration: 2, task, completeRemainingSubtasks: false, reopenForChecklist: false } });
   expect(update.request).toHaveProperty("version.revision", 1);
+  vi.mocked(invoke).mockResolvedValueOnce({ ...ack, effect: { kind: "project", id: taskId, affectedTasks: 0 } });
   await m2Api.mutate({ command: "remove_project", request: { context: intent.request.context,
     id: taskId, expectedRevision: 3, expectedGeneration: 4 } });
   expect(invoke).toHaveBeenLastCalledWith("remove_project", { request: { ...intent.request.context,
     id: taskId, expectedRevision: 3, expectedGeneration: 4 } });
-  vi.mocked(invoke).mockResolvedValue(importAck);
+  vi.mocked(invoke).mockResolvedValue({ ...importAck, resultEpoch: taskId });
   await m2Api.mutate({ command: "apply_import", request: { context: intent.request.context,
     planId: epoch, expectedGeneration: 2, confirmation: "REPLACE" } });
   expect(invoke).toHaveBeenLastCalledWith("apply_import", { request: { ...intent.request.context,

@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { StrictMode } from "react";
 import { beforeEach, expect, it, vi } from "vitest";
 import App from "./App";
-import { editable, m2Api, type Ack, type Browse, type Catalog, type Detail, type Group, type Mutation, type TaskDetail, type TaskSummary } from "./lib/m2";
+import { editable, m2Api, type Ack, type Browse, type Catalog, type Detail, type Group, type ImportPreview, type Mutation, type TaskDetail, type TaskSummary } from "./lib/m2";
 import type { AppError } from "./lib/tasks";
 import { windowApi } from "./lib/window";
 
@@ -20,6 +20,7 @@ const group = (id: string, name: string): Group => ({ id, name, revision: 1, cre
   affectedTasks: 2, openTasks: 2, completedTasks: 0 });
 let records: TaskDetail[];
 let generation: number;
+let currentEpoch: string;
 let projects: Group[];
 let tags: Group[];
 let closeRequest: () => void;
@@ -27,19 +28,23 @@ const summary = (task: TaskDetail): TaskSummary => {
   const { notes: _notes, subtasks, ...rest } = task;
   return { ...rest, subtaskCount: subtasks.length, completedSubtaskCount: subtasks.filter(s => s.completed).length };
 };
-const catalog = (): Catalog => ({ epoch, generation, projects, tags });
-const page = (tasks = records) => ({ epoch, generation, localDate: "2026-12-06", tasks: tasks.map(summary),
+const catalog = (): Catalog => ({ epoch: currentEpoch, generation, projects, tags });
+const page = (tasks = records) => ({ epoch: currentEpoch, generation, localDate: "2026-12-06", tasks: tasks.map(summary),
   total: tasks.length, viewTotals: { inbox: tasks.length, all: tasks.length, upcoming: 0, completed: 0, archived: 0, trash: 0, projects: {} }, nextCursor: null });
-const detail = (task = records[0]): Detail => ({ epoch, generation, task, catalog: catalog() });
+const detail = (task = records[0]): Detail => ({ epoch: currentEpoch, generation, task, catalog: catalog() });
 const browse = (tasks = records, detailId: string | null = null): Browse => ({
   page: page(tasks), catalog: catalog(), detail: detailId ? detail(records.find(t => t.id === detailId)!) : null,
 });
-const ackFor = (intent: Mutation): Ack => ({ ...intent.request.context, resultEpoch: epoch, committedGeneration: generation,
-  replayed: false, effect: { kind: "task", taskId: records[0].id, revision: records[0].revision, changed: true } });
+const ackFor = (intent: Mutation): Ack => {
+  const id = intent.command === "create_task_v2" ? intent.request.context.operationId :
+    "version" in intent.request ? intent.request.version.id : records[0].id;
+  return { ...intent.request.context, resultEpoch: currentEpoch, committedGeneration: generation,
+    replayed: false, effect: { kind: "task", taskId: id, revision: records.find(t => t.id === id)!.revision, changed: true } };
+};
 const failure = (code: AppError["code"], writeOutcome: AppError["writeOutcome"]): AppError => ({ code, writeOutcome, diagnosticId: crypto.randomUUID() });
 beforeEach(() => {
   vi.clearAllMocks();
-  records = [{ ...saved, subtasks: [] }]; generation = 1; projects = []; tags = [];
+  records = [{ ...saved, subtasks: [] }]; generation = 1; currentEpoch = epoch; projects = []; tags = [];
   vi.mocked(m2Api.browse).mockReset().mockImplementation(async (_query, detailId) => browse(records, detailId));
   vi.mocked(m2Api.detail).mockReset().mockImplementation(async id => detail(records.find(t => t.id === id)!));
   vi.mocked(m2Api.mutate).mockReset().mockImplementation(async intent => {
@@ -48,6 +53,11 @@ beforeEach(() => {
     if (intent.command === "update_task") {
       const index = records.findIndex(t => t.id === intent.request.version.id);
       records[index] = { ...records[index], ...editable(intent.request.task), revision: records[index].revision + 1 };
+    }
+    if (intent.command === "set_task_status") {
+      const index = records.findIndex(t => t.id === intent.request.version.id);
+      records[index] = { ...records[index], status: intent.request.status,
+        completedAt: intent.request.status === "done" ? now : null, revision: records[index].revision + 1 };
     }
     return ackFor(intent);
   });
@@ -205,11 +215,13 @@ it.each([false, true])("retains an independent editor draft when capture commits
     expect(screen.getByLabelText("Notes (plain text)")).toHaveValue("Unsaved independent notes");
     await user.click(screen.getByRole("button", { name: "Refresh saved change" }));
   }
-  await waitFor(() => expect(screen.getByRole("button", { name: "Save changes" })).toBeEnabled());
+  await screen.findByRole("button", { name: "Review and reapply draft" });
   expect(screen.getByLabelText("Notes (plain text)")).toHaveValue("Unsaved independent notes");
   expect(input).toHaveValue("");
   expect(m2Api.mutate).toHaveBeenCalledTimes(1);
   expect(records.find(t => t.id === saved.id)?.notes).toBe("");
+  await user.click(screen.getByRole("button", { name: "Review and reapply draft" }));
+  await user.click(screen.getByRole("button", { name: "Use current revision for reviewed draft" }));
   await user.click(screen.getByRole("button", { name: "Save changes" }));
   await waitFor(() => expect(records.find(t => t.id === saved.id)?.notes).toBe("Unsaved independent notes"));
 });
@@ -558,4 +570,195 @@ it("loads complete pages without duplicating or mixing a changed generation", as
   const { user } = await start();
   await user.click(screen.getByRole("button", { name: "Load 1 more (1 remaining)" }));
   await screen.findByText("Next page"); expect(screen.getAllByText(saved.title)).toHaveLength(1);
+});
+
+it.each(["Save changes", "Archive"])("pins %s to the editor epoch when a background read observes a replaced dataset", async action => {
+  const { user } = await start(); await open(user);
+  currentEpoch = "33333333-3333-4333-8333-333333333333"; generation++;
+  await act(async () => window.dispatchEvent(new Event("focus")));
+  await waitFor(() => expect(screen.getByRole("button", { name: action })).toBeEnabled());
+  vi.mocked(m2Api.mutate).mockRejectedValueOnce(failure("STALE_DATASET", "notCommitted"));
+  await user.click(screen.getByRole("button", { name: action }));
+  expect(m2Api.mutate).toHaveBeenCalledWith(expect.objectContaining({
+    request: expect.objectContaining({ context: expect.objectContaining({ requestEpoch: epoch }) }),
+  }));
+  expect(records[0].revision).toBe(1);
+});
+
+it("does not silently rebase a dirty editor after capture and a taxonomy rename", async () => {
+  projects = [group("22222222-2222-4222-8222-222222222222", "Original group")];
+  records[0] = { ...records[0], projectId: projects[0].id };
+  const { user, input } = await start(); await open(user);
+  await user.type(screen.getByLabelText("Notes (plain text)"), "Keep this draft");
+  projects = [{ ...projects[0], name: "Renamed elsewhere", revision: 2 }]; generation++;
+  await user.type(input, "Independent capture{Enter}");
+  await screen.findByRole("button", { name: "Review and reapply draft" });
+  expect(screen.getByLabelText("Notes (plain text)")).toHaveValue("Keep this draft");
+  const conflict = within(screen.getByRole("region", { name: "Review conflict" }));
+  expect(conflict.getByText("Original group")).toBeInTheDocument();
+  expect(conflict.getByText("Renamed elsewhere")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Save changes" })).toBeDisabled();
+  await user.click(screen.getByRole("button", { name: "Review and reapply draft" }));
+  await user.click(screen.getByRole("button", { name: "Use current revision for reviewed draft" }));
+  await user.click(screen.getByRole("button", { name: "Save changes" }));
+  expect(m2Api.mutate).toHaveBeenLastCalledWith(expect.objectContaining({
+    command: "update_task", request: expect.objectContaining({ catalogGeneration: 3 }),
+  }));
+});
+
+it.each(["notCommitted", "unknown"] as const)("cancels queued navigation after a %s save failure even when a later retry succeeds", async outcome => {
+  const { user } = await start(); await open(user);
+  await user.type(screen.getByLabelText("Notes (plain text)"), "Navigation draft");
+  await user.click(screen.getByRole("button", { name: /^All tasks/ }));
+  vi.mocked(m2Api.mutate).mockRejectedValueOnce(failure("DISK_FULL", outcome));
+  await user.click(screen.getByRole("button", { name: "Save and continue" }));
+  await screen.findByRole("button", { name: "Retry same operation" });
+  await user.click(screen.getByRole("button", { name: "Retry same operation" }));
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Retry same operation" })).not.toBeInTheDocument());
+  expect(screen.getByRole("heading", { name: "Inbox" })).toBeInTheDocument();
+  expect(screen.getByLabelText("Notes (plain text)")).toHaveValue("Navigation draft");
+});
+
+it.each([false, true])("announces departure and restores keyboard focus after completion, next row=%s", async anotherRow => {
+  if (anotherRow) records.push({ ...saved, id: "22222222-2222-4222-8222-222222222222", title: "Next task", captureOrder: 2 });
+  vi.mocked(m2Api.browse).mockImplementation(async (query, detailId) =>
+    browse(query.view === "inbox" ? records.filter(t => t.status !== "done") : records, detailId));
+  const { user } = await start();
+  screen.getByRole("button", { name: "Complete Already saved" }).focus();
+  await user.keyboard(" ");
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Complete Already saved" })).not.toBeInTheDocument());
+  expect(screen.getByRole("status")).toHaveTextContent(/Completed/);
+  expect(anotherRow ? screen.getByRole("button", { name: "Next task" }) : screen.getByRole("heading", { name: "Inbox" })).toHaveFocus();
+});
+
+it.each(["reply", "receipt"])("settles a historical %s without requesting removed detail or claiming it is current", async route => {
+  const { user } = await start(); await open(user);
+  await user.type(screen.getByLabelText("Notes (plain text)"), "Committed before replacement");
+  let acknowledgement!: Ack;
+  vi.mocked(m2Api.mutate).mockImplementationOnce(async intent => {
+    acknowledgement = ackFor(intent);
+    if (route === "receipt") throw failure("TRANSPORT_ERROR", "unknown");
+    currentEpoch = "33333333-3333-4333-8333-333333333333"; generation++;
+    records = [];
+    return acknowledgement;
+  });
+  vi.mocked(m2Api.browse).mockImplementation(async (_query, detailId) => {
+    if (detailId) throw failure("TASK_NOT_FOUND", "notApplicable");
+    return browse();
+  });
+  await user.click(screen.getByRole("button", { name: "Save changes" }));
+  if (route === "receipt") {
+    await screen.findByRole("button", { name: "Check operation" });
+    currentEpoch = "33333333-3333-4333-8333-333333333333"; generation++; records = [];
+    vi.mocked(m2Api.operation).mockResolvedValue({ status: "committed", ack: acknowledgement, currentEpoch });
+    await user.click(screen.getByRole("button", { name: "Check operation" }));
+  }
+  await waitFor(() => expect(screen.getByRole("button", { name: "Add to Inbox" })).toBeEnabled());
+  expect(screen.getByRole("status")).toHaveTextContent(/later restore/i);
+  expect(screen.queryByRole("button", { name: "Refresh saved change" })).not.toBeInTheDocument();
+  expect(m2Api.mutate).toHaveBeenCalledTimes(1);
+});
+
+it("announces the canonical task state rather than replaying an old completion result", async () => {
+  const { user } = await start();
+  vi.mocked(m2Api.mutate).mockRejectedValueOnce(failure("TRANSPORT_ERROR", "unknown"));
+  await user.click(screen.getByRole("button", { name: "Complete Already saved" }));
+  await screen.findByRole("button", { name: "Check operation" });
+  const intent = vi.mocked(m2Api.mutate).mock.calls[0][0];
+  const acknowledgement: Ack = { ...ackFor(intent), committedGeneration: 2,
+    effect: { kind: "task", taskId: saved.id, revision: 2, changed: true } };
+  records[0] = { ...records[0], revision: 3, status: "todo" }; generation = 3;
+  vi.mocked(m2Api.operation).mockResolvedValue({ status: "committed", ack: acknowledgement, currentEpoch });
+  await user.click(screen.getByRole("button", { name: "Check operation" }));
+  await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent(/changed again.*Todo in Inbox/));
+  expect(m2Api.mutate).toHaveBeenCalledTimes(1);
+});
+
+it("keeps an uncertain intent frozen when a receipt acknowledges a different task", async () => {
+  const { user, input } = await start();
+  vi.mocked(m2Api.mutate).mockRejectedValueOnce(failure("TRANSPORT_ERROR", "unknown"));
+  await user.type(input, "Unconfirmed draft{Enter}");
+  const intent = vi.mocked(m2Api.mutate).mock.calls[0][0];
+  vi.mocked(m2Api.operation).mockResolvedValue({ status: "committed", currentEpoch,
+    ack: { ...intent.request.context, resultEpoch: currentEpoch, committedGeneration: 2, replayed: false,
+      effect: { kind: "task", taskId: saved.id, revision: 1, changed: true } } });
+  await user.click(screen.getByRole("button", { name: "Check operation" }));
+  await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("The operation is still unconfirmed."));
+  expect(input).toHaveValue("Unconfirmed draft");
+  expect(input).toHaveAttribute("readonly");
+  expect(m2Api.mutate).toHaveBeenCalledTimes(1);
+});
+
+it("displays row tags in native catalogue order rather than arbitrary ID order", async () => {
+  const alpha = group("99999999-9999-4999-8999-999999999999", "Alpha");
+  const beta = group("22222222-2222-4222-8222-222222222222", "Beta");
+  tags = [alpha, beta]; records[0] = { ...saved, tagIds: [beta.id, alpha.id] };
+  await start();
+  const row = screen.getByRole("button", { name: saved.title }).closest("li")!;
+  expect(row.textContent!.indexOf("Alpha")).toBeLessThan(row.textContent!.indexOf("Beta"));
+});
+
+it("keeps Trash detail read-only under the save keyboard shortcut", async () => {
+  records[0] = { ...saved, trashedAt: now };
+  const { user } = await start(); await open(user);
+  await user.keyboard("{Control>}s{/Control}");
+  expect(m2Api.mutate).not.toHaveBeenCalled();
+});
+
+it("still asks to reopen a Done parent when an incomplete checklist draft reselects Done", async () => {
+  records[0] = { ...saved, status: "done", completedAt: now };
+  const { user } = await start(); await open(user);
+  await user.click(screen.getByRole("button", { name: "Add checklist item" }));
+  await user.type(screen.getByLabelText("Checklist item 1 title"), "New child");
+  await user.selectOptions(within(screen.getByRole("region", { name: "Task details" })).getByLabelText("Status"), "done");
+  await user.click(screen.getByRole("button", { name: "Save changes" }));
+  expect(screen.getByRole("dialog")).toHaveTextContent("Reopen this task to change its checklist?");
+  await user.click(screen.getByRole("button", { name: "Reopen and save" }));
+  expect(m2Api.mutate).toHaveBeenCalledWith(expect.objectContaining({ command: "update_task",
+    request: expect.objectContaining({ reopenForChecklist: true, completeRemainingSubtasks: false }) }));
+});
+
+it.each([false, true])("resets obsolete scopes after replace and supports a fresh stale-plan review, stale=%s", async staleFirst => {
+  const id = "22222222-2222-4222-8222-222222222222";
+  projects = [group(id, "Old project")];
+  const counts = { tasks: 0, projects: 0, tags: 0, archived: 0, trashed: 0 };
+  const effect = { kind: "import" as const, added: 0, updated: 0, unchanged: 0, keptLocal: 0, removed: 1,
+    groupChanges: { projects: { added: 0, updated: 0, removed: 1 }, tags: { added: 0, updated: 0, removed: 0 } } };
+  vi.mocked(m2Api.choose).mockResolvedValue({ status: "selected", token: id, digest: "a".repeat(64),
+    fileName: "Empty backup", exportedAt: now, counts });
+  vi.mocked(m2Api.preview).mockImplementation(async (_token, mode): Promise<ImportPreview> => ({
+    planId: crypto.randomUUID(), epoch: currentEpoch, generation, mode, applicable: true, conflicts: [],
+    counts: effect, before: { ...counts, tasks: 1, projects: 1 }, after: counts,
+    lifecycle: { archived: 0, trashed: 0, restored: 0, completed: 0 },
+  }));
+  const { user } = await start();
+  await user.click(screen.getByRole("button", { name: /^Old project/ }));
+  await user.selectOptions(screen.getByLabelText("Importance"), "high");
+  const search = screen.getByLabelText("Search title or notes in this view");
+  fireEvent.change(search, { target: { value: "Old scope" } }); fireEvent.submit(search.closest("form")!);
+  await user.click(screen.getByRole("button", { name: "Backup & restore" }));
+  await user.click(screen.getByRole("button", { name: "Choose backup" }));
+  await screen.findByLabelText("Restore mode");
+  await user.selectOptions(screen.getByLabelText("Restore mode"), "replace");
+  await user.type(screen.getByLabelText("Type REPLACE to confirm this exact preview"), "REPLACE");
+  if (staleFirst) {
+    vi.mocked(m2Api.mutate).mockImplementationOnce(async () => { generation++; throw failure("STALE_IMPORT", "notCommitted"); });
+    await user.click(screen.getByRole("button", { name: "Create recovery copy and replace" }));
+    await screen.findByText("Your data changed. Review a fresh preview.");
+    await user.click(screen.getByRole("button", { name: "Refresh preview" }));
+    await waitFor(() => expect(screen.queryByText("Your data changed. Review a fresh preview.")).not.toBeInTheDocument());
+    expect(screen.getByLabelText("Type REPLACE to confirm this exact preview")).toHaveValue("");
+    await user.type(screen.getByLabelText("Type REPLACE to confirm this exact preview"), "REPLACE");
+  }
+  vi.mocked(m2Api.mutate).mockImplementationOnce(async intent => {
+    currentEpoch = "33333333-3333-4333-8333-333333333333"; generation++; records = []; projects = [];
+    return { ...intent.request.context, resultEpoch: currentEpoch, committedGeneration: generation, replayed: false,
+      effect, recoveryCopyId: intent.request.context.operationId };
+  });
+  await user.click(screen.getByRole("button", { name: "Create recovery copy and replace" }));
+  await screen.findByText(/Restore committed:.*1 removed/);
+  expect(m2Api.browse).toHaveBeenLastCalledWith(expect.objectContaining({
+    view: "inbox", projectId: null, search: "", importance: null, tagIds: [], cursor: null,
+  }), null);
+  expect(screen.queryByRole("button", { name: /^Old project/ })).not.toBeInTheDocument();
 });

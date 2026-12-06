@@ -4,10 +4,10 @@ import { normalizeTitle, titleError } from "../lib/title";
 
 export function Groups({ catalog, frozen, onSave, onRemove, onDirty }: {
   catalog: Catalog; frozen: boolean;
-  onSave: (kind: "project" | "tag", id: string, name: string, revision: number | null, done: () => void) => void;
-  onRemove: (kind: "project" | "tag", group: Group) => void; onDirty: (dirty: boolean) => void;
+  onSave: (kind: "project" | "tag", id: string, name: string, revision: number | null, epoch: string, done: () => void) => void;
+  onRemove: (kind: "project" | "tag", group: Group, catalog: Catalog) => void; onDirty: (dirty: boolean) => void;
 }) {
-  const [draft, setDraft] = useState<{ kind: "project" | "tag"; id: string; name: string; revision: number | null } | null>(null);
+  const [draft, setDraft] = useState<{ kind: "project" | "tag"; id: string; name: string; revision: number | null; epoch: string } | null>(null);
   const [validation, setValidation] = useState("");
   const input = useRef<HTMLInputElement>(null);
   const edit = (next: typeof draft) => {
@@ -19,18 +19,18 @@ export function Groups({ catalog, frozen, onSave, onRemove, onDirty }: {
     <p className="helper">Removing a group removes assignments, never tasks. Counts include Completed, Archived, and Trash.</p>
     {(["project", "tag"] as const).map(kind => <section className="group-section" key={kind}>
       <div className="list-heading"><h3>{kind === "project" ? "Projects" : "Tags"}</h3>
-        <button disabled={frozen || !!draft} onClick={() => edit({ kind, id: crypto.randomUUID(), name: "", revision: null })}>Create {kind}</button></div>
+        <button disabled={frozen || !!draft} onClick={() => edit({ kind, id: crypto.randomUUID(), name: "", revision: null, epoch: catalog.epoch })}>Create {kind}</button></div>
       <ul className="group-list">{(kind === "project" ? catalog.projects : catalog.tags).map(g =>
         <li key={g.id}><div><strong><bdi>{g.name}</bdi></strong><p className="helper">{g.affectedTasks} assigned tasks · {g.openTasks} open · {g.completedTasks} completed</p></div>
-          <div className="actions"><button disabled={frozen || !!draft} onClick={() => edit({ kind, id: g.id, name: g.name, revision: g.revision })}>Rename <bdi>{g.name}</bdi></button>
-            <button className="danger" disabled={frozen || !!draft} onClick={() => onRemove(kind, g)}>Remove <bdi>{g.name}</bdi></button></div></li>)}</ul>
+          <div className="actions"><button disabled={frozen || !!draft} onClick={() => edit({ kind, id: g.id, name: g.name, revision: g.revision, epoch: catalog.epoch })}>Rename <bdi>{g.name}</bdi></button>
+            <button className="danger" disabled={frozen || !!draft} onClick={() => onRemove(kind, g, catalog)}>Remove <bdi>{g.name}</bdi></button></div></li>)}</ul>
       {(kind === "project" ? catalog.projects : catalog.tags).length === 0 && <p className="empty">No {kind === "project" ? "projects" : "tags"} yet.</p>}
       {draft?.kind === kind && <form onSubmit={e => {
         e.preventDefault(); const name = normalizeTitle(draft.name); const limit = kind === "project" ? 80 : 40;
         if (titleError(name) || Array.from(name).length > limit) {
           setValidation(`Enter a valid single-line ${kind} name of 1-${limit} characters.`); input.current?.focus(); return;
         }
-        onSave(kind, draft.id, name, draft.revision, () => edit(null));
+        onSave(kind, draft.id, name, draft.revision, draft.epoch, () => edit(null));
       }}>
         <label htmlFor="group-name">{draft.revision === null ? "New" : "Rename"} {kind} name</label>
         <div className="field-line"><input autoFocus ref={input} id="group-name" dir="auto" value={draft.name} disabled={frozen}

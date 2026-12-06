@@ -15,6 +15,11 @@ The implementation extends the merged M1 baseline
 `9614c995122eca9ec4231f14c2a904e05a015cdc`, not a second scaffold. The source
 design's 40 requirements and 32 scenarios remain the full selected scope.
 
+The subsequent goal-to-implementation review below corrects additional
+concurrency, consent, import-review and keyboard-flow gaps. Earlier build and
+performance results remain historical evidence, not measurements of the newly
+corrected flows.
+
 ## Requirement coverage map
 
 | Requirements | Implementation surface / evidence |
@@ -75,6 +80,59 @@ change; Rust suites and native profiling were not repeated for this UI-only
 correction. The measurements below belong to the shared-snapshot follow-up,
 not a new measurement of these controls. Existing datasets and evidence remain
 intact; x64 and manual native acceptance gates remain open.
+
+## Goal-to-implementation review and repairs
+
+The review compared the requirements and observable scenarios with the actual
+frontend, native domain/query/storage, migration and backup/restore paths rather
+than treating the coverage map or prior test counts as proof of completion.
+Twelve new frontend reproductions and two native regressions failed against the
+prior implementation before corrections.
+
+| Gap / requirements | Correction and regression evidence |
+|---|---|
+| Versioned actions could combine an old task/group revision with a newer browse epoch (R16, T15). An unrelated capture also silently refreshed a dirty editor's generation. | Task and group intents retain the epoch/revision/count snapshot they were based on. Independent drafts keep their original base and require explicit review of the new generation; changed or removed group names are shown. Background-replace and capture/rename tests cover this. |
+| Native updates accepted a Done-to-open draft with incomplete children without the explicit reopen flag (R08, T08). Reselecting Done after editing the checklist also led to an unusable completion prompt. | Native consent is required regardless of the submitted status; rejection leaves the graph/generation/revision unchanged. The editor consistently asks to reopen; Trash keyboard Save is read-only. |
+| Save-and-continue retained its queued navigation after a failed/uncertain write (R15, T14). | The exact write intent remains retryable, but a later success does not unexpectedly navigate away. Both known failure and uncertainty are covered. |
+| Receipt settlement could repeatedly request a task removed by a later Replace, retain obsolete query scopes, or describe an old completion as the current task state (R17/R24, T16/T23). | Missing-detail recovery retries reads only. Canonical epoch/revision controls the result message; Replace resets old search/project/tag/filter state. Acknowledgements must match effect kind, entity, operation and epoch. Import results show committed counts and recovery-copy identity. |
+| Task choices were offered before group mappings, new-ID name collisions offered invalid Keep local/Use backup choices, and outdated full-graph plans accumulated (R21-R26, T20-T25). | Resolve taxonomy first, then compare tasks; collisions offer explicit reuse/rename. A fresh preview clears approvals and revokes prior plans even on validation failure. Committed receipt replay remains valid. Stale Apply refreshes current data so a fresh preview is usable. |
+| A completed row could disappear without a destination announcement or a usable keyboard focus target (R11/R34, T11/T31). | Canonical task state drives the announcement; focus moves to the next remaining row or view heading. Status/lifecycle refresh uses the existing optional combined-read detail, not a second normal snapshot. Row tag names follow native catalogue ordering. |
+
+The complete frontend suite passed 121 tests across seven files. The full
+file-backed Rust suite passed 58 tests, with the standalone profiling test
+intentionally not rerun. TypeScript, production frontend build, strict all-target
+Clippy, Rust formatting and both sequential optimized native builds passed.
+The normal-use executable was not launched. New coverage includes stale and historical
+receipt paths, independent draft guards, malformed acknowledgements, explicit
+checklist consent, import plan revocation, group mapping order, fresh preview
+approval and focus after a row leaves the view.
+
+The optimized ARM64 acceptance executable also passed a bounded **read-only**
+native review against the preserved run-16 dataset. Evidence is in implementation
+session `files\native-m2-gap-review\native-m2-acceptance.json`. It confirms the
+10,105 canonical summaries, historical deadline/Done-only controls, a real
+two-tag query payload, and the Done-checklist reopen prompt followed by Cancel
+and explicit draft discard. A real native Save dialog/export then verified the
+entire graph hash remains
+`c3638c3d32d2ec56e43292517f01afc253c24da0eb8a829c3ba16afc76d1079d`.
+The database file itself remained byte-identical before/after:
+`8602640c9b311c295e80dc39d16ac0dcd800da748de15015fcbaf325e44787ee`.
+No external requests were observed and the inspection listener was closed.
+No capture, task save, import or replacement was performed on that dataset.
+The newly added native consent and plan-revocation mutation tests use disposable
+file-backed fixtures instead.
+
+The bounded harness mode is `--review-gaps <prior JSON>` after the usual
+acceptance executable and unused evidence-directory arguments. It requires the
+preserved measurement fixture (a live Done task and at least two tags), rejects
+a non-acceptance executable, and does not change the existing `--reopen` mode.
+Native automation now scopes tag assignment to the editor and button selection
+to the active dialog instead of accidentally acting on a hidden browse control.
+
+This review does not claim that automated component tests replace Narrator,
+actual OS theme/forced-color behavior, full native keyboard/reflow, or the x64
+performance baseline. The shared-snapshot latency samples below were not
+remeasured for these correctness changes.
 
 ## Acceptance scenario register
 

@@ -1275,6 +1275,79 @@ fn guards_noop_generation_and_unicode_names() {
     r.task.project_id = Some(uuid());
     assert_eq!(s.update(r).unwrap_err().code, "REFERENCE_MISSING");
 }
+
+#[test]
+fn checklist_reopening_an_explicitly_open_draft_still_requires_consent() {
+    for status in [Status::Todo, Status::InProgress] {
+        let (_tmp, mut s) = fixture();
+        let (_, t) = capture(&mut s, "Done parent");
+        let epoch = s.catalog().unwrap().epoch;
+        s.set_status(StatusRequest {
+            operation_id: uuid(),
+            request_epoch: epoch,
+            id: t.id.clone(),
+            expected_revision: t.revision,
+            status: Status::Done,
+            complete_remaining_subtasks: false,
+        })
+        .unwrap();
+        let t = s.detail(t.id).unwrap().task;
+        let before = s.snapshot().unwrap();
+        let mut edit = t.editable();
+        edit.status = status.clone();
+        edit.subtasks.push(ChecklistItem {
+            id: uuid(),
+            title: "New incomplete item".into(),
+            completed: false,
+        });
+        let mut request = update(&mut s, &t, edit);
+        assert_eq!(
+            s.update(request.clone()).unwrap_err().code,
+            "INCOMPLETE_SUBTASKS"
+        );
+        assert_eq!(s.snapshot().unwrap(), before);
+        request.reopen_for_checklist = true;
+        s.update(request).unwrap();
+        let saved = s.detail(t.id).unwrap().task;
+        assert_eq!(saved.status, status);
+        assert_eq!(saved.completed_at, None);
+        assert_eq!(saved.revision, t.revision + 1);
+    }
+}
+
+#[test]
+fn preview_revisions_revoke_old_plans_but_not_committed_receipts() {
+    let (_tmp, mut s) = fixture();
+    capture(&mut s, "Keep local");
+    let token = selected(&mut s, Dataset::default());
+    let request = PreviewRequest {
+        token,
+        mode: Mode::Merge,
+        resolutions: Resolutions::default(),
+    };
+    let first = s.preview(request.clone()).unwrap();
+    let old_apply = apply_request(&first);
+    let second = s.preview(request.clone()).unwrap();
+    assert_eq!(s.imports.plans.len(), 1);
+    assert_eq!(s.apply(old_apply).unwrap_err().code, "IMPORT_PLAN_INVALID");
+    let applied = apply_request(&second);
+    let ack = s.apply(applied.clone()).unwrap();
+    s.preview(request.clone()).unwrap();
+    let replay = s.apply(applied).unwrap();
+    assert!(replay.replayed);
+    assert_eq!(replay.committed_generation, ack.committed_generation);
+    let mut invalid = request;
+    invalid.resolutions.tasks.push(TaskResolution {
+        id: uuid(),
+        choice: Choice::UseBackup,
+    });
+    assert_eq!(
+        s.preview(invalid).unwrap_err().code,
+        "IMPORT_RESOLUTION_INVALID"
+    );
+    assert!(s.imports.plans.is_empty());
+    assert_eq!(s.snapshot().unwrap().0.tasks.len(), 1);
+}
 #[test]
 fn literal_unicode_search_views_filters_and_stable_pages() {
     let (_tmp, mut s) = fixture();

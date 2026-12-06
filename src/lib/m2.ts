@@ -229,6 +229,21 @@ export type Mutation =
   | { command: "remove_project" | "remove_tag"; request: { context: Context; id: string; expectedRevision: number; expectedGeneration: number } }
   | { command: "apply_import"; request: { context: Context; planId: string; expectedGeneration: number; confirmation: string | null } };
 
+export function acknowledges(intent: Mutation, result: Ack): boolean {
+  if (result.operationId !== intent.request.context.operationId || result.requestEpoch !== intent.request.context.requestEpoch) return false;
+  if (intent.command !== "apply_import" && (result.resultEpoch !== result.requestEpoch || result.recoveryCopyId !== undefined)) return false;
+  const effect = result.effect;
+  switch (intent.command) {
+    case "create_task_v2": return effect.kind === "task" && effect.taskId === intent.request.context.operationId;
+    case "update_task": case "set_task_status": case "set_task_lifecycle":
+      return effect.kind === "task" && effect.taskId === intent.request.version.id;
+    case "save_project": case "remove_project": return effect.kind === "project" && effect.id === intent.request.id;
+    case "save_tag": case "remove_tag": return effect.kind === "tag" && effect.id === intent.request.id;
+    case "apply_import": return effect.kind === "import" && result.recoveryCopyId === result.operationId &&
+      (intent.request.confirmation === "REPLACE" ? result.resultEpoch !== result.requestEpoch : result.resultEpoch === result.requestEpoch);
+  }
+}
+
 function mutationRequest(intent: Mutation): object {
   const context = intent.request.context;
   switch (intent.command) {
@@ -272,8 +287,7 @@ export const m2Api = {
   async mutate(intent: Mutation): Promise<Ack> {
     try {
       const result: unknown = await invoke(intent.command, { request: mutationRequest(intent) });
-      if (!ack(result) || result.operationId !== intent.request.context.operationId ||
-        result.requestEpoch !== intent.request.context.requestEpoch) throw safeError(null, true);
+      if (!ack(result) || !acknowledges(intent, result)) throw safeError(null, true);
       return result;
     } catch (e: unknown) { throw safeError(e, true); }
   },

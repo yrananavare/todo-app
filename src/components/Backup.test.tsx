@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
 import { Backup } from "./Backup";
@@ -122,4 +122,40 @@ it("retains an invalid group-resolution draft so it can be corrected without app
   await screen.findByRole("button", { name: "Create recovery copy and merge" });
   expect(m2Api.preview).toHaveBeenLastCalledWith(id, "merge", [{ kind: "project", id, choice: "rename", name: "Corrected name" }]);
   expect(m2Api.choose).toHaveBeenCalledTimes(1); expect(p.onMutation).not.toHaveBeenCalled();
+});
+
+it("resolves taxonomy before showing task choices and offers only valid choices for a name collision", async () => {
+  const localId = "22222222-2222-4222-8222-222222222222";
+  vi.mocked(m2Api.preview).mockResolvedValueOnce({ ...preview, applicable: false, conflicts: [
+    { kind: "tag", id, localId, name: "Shared tag", reason: "name_collision", local: {}, incoming: {} },
+    { kind: "task", id, localId: id, name: "Provisional task conflict", reason: "content", local: {}, incoming: {} },
+  ] }).mockResolvedValueOnce(preview);
+  const p = mount();
+  await p.user.click(screen.getByRole("button", { name: "Choose backup" }));
+  const tag = await screen.findByRole("group", { name: "tag: Shared tag" });
+  expect(within(tag).queryByRole("radio", { name: "Keep local" })).not.toBeInTheDocument();
+  expect(within(tag).queryByRole("radio", { name: "Use backup" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("group", { name: /Provisional task conflict/ })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Keep all local task conflicts" })).not.toBeInTheDocument();
+  await p.user.click(within(tag).getByRole("button", { name: "Explicitly reuse local group" }));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Create recovery copy and merge" })).toBeEnabled());
+  expect(m2Api.preview).toHaveBeenLastCalledWith(id, "merge", [{ kind: "tag", id, choice: "reuse", targetId: localId }]);
+});
+
+it("a fresh preview after a generation change requires task choices to be reviewed again", async () => {
+  const conflict = { kind: "task" as const, id, localId: id, name: "Changed task", reason: "content", local: {}, incoming: {} };
+  vi.mocked(m2Api.preview).mockResolvedValueOnce({ ...preview, applicable: false, conflicts: [conflict] })
+    .mockResolvedValueOnce(preview)
+    .mockResolvedValueOnce({ ...preview, generation: 2, applicable: false, conflicts: [conflict] });
+  const p = mount();
+  await p.user.click(screen.getByRole("button", { name: "Choose backup" }));
+  await screen.findByRole("radio", { name: "Use backup" });
+  await p.user.click(screen.getByRole("radio", { name: "Use backup" }));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Create recovery copy and merge" })).toBeEnabled());
+  p.rerender(<Backup frozen={false} generation={2} onMutation={p.onMutation} onBusy={p.onBusy} onDirty={p.onDirty} />);
+  await p.user.click(screen.getByRole("button", { name: "Refresh preview" }));
+  await screen.findByRole("radio", { name: "Use backup" });
+  expect(m2Api.preview).toHaveBeenLastCalledWith(id, "merge", []);
+  expect(screen.getByRole("radio", { name: "Use backup" })).not.toBeChecked();
+  expect(screen.getByRole("button", { name: "Create recovery copy and merge" })).toBeDisabled();
 });

@@ -7,8 +7,8 @@ import { cpus, totalmem, release } from "node:os";
 import { createHash } from "node:crypto";
 
 const [executableArg, outputArg, mode, previousArg] = process.argv.slice(2);
-if (!executableArg || !outputArg || (mode && (!["--reopen", "--resume-measurement"].includes(mode) || !previousArg))) {
-  throw new Error("Usage: node scripts\\native-m2-acceptance.mjs <M2 acceptance exe> <unused evidence directory> [--reopen|--resume-measurement <prior JSON>]");
+if (!executableArg || !outputArg || (mode && (!["--reopen", "--review-gaps", "--resume-measurement"].includes(mode) || !previousArg))) {
+  throw new Error("Usage: node scripts\\native-m2-acceptance.mjs <M2 acceptance exe> <unused evidence directory> [--reopen|--review-gaps|--resume-measurement <prior JSON>]");
 }
 const executable = resolve(executableArg);
 const verified = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
@@ -167,12 +167,12 @@ async function fill(selector, text) {
   if (text) await session.call("Input.insertText", { text });
 }
 const click = async label => {
-  const button = `Array.from(document.querySelectorAll('button')).find(b=>b.textContent.trim()===${JSON.stringify(label)})`;
-  await waitFor(`(${button}) && !(${button}).disabled`);
+  const button = `Array.from((document.querySelector('dialog[open]')||document).querySelectorAll('button')).find(b=>b.textContent.trim()===${JSON.stringify(label)})`;
+  await waitFor(`(${button}) && !(${button}).matches(':disabled')`);
   await session.evaluate(`(${button}).click()`);
 };
 async function trustedClick(selector, measured = false) {
-  await waitFor(`document.querySelector(${JSON.stringify(selector)}) && !document.querySelector(${JSON.stringify(selector)}).disabled`);
+  await waitFor(`document.querySelector(${JSON.stringify(selector)}) && !document.querySelector(${JSON.stringify(selector)}).matches(':disabled')`);
   const point = await session.evaluate(`(()=>{
     const element=document.querySelector(${JSON.stringify(selector)});
     element.scrollIntoView({block:'center'});
@@ -391,6 +391,7 @@ try {
     evidence.checks.exactSyntheticContinuationTaskVerified = true;
     await clickView("All tasks");
     await waitFor("window.__m2Query?.request.view==='all' && document.querySelector('.browse')?.getAttribute('aria-busy')==='false'");
+    assert.ok(await session.evaluate("document.querySelectorAll('.filters .tag-options input').length>=2"), "Read-only tag review requires two preserved tags");
     await session.evaluate("window.__m2IntentStart=0");
     await trustedClick(`.task-row[data-task-id="${id}"] .complete-control`);
     await waitFor(`${canonicalWrite} && window.__m2Write.command==='set_task_status' &&
@@ -401,6 +402,42 @@ try {
     const snapshot = await allTasks();
     assert.deepEqual(snapshot.tasks, previous.finalRecords);
     evidence.checks.nativeReopenExactSnapshot = true; evidence.finalRecords = snapshot.tasks;
+    if (mode === "--review-gaps") {
+      await clickView("Completed");
+      await waitFor("window.__m2Query?.request.view==='completed' && document.querySelector('.browse')?.getAttribute('aria-busy')==='false'");
+      const controls = await session.evaluate(`(()=>{
+        const select=label=>Array.from(document.querySelectorAll('.filters > label')).find(e=>e.textContent.startsWith(label)).querySelector('select');
+        return {statusDisabled:select('Status').disabled,status:Array.from(select('Status').options).map(o=>o.textContent),
+          deadlines:Array.from(select('Deadline').options).map(o=>o.value)};
+      })()`);
+      assert.equal(controls.statusDisabled, true);
+      assert.deepEqual(controls.status, ["Done only"]);
+      assert.ok(controls.deadlines.includes("past") && controls.deadlines.includes("future") && !controls.deadlines.includes("overdue"));
+      evidence.checks.nativeHistoricalFilterControls = true;
+      assert.ok(snapshot.tasks.some(t => t.status === "done"), "Read-only checklist review requires a preserved Done task");
+      await trustedClick(".task-row .title-button");
+      await waitFor("document.querySelector('.editor')?.getAttribute('aria-busy')==='false'");
+      await trustedClick(".editor #checklist > button");
+      await fill(".checklist li:last-child input:not([type=checkbox])", "Read-only review draft - never saved");
+      await select("#edit-status", "done");
+      await trustedClick(".editor button[type=submit]");
+      await waitFor("document.querySelector('dialog')?.textContent.includes('Reopen this task to change its checklist?')");
+      await click("Cancel");
+      await click("Back to tasks");
+      await waitFor("document.querySelector('dialog')?.textContent.includes('Save your changes before leaving?')");
+      await click("Discard changes");
+      await waitFor("!document.querySelector('.editor') && !document.querySelector('dialog')");
+      evidence.checks.nativeChecklistConsentAndDiscard = true;
+      await clickView("All tasks");
+      await waitFor("window.__m2Query?.request.view==='all' && document.querySelector('.browse')?.getAttribute('aria-busy')==='false'");
+      await trustedClick(".filters .tag-options label:nth-of-type(1) input");
+      await waitFor("window.__m2Query?.request.filters.tagIds.length===1 && document.querySelector('.browse')?.getAttribute('aria-busy')==='false'");
+      await trustedClick(".filters .tag-options label:nth-of-type(2) input");
+      await waitFor("window.__m2Query?.request.filters.tagIds.length===2 && document.querySelector('.browse')?.getAttribute('aria-busy')==='false'");
+      evidence.checks.nativeMultipleTagPayload = true;
+      await click("Clear filters");
+      await waitFor("window.__m2Query?.request.filters.tagIds.length===0 && document.querySelector('.browse')?.getAttribute('aria-busy')==='false'");
+    }
     await click("Backup & restore");
     const destination = join(output, "reopened.cue.json");
     await click("Export all data"); await dialogFile(destination);
@@ -435,7 +472,7 @@ try {
     await fill("#edit-notes", "Plain notes\nSecond line");
     await fill("#edit-due", "2026-12-31"); await select("#edit-importance", "high");
     await select("#edit-project", groups.projects[0].id);
-    await session.evaluate("document.querySelector('.tag-options input[type=checkbox]').click()");
+    await session.evaluate("document.querySelector('.editor .tag-options input[type=checkbox]').click()");
     await click("Add checklist item"); await fill(".checklist input:not([type=checkbox])", "Child");
     await click("Save changes");
     await waitFor("document.querySelector('.metadata dd') && !document.querySelector('.editor fieldset').disabled");

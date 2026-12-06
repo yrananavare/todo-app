@@ -45,6 +45,16 @@ export function TaskEditor(p: Props) {
     [items[index], items[index + direction]] = [items[index + direction], items[index]];
     change({ subtasks: items });
   };
+  const conflict = p.conflict;
+  const changedGroups = conflict ? (["projects", "tags"] as const).flatMap(kind => {
+    const ids = kind === "projects" ? [p.detail.task.projectId, p.draft.projectId].flatMap(id => id ? [id] : []) :
+      [...p.detail.task.tagIds, ...p.draft.tagIds];
+    return [...new Set(ids)].flatMap(id => {
+      const before = p.detail.catalog[kind].find(g => g.id === id)?.name;
+      const after = conflict.catalog[kind].find(g => g.id === id)?.name;
+      return before === after ? [] : [{ kind, id, before, after }];
+    });
+  }) : [];
   return <section className="editor" aria-labelledby="editor-heading" aria-busy={p.frozen}
     onFocusCapture={e => { if (e.target instanceof HTMLElement) lastFocused.current = e.target; }}>
     <div className="list-heading"><h2 id="editor-heading">Task details</h2><button ref={back} disabled={p.frozen} onClick={p.onCancel}>Back to tasks</button></div>
@@ -52,6 +62,11 @@ export function TaskEditor(p: Props) {
     {p.detail.task.archivedAt && <p className="lifecycle-label">Archived</p>}
     {p.conflict && <section className="notice warning" aria-label="Review conflict">
       <h3>This task changed since you opened it.</h3><p>Your draft is still here. Compare both versions before explicitly reapplying.</p>
+      {p.conflict.generation !== p.detail.generation && <p>The dataset generation changed. Review the current group choices as well as the task.</p>}
+      {changedGroups.length > 0 && <ul>{changedGroups.map(g => <li key={`${g.kind}-${g.id}`}>
+        {g.kind === "projects" ? "Project" : "Tag"}: <bdi>{g.before ?? "Not in the original catalogue"}</bdi>
+        {" to "}<bdi>{g.after ?? "Removed - choose again"}</bdi>
+      </li>)}</ul>}
       <details open><summary>Current saved version</summary><pre>{JSON.stringify(p.conflict.task, null, 2)}</pre></details>
       <details><summary>Your draft</summary><pre>{JSON.stringify(p.draft, null, 2)}</pre></details>
       <button disabled={p.frozen} onClick={p.onReload}>Reload saved version</button>

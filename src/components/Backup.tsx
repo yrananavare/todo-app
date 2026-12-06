@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from "react";
-import { m2Api, type ImportPreview, type Mutation, type Recovery, type Resolution, type Selection } from "../lib/m2";
+import { m2Api, type Ack, type ImportPreview, type Mutation, type Recovery, type Resolution, type Selection } from "../lib/m2";
 import { messages, safeError, type AppError } from "../lib/tasks";
 
 type Props = {
   frozen: boolean; generation: number;
-  onMutation: (intent: Mutation, done: () => void) => void;
+  onMutation: (intent: Mutation, done: (ack: Ack) => void) => void;
   onBusy: (busy: boolean) => void; onDirty: (dirty: boolean) => void;
 };
 export function Backup(p: Props) {
@@ -57,9 +57,15 @@ export function Backup(p: Props) {
   });
   const resolve = (resolution: Resolution) => {
     if (!selection) return;
-    const choices = [...resolutions.filter(v => v.kind !== resolution.kind || v.id !== resolution.id), resolution];
+    const choices = [...resolutions.filter(v => (resolution.kind === "task" || v.kind !== "task") &&
+      (v.kind !== resolution.kind || v.id !== resolution.id)), resolution];
     setResolutions(choices);
     void run(() => compute(selection, mode, choices));
+  };
+  const reviewAgain = () => {
+    if (!selection) return;
+    setResolutions([]);
+    void run(() => compute(selection, mode, []));
   };
   const cancel = () => void run(async () => {
     if (chosen.current) await m2Api.cancel(chosen.current.token);
@@ -72,15 +78,17 @@ export function Backup(p: Props) {
       context: { operationId: crypto.randomUUID(), requestEpoch: preview.epoch },
       planId: preview.planId, expectedGeneration: preview.generation,
       confirmation: mode === "replace" ? confirmation : null,
-    } }, () => {
+    } }, ack => {
       select(null); setPreview(null); setConflicts([]); setConfirmation("");
-      setStatus("Restore committed. Your previous data is preserved in the verified recovery copy.");
+      if (ack.effect.kind === "import") setStatus(`Restore committed: ${ack.effect.added} added, ${ack.effect.updated} updated, ${ack.effect.unchanged} unchanged, ${ack.effect.keptLocal} kept local, ${ack.effect.removed} removed. Recovery copy: ${ack.recoveryCopyId}.`);
       void m2Api.recoveries().then(v => { if (active.current) setCopies(v); })
         .catch((e: unknown) => { if (active.current) setError(safeError(e, false)); });
     });
   };
   const disabled = p.frozen || working;
   const stale = !!preview && preview.generation !== p.generation;
+  const groupConflicts = conflicts.filter(c => c.kind !== "task");
+  const visibleConflicts = groupConflicts.length ? groupConflicts : conflicts;
   return <section aria-labelledby="backup-heading" aria-busy={working}>
     <h2 id="backup-heading">Backup &amp; restore</h2>
     <p className="helper">JSON backups contain the entire collection, including Completed, Archived, Trash, and unused groups. They are plaintext, not encrypted. Keep them private.</p>
@@ -106,33 +114,34 @@ export function Backup(p: Props) {
           void run(() => compute(selection, next, []));
         }}><option value="merge">Merge - keep absent local records</option><option value="replace">Replace all - adopt the entire backup</option></select>
       <button disabled={disabled} onClick={cancel}>Cancel import</button>
+      {preview && <button disabled={disabled} onClick={reviewAgain}>Refresh preview</button>}
       {!preview && !working && <button disabled={disabled} onClick={() => void run(() => compute(selection, mode, resolutions))}>Retry preview</button>}
-      {stale && <div className="notice warning"><p>Your data changed. Review a fresh preview.</p>
-        <button disabled={disabled} onClick={() => void run(() => compute(selection, mode, resolutions))}>Refresh preview</button></div>}
+      {stale && <div className="notice warning"><p>Your data changed. Review a fresh preview.</p></div>}
       {mode === "merge" && conflicts.length > 0 && <>
         {!preview && !working && <p className="helper">The last conflict comparison is retained. Adjust your choices or retry preview before applying.</p>}
-        {conflicts.some(c => c.kind === "task") && <button disabled={disabled}
+        {groupConflicts.length > 0 && <p className="helper">Resolve project and tag mappings first. Task comparisons use those reviewed assignments.</p>}
+        {groupConflicts.length === 0 && conflicts.some(c => c.kind === "task") && <button disabled={disabled}
           onClick={() => {
             const choices: Resolution[] = [...resolutions.filter(r => r.kind !== "task"),
               ...conflicts.filter(c => c.kind === "task").map(c => ({ kind: "task" as const, id: c.id, choice: "local" as const }))];
             setResolutions(choices); void run(() => compute(selection, mode, choices));
           }}>Keep all local task conflicts</button>}
-        {conflicts.map(c => <fieldset key={`${c.kind}-${c.id}`} disabled={disabled}>
+        {visibleConflicts.map(c => <fieldset key={`${c.kind}-${c.id}`} disabled={disabled}>
           <legend>{c.kind}: <bdi>{c.name}</bdi></legend><p>{c.reason}</p>
           <details><summary>Compare local and backup</summary><h4>Local</h4><pre>{JSON.stringify(c.local, null, 2)}</pre>
             <h4>Backup</h4><pre>{JSON.stringify(c.incoming, null, 2)}</pre></details>
-          <label><input type="radio" name={`${c.kind}-${c.id}`} checked={resolutions.some(r => r.kind === c.kind && r.id === c.id && r.choice === "local")}
+          {(c.kind === "task" || c.localId === c.id) && <><label><input type="radio" name={`${c.kind}-${c.id}`} checked={resolutions.some(r => r.kind === c.kind && r.id === c.id && r.choice === "local")}
             onChange={() => resolve({ kind: c.kind, id: c.id, choice: "local" })} />Keep local</label>
           <label><input type="radio" name={`${c.kind}-${c.id}`} checked={resolutions.some(r => r.kind === c.kind && r.id === c.id && r.choice === "backup")}
-            onChange={() => resolve({ kind: c.kind, id: c.id, choice: "backup" })} />Use backup</label>
+            onChange={() => resolve({ kind: c.kind, id: c.id, choice: "backup" })} />Use backup</label></>}
           {c.kind !== "task" && c.localId && <button onClick={() => {
             if (c.kind !== "task" && c.localId) resolve({ kind: c.kind, id: c.id, choice: "reuse", targetId: c.localId });
           }}>Explicitly reuse local group</button>}
           {c.kind !== "task" && <form onSubmit={e => {
             e.preventDefault(); const form = new FormData(e.currentTarget); const name = form.get("name");
             if (c.kind !== "task" && typeof name === "string") resolve({ kind: c.kind, id: c.id, choice: "rename", name });
-          }}><label htmlFor={`rename-${c.id}`}>Rename incoming group</label><div className="field-line">
-            <input id={`rename-${c.id}`} name="name" required dir="auto" /><button type="submit">Use explicit new name</button></div></form>}
+          }}><label htmlFor={`rename-${c.kind}-${c.id}`}>Rename incoming group</label><div className="field-line">
+            <input id={`rename-${c.kind}-${c.id}`} name="name" required dir="auto" /><button type="submit">Use explicit new name</button></div></form>}
         </fieldset>)}
       </>}
       {preview && <>

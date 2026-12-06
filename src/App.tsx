@@ -4,9 +4,9 @@ import { Groups } from "./components/Groups";
 import { Modal } from "./components/Modal";
 import { TaskEditor } from "./components/TaskEditor";
 import {
-  editable, editorError, importances, m2Api, statuses, statusLabel,
+  acknowledges, editable, editorError, importances, m2Api, statuses, statusLabel,
   type Ack, type Catalog, type Context, type Detail, type EditableTask, type Group,
-  type Mutation, type Page, type Query, type TaskSummary, type View,
+  type Mutation, type Page, type Query, type TaskDetail, type TaskSummary, type View,
 } from "./lib/m2";
 import { messages, safeError, type AppError } from "./lib/tasks";
 import { normalizeTitle, titleError } from "./lib/title";
@@ -17,7 +17,8 @@ const initialQuery: Query = { view: "inbox", projectId: null, search: "", status
   filterProjectId: null, tagIds: [], due: "any", sort: "newest", cursor: null };
 const hardStops = new Set(["SCHEMA_TOO_NEW", "SCHEMA_UNRECOGNIZED", "DATABASE_CORRUPT", "DATABASE_INVALID_DATA"]);
 type Screen = "browse" | "projects" | "groups" | "backup";
-type Pending = { intent: Mutation; unknown: boolean; done: () => void };
+type Completion = (ack: Ack, task: TaskDetail | TaskSummary | null) => void;
+type Pending = { intent: Mutation; unknown: boolean; done: Completion; cancelNavigationOnFailure: boolean };
 type Dialog =
   | { kind: "dirty"; next: () => void }
   | { kind: "confirm"; title: string; body: string; action: string; confirm: () => void }
@@ -52,12 +53,13 @@ export default function App() {
   const previousDetail = useRef<string | null>(null);
   const restoreBrowseFocus = useRef(false);
   const restoreSearchFocus = useRef(false);
+  const taskFocus = useRef<{ id: string | null } | null>(null);
   const composing = useRef(false);
   const searchComposing = useRef(false);
   const mounted = useRef(false);
   const sequence = useRef(0);
   const mutationGate = useRef(false);
-  const acknowledged = useRef<{ ack: Ack; done: () => void } | null>(null);
+  const acknowledged = useRef<{ ack: Ack; done: Completion; intent: Mutation | null; currentEpoch?: string; cancelNavigationOnFailure: boolean } | null>(null);
   const closing = useRef(false);
   const unlisten = useRef<(() => void) | null>(null);
   const searchTimer = useRef<number | null>(null);
@@ -65,7 +67,8 @@ export default function App() {
   const dirtyEditor = () => !!current.current.draft && !!current.current.detail &&
     JSON.stringify(editable(current.current.draft)) !== JSON.stringify(editable(current.current.detail.task));
   const dirty = () => dirtyEditor() || !!current.current.capture || current.current.otherDirty;
-  const context = (): Context => ({ operationId: crypto.randomUUID(), requestEpoch: current.current.page?.epoch ?? current.current.catalog!.epoch });
+  const context = (epoch = current.current.page?.epoch ?? current.current.catalog!.epoch): Context =>
+    ({ operationId: crypto.randomUUID(), requestEpoch: epoch });
   const focusCapture = () => { if (!current.current.dialog) captureInput.current?.focus(); };
 
   const refresh = async (query = current.current.query, append = false, detailId: string | null = null): Promise<false | { detail: Detail | null }> => {
@@ -148,42 +151,71 @@ export default function App() {
       update({ detail, draft: editable(detail.task), catalog: detail.catalog, busy: null });
     } catch (e: unknown) { if (mounted.current && token === sequence.current) update({ busy: null, error: safeError(e, false) }); }
   };
-  const settle = async (ack: Ack, done: () => void) => {
-    acknowledged.current = { ack, done };
-    const intent = current.current.pending?.intent;
+  const resetBrowseQuery = () => {
+    if (searchTimer.current !== null) window.clearTimeout(searchTimer.current);
+    searchTimer.current = null; setSearchDraft("");
+    update({ query: initialQuery, undo: null });
+  };
+  const settle = async (ack: Ack, done: Completion, knownEpoch = acknowledged.current?.currentEpoch) => {
+    const intent = current.current.pending?.intent ?? acknowledged.current?.intent ?? null;
+    const cancelNavigationOnFailure = current.current.pending?.cancelNavigationOnFailure ?? acknowledged.current?.cancelNavigationOnFailure ?? false;
+    acknowledged.current = { ack, done, intent, currentEpoch: knownEpoch, cancelNavigationOnFailure };
+    const previousEpoch = current.current.page?.epoch;
     if (intent?.command === "set_task_lifecycle" && intent.request.action === "trash" && ack.effect.kind === "task")
       update({ undo: { id: ack.effect.taskId, revision: ack.effect.revision, epoch: ack.resultEpoch } });
     update({ pending: null, busy: null, error: null, status: "Change saved on this device." });
     const old = current.current.detail;
     const preservedDraft = old && dirtyEditor() && ack.effect.kind !== "import" &&
       (ack.effect.kind !== "task" || ack.effect.taskId !== old.task.id) ? current.current.draft : null;
-    if (ack.effect.kind === "import" || ack.resultEpoch !== current.current.page?.epoch) {
+    const replacing = ack.effect.kind === "import" && ack.resultEpoch !== ack.requestEpoch;
+    if (replacing || (knownEpoch && knownEpoch !== previousEpoch)) resetBrowseQuery();
+    if (ack.effect.kind === "import") {
       update({ detail: null, draft: null, conflict: null, undo: null });
     }
-    const detailId = old && ack.effect.kind !== "import" && ack.resultEpoch === old.epoch ? old.task.id : null;
-    const refreshed = await refresh({ ...current.current.query, cursor: null }, false, detailId);
+    const detailCandidate = old?.task.id ??
+      (ack.effect.kind === "task" && intent?.command !== "create_task_v2" ? ack.effect.taskId : null);
+    const detailEpoch = old?.epoch ?? ack.resultEpoch;
+    const detailId = ack.effect.kind !== "import" && ack.resultEpoch === detailEpoch &&
+      (!knownEpoch || knownEpoch === detailEpoch) ? detailCandidate : null;
+    let refreshed = await refresh({ ...current.current.query, cursor: null }, false, detailId);
+    if (!refreshed && detailId && current.current.error?.code === "TASK_NOT_FOUND")
+      refreshed = await refresh({ ...current.current.query, cursor: null });
     if (!mounted.current) return;
+    if (refreshed && current.current.page?.epoch !== previousEpoch &&
+      JSON.stringify(current.current.query) !== JSON.stringify(initialQuery)) {
+      resetBrowseQuery();
+      refreshed = await refresh();
+    }
     if (!refreshed) {
       update({ savedButStale: true, status: "Your change was saved, but the view could not refresh." }); return;
     }
-    if (old && refreshed.detail) {
+    const superseded = ack.resultEpoch !== current.current.page?.epoch;
+    const taskId = ack.effect.kind === "task" ? ack.effect.taskId : null;
+    const canonicalTask = refreshed.detail?.task.id === taskId ? refreshed.detail.task :
+      current.current.page?.tasks.find(t => t.id === taskId) ?? null;
+    if (old && preservedDraft) {
+      const latest = refreshed.detail;
+      update({ detail: old, draft: preservedDraft,
+        conflict: latest && (latest.epoch !== old.epoch || latest.generation !== old.generation || latest.task.revision !== old.task.revision) ? latest : null });
+    } else if (old && ack.effect.kind !== "import") {
       const detail = refreshed.detail;
-      if (preservedDraft && (detail.epoch !== old.epoch || detail.task.revision !== old.task.revision))
-        update({ conflict: detail, catalog: detail.catalog });
-      else update({ detail, draft: preservedDraft ?? editable(detail.task), catalog: detail.catalog, conflict: null,
-        editorValidation: preservedDraft ? current.current.editorValidation : null });
+      update({ detail, draft: detail ? editable(detail.task) : null, conflict: null, editorValidation: null });
     }
     if (mounted.current) {
       acknowledged.current = null;
-      update({ savedButStale: false, status: "Change saved on this device." }); done();
+      update({ savedButStale: false, status: superseded
+        ? `This change committed, but a later restore replaced that dataset. Showing the current collection.${preservedDraft ? " Your independent editor draft is retained; review it before leaving." : ""}`
+        : "Change saved on this device." });
+      if (!superseded || !cancelNavigationOnFailure) done(ack, canonicalTask);
     }
   };
-  const execute = async (intent: Mutation, done: () => void = () => {}, safeRetry = false) => {
+  const execute = async (intent: Mutation, done: Completion = () => {},
+    options: { safeRetry?: boolean; cancelNavigationOnFailure?: boolean } = {}) => {
     if (mutationGate.current || acknowledged.current || !current.current.windowReady || current.current.windowError ||
-      (current.current.pending?.unknown && !safeRetry) || (current.current.error && hardStops.has(current.current.error.code))) return;
-    const previouslyUnknown = safeRetry && !!current.current.pending?.unknown;
+      (current.current.pending?.unknown && !options.safeRetry) || (current.current.error && hardStops.has(current.current.error.code))) return;
+    const previouslyUnknown = options.safeRetry && !!current.current.pending?.unknown;
     mutationGate.current = true;
-    const pending: Pending = { intent, done, unknown: false };
+    const pending: Pending = { intent, done, unknown: false, cancelNavigationOnFailure: !!options.cancelNavigationOnFailure };
     update({ busy: "save", pending, error: null, status: intent.command === "apply_import" ? "Creating a verified recovery copy, then applying the reviewed restore..." : "Saving changes..." });
     try {
       const ack = await m2Api.mutate(intent);
@@ -193,7 +225,8 @@ export default function App() {
     } catch (e: unknown) {
       if (!mounted.current) return;
       const error = safeError(e, true);
-      update({ busy: null, pending: { ...pending, unknown: previouslyUnknown || error.writeOutcome !== "notCommitted" }, error, status: "" });
+      update({ busy: null, pending: { ...pending, done: options.cancelNavigationOnFailure ? () => {} : done,
+        unknown: previouslyUnknown || error.writeOutcome !== "notCommitted" }, error, status: "" });
       if (["REVISION_CONFLICT", "CATALOG_CHANGED", "STALE_DATASET"].includes(error.code) && current.current.detail) {
         try {
           const latest = await m2Api.detail(current.current.detail.task.id);
@@ -201,6 +234,9 @@ export default function App() {
         } catch (readError: unknown) {
           if (mounted.current) update({ status: `Your draft is retained. The current saved version could not be read (${safeError(readError, false).code}).` });
         }
+      } else if (error.code === "STALE_IMPORT" || error.code === "STALE_DATASET") {
+        const refreshed = await refresh();
+        if (mounted.current && refreshed) update({ error, status: "The dataset changed. Review the current data before trying again." });
       }
     } finally { mutationGate.current = false; }
   };
@@ -212,34 +248,35 @@ export default function App() {
       const result = await m2Api.operation(pending.intent.request.context);
       if (!mounted.current) return;
       if (result.status === "committed") {
+        if (!acknowledges(pending.intent, result.ack)) throw safeError(null, true);
         if (pending.intent.command === "create_task_v2") update({ capture: "" });
-        await settle(result.ack, pending.done);
+        await settle(result.ack, pending.done, result.currentEpoch);
       } else update({ busy: null, pending: { ...pending, unknown: false }, error: null, status: "The operation did not commit. Your draft is retained; retry or edit it." });
     } catch (e: unknown) {
       if (mounted.current) update({ busy: null, error: safeError(e, false), pending: { ...pending, unknown: true }, status: "The operation is still unconfirmed. Keep its exact intent unchanged." });
     } finally { mutationGate.current = false; }
   };
-  const submitCapture = (done = focusCapture) => {
+  const submitCapture = (done: Completion = focusCapture, cancelNavigationOnFailure = false) => {
     const state = current.current;
     if (state.busy || acknowledged.current || composing.current || !state.page || state.pending?.unknown) return;
     const invalid = titleError(state.capture);
     if (invalid) { update({ error: safeError({ code: invalid, diagnosticId: crypto.randomUUID(), writeOutcome: "notCommitted", field: "title" }, true) }); focusCapture(); return; }
-    void execute({ command: "create_task_v2", request: { context: context(), title: normalizeTitle(state.capture) } }, done);
+    void execute({ command: "create_task_v2", request: { context: context(), title: normalizeTitle(state.capture) } }, done, { cancelNavigationOnFailure });
   };
-  const saveEditor = (done: () => void = () => {}) => {
+  const saveEditor = (done: Completion = () => {}, cancelNavigationOnFailure = false) => {
     const state = current.current;
-    if (!state.detail || !state.draft || state.busy || acknowledged.current || state.pending?.unknown || state.conflict) return;
+    if (!state.detail || state.detail.task.trashedAt || !state.draft || state.busy || acknowledged.current || state.pending?.unknown || state.conflict) return;
     const validation = editorError(state.draft);
     if (validation) { update({ editorValidation: validation }); return; }
     const draft = editable(state.draft);
     const remaining = draft.subtasks.filter(s => !s.completed).length;
-    const needsComplete = draft.status === "done" && remaining > 0;
-    const needsReopen = state.detail.task.status === "done" && remaining > 0 && draft.status !== "done";
+    const needsReopen = state.detail.task.status === "done" && remaining > 0;
+    const needsComplete = draft.status === "done" && remaining > 0 && !needsReopen;
     const commit = (completeRemainingSubtasks: boolean, reopenForChecklist: boolean) => {
       update({ dialog: null });
-      void execute({ command: "update_task", request: { context: context(),
+      void execute({ command: "update_task", request: { context: context(state.detail!.epoch),
         version: { id: state.detail!.task.id, revision: state.detail!.task.revision },
-        catalogGeneration: state.detail!.generation, task: draft, completeRemainingSubtasks, reopenForChecklist } }, done);
+        catalogGeneration: state.detail!.generation, task: draft, completeRemainingSubtasks, reopenForChecklist } }, done, { cancelNavigationOnFailure });
     };
     if (needsComplete || needsReopen) update({ dialog: { kind: "confirm",
       title: needsComplete ? `Complete task and ${remaining} remaining subtasks?` : "Reopen this task to change its checklist?",
@@ -247,33 +284,54 @@ export default function App() {
       action: needsComplete ? "Complete task and subtasks" : "Reopen and save", confirm: () => commit(needsComplete, needsReopen) } });
     else commit(false, false);
   };
-  const statusAction = (task: TaskSummary) => navigate(() => {
-    const status = task.status === "done" ? "todo" as const : "done" as const;
-    const commit = (consent: boolean) => {
-      update({ dialog: null });
-      void execute({ command: "set_task_status", request: { context: context(), version: { id: task.id, revision: task.revision }, status, completeRemainingSubtasks: consent } });
-    };
-    const remaining = task.subtaskCount - task.completedSubtaskCount;
-    if (status === "done" && remaining) update({ dialog: { kind: "confirm", title: `Complete task and ${remaining} remaining subtasks?`,
-      body: task.title, action: "Complete task and subtasks", confirm: () => commit(true) } });
-    else commit(false);
-  });
-  const lifecycle = (task: { id: string; revision: number; title: string; subtaskCount?: number }, action: "archive" | "unarchive" | "trash" | "restore") => {
+  const rowNeighbours = (id: string) => {
+    const rows = current.current.page?.tasks ?? [];
+    const index = rows.findIndex(t => t.id === id);
+    return [...rows.slice(index + 1), ...rows.slice(0, index).reverse()].map(t => t.id);
+  };
+  const finishTaskAction = (id: string, neighbours: string[], ack: Ack, task: TaskDetail | TaskSummary | null) => {
+    const state = current.current;
+    if (ack.resultEpoch !== state.page?.epoch) return;
+    if (!state.detail && !state.page?.tasks.some(t => t.id === id))
+      taskFocus.current = { id: neighbours.find(id => state.page?.tasks.some(t => t.id === id)) ?? null };
+    const changedAgain = task && ack.effect.kind === "task" && task.revision !== ack.effect.revision;
+    update({ status: task ? `${changedAgain ? "This change committed; the task changed again. " : ""}Task is ${statusLabel[task.status]} in ${destination(task)}.` :
+      "Change committed. The task no longer matches this view." });
+  };
+  const destination = (task: TaskDetail | TaskSummary) => task.trashedAt ? "Trash" : task.archivedAt ? "Archived" :
+    task.status === "done" ? "Completed" : task.projectId ? "its project" : "Inbox";
+  const statusAction = (task: TaskSummary, sourceEpoch: string) => {
+    const neighbours = rowNeighbours(task.id);
+    navigate(() => {
+      const status = task.status === "done" ? "todo" as const : "done" as const;
+      const commit = (consent: boolean) => {
+        update({ dialog: null });
+        void execute({ command: "set_task_status", request: { context: context(sourceEpoch), version: { id: task.id, revision: task.revision }, status, completeRemainingSubtasks: consent } },
+          (ack, canonical) => finishTaskAction(task.id, neighbours, ack, canonical));
+      };
+      const remaining = task.subtaskCount - task.completedSubtaskCount;
+      if (status === "done" && remaining) update({ dialog: { kind: "confirm", title: `Complete task and ${remaining} remaining subtasks?`,
+        body: task.title, action: "Complete task and subtasks", confirm: () => commit(true) } });
+      else commit(false);
+    });
+  };
+  const lifecycle = (task: TaskDetail | TaskSummary, sourceEpoch: string, action: "archive" | "unarchive" | "trash" | "restore") => {
+    const neighbours = rowNeighbours(task.id);
     const commit = () => {
       update({ dialog: null });
-      void execute({ command: "set_task_lifecycle", request: { context: context(), version: { id: task.id, revision: task.revision }, action } });
+      void execute({ command: "set_task_lifecycle", request: { context: context(sourceEpoch), version: { id: task.id, revision: task.revision }, action } },
+        (ack, canonical) => finishTaskAction(task.id, neighbours, ack, canonical));
     };
     if (action === "trash") update({ dialog: { kind: "confirm", title: "Delete this task to Trash?",
-      body: `${task.title}. Its ${task.subtaskCount ?? current.current.detail?.task.subtasks.length ?? 0} checklist items and all assignments stay recoverable.`, action: "Delete to Trash", confirm: commit } });
+      body: `${task.title}. Its ${"subtaskCount" in task ? task.subtaskCount : task.subtasks.length} checklist items and all assignments stay recoverable.`, action: "Delete to Trash", confirm: commit } });
     else commit();
   };
-  const removeGroup = (kind: "project" | "tag", group: Group) => {
-    const generation = current.current.catalog!.generation;
+  const removeGroup = (kind: "project" | "tag", group: Group, { generation, epoch }: Catalog) => {
     update({ dialog: { kind: "confirm", title: `Remove ${kind} ${group.name}?`,
       body: `This removes ${group.affectedTasks} assignments, including completed, archived, and trashed tasks. No task is deleted.${kind === "project" ? " Open live tasks return to Inbox." : ""}`,
       action: `Remove ${kind}`, confirm: () => {
         update({ dialog: null });
-        void execute({ command: kind === "project" ? "remove_project" : "remove_tag", request: { context: context(), id: group.id, expectedRevision: group.revision, expectedGeneration: generation } });
+        void execute({ command: kind === "project" ? "remove_project" : "remove_tag", request: { context: context(epoch), id: group.id, expectedRevision: group.revision, expectedGeneration: generation } });
       } } });
   };
   const changeQuery = (patch: Partial<Query>) => navigate(() => {
@@ -287,10 +345,10 @@ export default function App() {
     if (current.current.otherDirty) return;
     update({ dialog: null });
     const afterEditor = () => {
-      if (current.current.capture) submitCapture(next);
+      if (current.current.capture) submitCapture(next, true);
       else next();
     };
-    if (dirtyEditor()) saveEditor(afterEditor); else afterEditor();
+    if (dirtyEditor()) saveEditor(afterEditor, true); else afterEditor();
   };
   const discard = (next: () => void) => {
     update({ dialog: null, capture: "", draft: current.current.detail ? editable(current.current.detail.task) : null,
@@ -343,6 +401,13 @@ export default function App() {
       restoreSearchFocus.current = false;
     }
   }, [model.detail?.task.id, model.screen, model.busy, model.dialog, model.page === null]);
+  useEffect(() => {
+    if (!taskFocus.current || model.busy || model.dialog) return;
+    const id = taskFocus.current.id;
+    const target = id ? document.querySelector<HTMLElement>(`[data-task-id="${id}"] .title-button`) : null;
+    (target ?? document.querySelector<HTMLElement>("h1"))?.focus();
+    taskFocus.current = null;
+  }, [model.busy, model.dialog, model.status]);
   const frozen = !!model.busy || !!acknowledged.current || !!model.pending?.unknown || !model.windowReady || !!model.windowError ||
     (!!model.error && hardStops.has(model.error.code));
   const searchDisabled = (frozen && model.busy !== "load") || !!acknowledged.current || !!model.pending?.unknown ||
@@ -408,7 +473,7 @@ export default function App() {
           <button disabled={!!model.busy} onClick={() => void checkOperation()}>Check operation</button>
           <button disabled={!!model.busy || !!model.conflict || !model.windowReady} onClick={() => {
             const pending = current.current.pending!;
-            void execute(pending.intent, pending.done, true);
+            void execute(pending.intent, pending.done, { safeRetry: true, cancelNavigationOnFailure: pending.cancelNavigationOnFailure });
           }}>Retry same operation</button>
           {!model.pending.unknown && <button disabled={!!model.busy} onClick={() => update({ pending: null, error: null })}>Keep editing</button>}
         </div>}
@@ -489,14 +554,16 @@ export default function App() {
             <ul className="task-list">{model.page?.tasks.map((task, i, tasks) => <li className="task-row" key={task.id} data-task-id={task.id}>
               {model.query.view === "upcoming" && (i === 0 || bucket(task.dueOn, model.page!.localDate) !== bucket(tasks[i - 1].dueOn, model.page!.localDate)) &&
                 <h3 className="deadline-bucket">{bucket(task.dueOn, model.page!.localDate)}</h3>}
-              <div className="row-main">{task.trashedAt ? <button disabled={frozen || model.stale} onClick={() => navigate(() => lifecycle(task, "restore"))} aria-label={`Restore ${task.title}`}>Restore</button> :
+              <div className="row-main">{task.trashedAt ? <button disabled={frozen || model.stale} onClick={() => {
+                const epoch = model.page!.epoch; navigate(() => lifecycle(task, epoch, "restore"));
+              }} aria-label={`Restore ${task.title}`}>Restore</button> :
                 <button disabled={frozen || model.stale} className="complete-control" aria-label={`${task.status === "done" ? "Reopen" : "Complete"} ${task.title}`}
-                  onClick={() => statusAction(task)}>{task.status === "done" ? "Done" : "Complete"}</button>}
+                  onClick={() => statusAction(task, model.page!.epoch)}>{task.status === "done" ? "Done" : "Complete"}</button>}
                 <div className="row-content"><button className="task-title title-button" disabled={frozen || model.stale} onClick={() => navigate(() => void loadDetail(task.id))}><bdi>{task.title}</bdi></button>
                   <p className="task-meta">{statusLabel[task.status]}{task.importance !== "none" && ` · ${task.importance} importance`}
                     {task.dueOn && ` · ${task.dueOn < model.page!.localDate ? task.status !== "done" && !task.archivedAt && !task.trashedAt ? "Overdue" : "Past deadline" : task.dueOn === model.page!.localDate ? "Due today" : "Due"} ${task.dueOn}`}
                     {task.projectId && <> · <bdi>{model.catalog?.projects.find(g => g.id === task.projectId)?.name}</bdi></>}
-                    {task.tagIds.map(id => <bdi key={id}> · {model.catalog?.tags.find(g => g.id === id)?.name}</bdi>)}
+                    {model.catalog?.tags.filter(g => task.tagIds.includes(g.id)).map(g => <bdi key={g.id}> · {g.name}</bdi>)}
                     {task.subtaskCount > 0 && ` · ${task.completedSubtaskCount} of ${task.subtaskCount} checklist items done`}</p>
                   <time className="sr-only" dateTime={task.createdAt}>{task.createdAt}</time></div></div>
             </li>)}</ul>
@@ -507,7 +574,7 @@ export default function App() {
             frozen={frozen} dirty={editorDirty} validation={model.editorValidation} conflict={model.conflict}
             onChange={draft => update({ draft, pending: null, editorValidation: null, error: null })}
             onSave={() => saveEditor()} onCancel={() => navigate(() => update({ detail: null, draft: null, conflict: null, pending: null }))}
-            onLifecycle={action => lifecycle(model.detail!.task, action)}
+            onLifecycle={action => lifecycle(model.detail!.task, model.detail!.epoch, action)}
             onReload={() => update({ dialog: { kind: "confirm", title: "Discard your draft and reload?", body: "Your saved task is unchanged by discarding this draft.", action: "Discard and reload", confirm: () => { update({ dialog: null }); void loadDetail(model.detail!.task.id); } } })}
             onReconcile={() => update({ dialog: { kind: "confirm", title: "Reapply this draft against the current saved version?",
               body: "You have reviewed both versions. Saving next uses the current revision and fresh group choices, not a forced overwrite.",
@@ -519,8 +586,8 @@ export default function App() {
             <p>{g.openTasks} open · {g.completedTasks} completed</p></li>)}</ul></section>}
         {model.screen === "groups" && model.catalog && <Groups key={model.componentKey} catalog={model.catalog} frozen={frozen}
           onDirty={otherDirty => update({ otherDirty })} onRemove={removeGroup}
-          onSave={(kind, id, name, expectedRevision, done) => void execute({ command: kind === "project" ? "save_project" : "save_tag",
-            request: { context: context(), id, name, expectedRevision } }, done)} />}
+          onSave={(kind, id, name, expectedRevision, epoch, done) => void execute({ command: kind === "project" ? "save_project" : "save_tag",
+            request: { context: context(epoch), id, name, expectedRevision } }, done)} />}
         {model.screen === "backup" && model.page && <Backup key={model.componentKey} generation={model.page.generation} frozen={frozen && model.busy !== "files"}
           onDirty={otherDirty => update({ otherDirty })} onBusy={busy => update({ busy: busy ? "files" : null })}
           onMutation={(intent, done) => void execute(intent, done)} />}

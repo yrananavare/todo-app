@@ -22,9 +22,9 @@ it.each([["project", 80], ["tag", 40]] as const)("validates %s names by Unicode 
   expect(onSave).not.toHaveBeenCalled(); expect(input).toHaveValue("😀".repeat(limit + 1)); expect(input).toHaveFocus();
   fireEvent.change(input, { target: { value: `\u2003${"😀".repeat(limit)}\u2003` } });
   await user.click(screen.getByRole("button", { name: `Save ${kind}` }));
-  expect(onSave).toHaveBeenCalledWith(kind, expect.any(String), "😀".repeat(limit), null, expect.any(Function));
+  expect(onSave).toHaveBeenCalledWith(kind, expect.any(String), "😀".repeat(limit), null, catalog.epoch, expect.any(Function));
   expect(input).toBeInTheDocument();
-  await act(async () => onSave.mock.calls[0][4]());
+  await act(async () => onSave.mock.calls[0][5]());
   expect(screen.queryByLabelText(`New ${kind} name`)).not.toBeInTheDocument();
 });
 
@@ -38,5 +38,17 @@ it("retains rename identity/revision and treats canonical unchanged names as cle
   await user.clear(input); await user.type(input, "\u2003Existing\u2003");
   expect(onDirty).toHaveBeenLastCalledWith(false);
   await user.click(screen.getByRole("button", { name: "Save project" }));
-  expect(onSave).toHaveBeenCalledWith("project", catalog.projects[0].id, "Existing", 3, expect.any(Function));
+  expect(onSave).toHaveBeenCalledWith("project", catalog.projects[0].id, "Existing", 3, catalog.epoch, expect.any(Function));
+});
+
+it("keeps the rename revision and epoch pinned when the catalogue is refreshed", async () => {
+  const onSave = vi.fn(), onDirty = vi.fn(), onRemove = vi.fn();
+  const props = { catalog, frozen: false, onSave, onDirty, onRemove };
+  const view = render(<Groups {...props} />);
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: "Rename Existing" }));
+  await user.type(screen.getByLabelText("Rename project name"), " draft");
+  view.rerender(<Groups {...props} catalog={{ ...catalog, epoch: "33333333-3333-4333-8333-333333333333", generation: 2 }} />);
+  await user.click(screen.getByRole("button", { name: "Save project" }));
+  expect(onSave).toHaveBeenCalledWith("project", catalog.projects[0].id, "Existing draft", 3, catalog.epoch, expect.any(Function));
 });

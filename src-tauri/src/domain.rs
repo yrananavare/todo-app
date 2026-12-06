@@ -126,6 +126,9 @@ fn completion(
     complete: bool,
     reopen: bool,
 ) -> Result<(), AppError> {
+    if old.status == Status::Done && e.subtasks.iter().any(|s| !s.completed) && !reopen {
+        return Err(AppError::field("INCOMPLETE_SUBTASKS", "subtasks"));
+    }
     if e.status == Status::Done && e.subtasks.iter().any(|s| !s.completed) {
         if old.status == Status::Done && reopen {
             e.status = Status::Todo;

@@ -74,6 +74,11 @@ the separate `src-tauri\target\acceptance\release\cue.exe`, so they do not repla
 the normal app. Use `native:dev`, not raw `tauri dev`, to keep development data separate.
 M2 acceptance builds use `src-tauri\target\acceptance-m2\release\cue.exe` and
 the distinct product `Cue (Acceptance M2)`.
+The M2 harness also accepts `--review-gaps <prior JSON>` after its executable
+and unused evidence-directory arguments for a read-only review of the preserved
+measurement fixture. It checks native controls and checklist-confirmation
+cancellation, then exports and verifies the unchanged full graph; it does not
+repeat performance measurements or replace the dataset.
 The acceptance build is marked `Cue (Acceptance)` in its Windows product metadata;
 the harness rejects normal-use, development, and older unmarked binaries before
 launching them.
@@ -130,6 +135,8 @@ and allow at most 10,000 Unicode scalars. A deadline is a valid Gregorian date,
 not a time or an inferred plan. Importance is independent of status/deadline.
 Done requires all checklist items complete; composite completion and reopening
 to add/uncheck an incomplete item require explicit consent.
+The native boundary enforces that consent even when the draft already selects
+an open status.
 
 Archive preserves status/content. Delete moves the entire aggregate to durable
 Trash, with no purge/expiry. Undo and later Restore clear only the Trash state:
@@ -153,6 +160,10 @@ conflicts never silently overwrite; compare canonical and drafted content,
 then explicitly choose fresh-revision reapply. Ctrl+F focuses scoped search,
 Ctrl+S saves the editor, Escape takes a safe cancel/dirty guard path, and
 checklist ordering has labelled Move up/Move down buttons.
+Edits retain the dataset epoch and generation they were based on. An independent
+capture does not silently rebase an unsaved editor draft; review the refreshed
+task/group choices before reapplying it. Failed or unconfirmed Save-and-continue
+cancels its queued navigation, even if a later exact-intent retry succeeds.
 
 ## Architecture and data
 
