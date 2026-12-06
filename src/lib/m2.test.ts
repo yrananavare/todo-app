@@ -42,6 +42,29 @@ it("checks response shapes and never silently returns an empty successful page",
     await expect(m2Api.query(query)).rejects.toMatchObject({ code: "TRANSPORT_ERROR", writeOutcome: "notApplicable" });
   }
 });
+it("validates combined snapshot identities and exactly the requested detail", async () => {
+  const catalog = { epoch, generation: 1, projects: [], tags: [] };
+  const task = { id: taskId, title: "Title", notes: "", subtasks: [], revision: 1, captureOrder: 1,
+    createdAt: "2026-12-06T12:00:00.000Z", updatedAt: "2026-12-06T12:00:00.000Z",
+    status: "todo", importance: "none", dueOn: null, projectId: null, tagIds: [],
+    completedAt: null, archivedAt: null, trashedAt: null };
+  vi.mocked(invoke).mockResolvedValueOnce({ page, catalog, detail: task });
+  expect(await m2Api.browse(query, taskId)).toEqual({ page, catalog,
+    detail: { epoch, generation: 1, task, catalog } });
+  expect(invoke).toHaveBeenLastCalledWith("browse_tasks", { request: {
+    query: { view: "inbox", projectId: null, query: "", filters: { statuses: [], importances: [],
+      projectIds: [], noProject: false, tagIds: [], due: "any" }, sort: "newest", cursor: null },
+    detailId: taskId,
+  } });
+  for (const response of [{ page, catalog: { ...catalog, generation: 2 }, detail: task },
+    { page, catalog: { ...catalog, epoch: taskId }, detail: task }, { page, catalog, detail: null },
+    { page, catalog, detail: { ...task, id: epoch } }]) {
+    vi.mocked(invoke).mockResolvedValueOnce(response);
+    await expect(m2Api.browse(query, taskId)).rejects.toMatchObject({ code: "TRANSPORT_ERROR" });
+  }
+  vi.mocked(invoke).mockResolvedValueOnce({ page, catalog, detail: task });
+  await expect(m2Api.browse(query)).rejects.toMatchObject({ code: "TRANSPORT_ERROR" });
+});
 it("treats malformed or unrelated mutation acknowledgements as unknown", async () => {
   vi.mocked(invoke).mockResolvedValueOnce(ack);
   expect(await m2Api.mutate(intent)).toEqual(ack);

@@ -1,10 +1,12 @@
 # Milestone 2 implementation and acceptance
 
 **M2 is implemented and integrated; milestone acceptance is not complete.**
-The integrated frontend/native application passes
-78 frontend/safety tests and 54 Rust tests (one additional profile is explicitly
-ignored by default and was run separately). The optimized isolated native run
-and separate reopen run pass the covered functional flows below. Mocked UI and
+The original integrated baseline passed 78 frontend/safety tests and 54 Rust
+tests (one additional profile is explicitly ignored by default and was run
+separately). The combined-read follow-up passes 53 focused frontend/authority
+tests and four file-backed read/cursor regressions, plus production builds and
+strict Rust linting. The optimized isolated native evidence and separate reopen
+pass the covered functional flows below. Mocked UI and
 browser prototypes are not counted as native evidence. The specified x64
 performance baseline and manual Windows gates remain open.
 
@@ -29,7 +31,7 @@ design's 40 requirements and 32 scenarios remain the full selected scope.
 | R29-R32 | Exact-v1 migration/recovery/seeded receipts and failure atomicity; schema, main-window authority, worker panic and bounded lock tests |
 | R33 | Literal React rendering, memory-only drafts, CSP/allowlisted diagnostics; hostile Unicode capture and no external HTTP(S) during native covered flows |
 | R34-R36 | Native-dialog focus safety, labelled controls/live status, keyboard/reflow/theme CSS, truthful loading/error/stale/unknown states; full Narrator/system checks still open |
-| R37 | Optimized native ARM64 measurements below; search/capture render p95 exceed 300 ms here, and the required x64 baseline remains unverified |
+| R37 | Complete trusted-input ARM64 capture/edit/complete and submitted-search measurements below; final samples are below 300 ms, but capture varied above that bound in a preliminary run and the required x64 baseline remains unverified |
 | R38 | Separate M2 acceptance identity/target, fail-closed product verification before launching/data preparation; normal-use and prior M1 datasets remain out of scope for testing |
 | R39-R40 | README commands/storage/recovery; `backup-format.md`; this evidence register; later milestones explicitly excluded |
 
@@ -74,26 +76,51 @@ IDs in this table abbreviate `M2-R01` through `M2-R40`.
 
 ## Reproducible validation and isolation
 
-The current Vitest suite passes 78 tests across seven files with
+The original integrated Vitest suite passed 78 tests across seven files with
 `npm.cmd test -- --reporter=dot --maxWorkers=2`; the production TypeScript/Vite
 build also passes. Coverage includes editor/checklist focus return, Ctrl+N/F
 draft protection, superseded detail reads, read-only recovery after an
 acknowledged write, and correction of a rejected group import resolution.
 One close-guard test still emits a React asynchronous `act` warning.
 These results are not native acceptance evidence. The full file-backed Rust
-suite passes 54 tests, including real subprocess termination during imports,
+suite passed 54 tests, including real subprocess termination during imports,
 with one explicitly ignored profile executed separately in release mode.
 Strict Clippy and Rust formatting checks pass. The authoritative flat request
 examples and named test mappings are in `src-tauri\ipc-contract.json`.
 
-Optimized native functional evidence is retained in the implementation
-session's `files\native-m2-run-11\native-m2-acceptance.json`; separate restart
-evidence is in `files\native-m2-reopen-11\native-m2-acceptance.json`.
-The latter matches all 10,105 canonical summary records and the full exported
-task/group/checklist graph SHA-256:
-`af95a70644bb59ffde2fe83aff9dc711d29aa66cf4263eda22fd527d49b8ad40`.
+The follow-up ran `src\App.test.tsx`, `src\lib\m2.test.ts`, and
+`scripts\native-acceptance.test.mjs`: 53 tests passed. Native `browse_` tests
+prove one validated snapshot for page/catalog/off-page detail and fresh external
+change detection, including corruption in excluded rows. The existing full-sort,
+midnight-cursor and hot-path external-row regressions also passed (four selected
+read/cursor tests), as did the typed IPC example test. TypeScript/Vite, strict all-target Clippy and both optimized
+native builds passed. The unchanged full suites were not rerun for this focused
+follow-up.
+
+Original native run/reopen 11 evidence remains intact. Updated functional,
+search/capture/edit evidence is retained in
+`files\native-m2-run-15\native-m2-acceptance.json`; its first completion committed,
+but the harness incorrectly expected visible button text "Reopen" rather than
+"Done" with the accessible "Reopen" label. The corrected
+`files\native-m2-run-16\native-m2-acceptance.json` continues only completion
+measurement after verifying the exact task, revision, epoch and generation.
+It retains the prior measurements' provenance instead of relabelling the
+failed full run as a pass. The separate
+`files\native-m2-reopen-16\native-m2-acceptance.json` matches all 10,105 canonical
+summary records and the full exported task/group/checklist graph SHA-256:
+`c3638c3d32d2ec56e43292517f01afc253c24da0eb8a829c3ba16afc76d1079d`.
+The original 10,000 fixture records remain exactly unchanged; timed edits and
+completion target one newly captured synthetic task.
 Earlier failed harness runs and their isolated datasets remain preserved,
 not overwritten or relabelled as passes.
+Run 11 storage was preserved as `.run-11-verified`, runs 12-14 as explicitly
+named failed roots, and the run-15 root was SHA-256 copy-verified before
+continuation. Earlier completion automation targeted a hidden list while the
+responsive editor was open; a subsequent incomplete Enter-key event did not
+activate the control. The corrected harness closes the clean editor, verifies
+control hit-testing, uses trusted pointer input, and checks canonical Done
+state and the accessible Reopen label. These were harness defects, not app
+performance optimizations.
 One early dialog automation failure saved its synthetic export to the native
 dialog's default Documents directory. The exact SHA-256-matched file was moved
 into run-6 evidence; later successful runs select isolated output paths.
@@ -103,24 +130,50 @@ launched against the user's live dataset.
 Measurements used Windows 11 ARM64, Cobalt 100 and 63.99 GiB RAM, with an
 8,428,278-byte synthetic 10,000-task fixture, two tags and two checklist items
 per task. Query/search/capture p95 use 100 samples after five warm-ups.
-Run 11 followed the native validation optimization and both optimized builds,
-without a concurrent build or test suite. Runs 9 and 10 also passed
-functionally; run 9 overlapped compilation.
+Runs 15/16 followed the combined-read correction and both optimized builds,
+without concurrent builds/tests. Run 11 used the earlier native validation
+optimization. Runs 9 and 10 also passed functionally; run 9 overlapped
+compilation.
 
 | Observed operation | ARM64 result |
 |---|---|
-| 10,000-task import | 1,143.4 ms |
-| 10,000-task export, including native dialog automation | 3,086.7 ms |
-| Query IPC p95 | 226.7 ms |
-| Submitted search to usable canonical render p95 | 324.0 ms |
-| Capture native invoke to usable canonical render p95 | 333.5 ms |
+| 10,000-task import (run 15) | 1,061.0 ms |
+| 10,000-task export, including native dialog automation (run 15) | 3,943.3 ms |
+| Standalone query IPC p95 (run 15) | 223.2 ms |
+| Submitted search input to usable canonical render p95 (run 15) | 272.0 ms |
+| Capture input to usable canonical render p95 (run 15) | 289.7 ms |
+| Edit/save input to usable canonical render p95 (run 15) | 289.8 ms |
+| Complete input to usable canonical render p95 (run 16) | 285.1 ms |
 
-Inspection/debugger/polling overhead is included. Capture starts at native
-invoke, not the earlier input intent, so it is not the complete specified
-input-to-render measurement; edit/complete input-to-render timings are also
-unverified. The search/capture values exceed the design's 300 ms bound on this
-non-baseline machine. **R37/T29 are not passed.** No x64
-timing, manual accessibility result or true OS theme result is inferred.
+Each render measurement starts at trusted pointerdown before the normal React
+action and ends after matching committed epoch/generation, canonical page and
+(for edits) editor revision/content, enabled controls and two animation frames.
+Title/draft preparation and between-sample reopen actions are outside the
+interval. Submitted search requires a post-intent response and is distinct from
+the 150 ms input debounce. Every operation has 100 saved raw samples after five
+warmups; completion continuation uses five fresh warmups.
+Native debugger pause/resume, callback observation, CDP/30 ms DOM polling and
+animation-frame overhead are included, not subtracted. Completion uses the
+visible task list with no open editor; edit includes canonical editor refresh.
+The timed completion target has no checklist children; composite checklist
+completion is covered functionally, not by these 100 latency samples.
+The retained preliminary runs measured capture p95 from 273.1 to 304.4 ms,
+so a single final sub-300-ms sample does not establish reproducible baseline
+acceptance. Original run 11 measured search at 324.0 ms and capture from native
+invoke (a different, later origin) at 333.5 ms. **R37/T29 remain unpassed.**
+No x64 timing, manual accessibility result or true OS theme result is inferred.
+
+`browse_tasks` now returns the page, catalog and optionally requested detail
+from one authoritative, fully validated SQLite read snapshot. Refresh no
+longer serially loads the graph for separate query/catalog calls; acknowledged
+editor writes reuse the same response rather than loading detail again.
+Optional detail can be outside the current page and is requested only when
+settling an open editor requires it. There is no persistent snapshot cache.
+Schema/row/graph validation, external-change detection, cursor guards, mutation
+receipts and durable write behavior remain intact. The adapter validates
+matching epoch/generation and exactly the requested detail ID. Existing
+standalone query/catalog/detail commands remain available. The nested request
+and combined response are documented in `src-tauri\ipc-contract.json`.
 
 The bounded native investigation found repeated editable-graph clones during
 stored-task validation. Borrowed checks remove those clones without caching,
@@ -146,7 +199,11 @@ node scripts\native-m2-acceptance.mjs src-tauri\target\acceptance-m2\release\cue
 The native harness verifies Windows product `Cue (Acceptance M2)` before
 filesystem preparation or launch, uses identity `local.cue.desktop.acceptance.m2`,
 refuses an existing root for a fresh run, refuses existing evidence output, and
-requires an explicit prior evidence file for a reopen run. It enables loopback
+requires an explicit prior evidence file for a reopen run. Its
+`--resume-measurement` option accepts only preserved failed evidence with 100
+capture/edit/search samples and a committed first completion; it verifies the
+exact synthetic task and database identity/revision before continuing normal
+UI completion actions. It enables loopback
 inspection only for its child process, blocks external HTTP(S) during covered
 interactions, uses PID-specific native closing, and stops the child on failure.
 Native file paths are selected through actual Open/Save dialogs, not a generic
@@ -170,6 +227,8 @@ also separate from normal-use and M1 acceptance targets.
 - Actual OS light/dark/high-contrast and reduced-motion changes; screenshots
   with WebView emulation are not evidence of system integration.
 - 200% text zoom, minimum native window, genuine 320-CSS-pixel reflow.
+- Actual midnight/resume/timezone UI refresh and native painting/responsiveness
+  while storage is locked.
 - Native minimized-window restore/focus and concurrent normal/dev identity
   behavior inherited from [M1 acceptance](milestone-1-acceptance.md).
 - Installer/signing/distribution are explicitly outside M2, not passed gates.

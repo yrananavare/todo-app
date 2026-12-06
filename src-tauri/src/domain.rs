@@ -455,6 +455,10 @@ impl Storage {
         Ok(result)
     }
     pub(crate) fn snapshot(&mut self) -> Result<(Dataset, String, i64), AppError> {
+        #[cfg(test)]
+        {
+            self.snapshot_reads += 1;
+        }
         let conn = self.ensure_open()?;
         conn.execute_batch("BEGIN").map_err(AppError::sql)?;
         let result = (|| {

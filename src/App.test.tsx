@@ -3,12 +3,12 @@ import userEvent from "@testing-library/user-event";
 import { StrictMode } from "react";
 import { beforeEach, expect, it, vi } from "vitest";
 import App from "./App";
-import { editable, m2Api, type Ack, type Catalog, type Detail, type Mutation, type Page, type TaskDetail, type TaskSummary } from "./lib/m2";
+import { editable, m2Api, type Ack, type Browse, type Catalog, type Detail, type Group, type Mutation, type TaskDetail, type TaskSummary } from "./lib/m2";
 import type { AppError } from "./lib/tasks";
 import { windowApi } from "./lib/window";
 
 vi.mock("./lib/m2", async original => ({ ...await original<typeof import("./lib/m2")>(),
-  m2Api: { query: vi.fn(), catalog: vi.fn(), detail: vi.fn(), mutate: vi.fn(), operation: vi.fn(),
+  m2Api: { browse: vi.fn(), query: vi.fn(), catalog: vi.fn(), detail: vi.fn(), mutate: vi.fn(), operation: vi.fn(),
     export: vi.fn(), choose: vi.fn(), preview: vi.fn(), cancel: vi.fn(), recoveries: vi.fn() } }));
 vi.mock("./lib/window", () => ({ windowApi: { onClose: vi.fn(), close: vi.fn() } }));
 const epoch = "11111111-1111-4111-8111-111111111111";
@@ -18,23 +18,26 @@ const saved: TaskDetail = { id: "00000000-0000-4000-8000-000000000001", title: "
   projectId: null, tagIds: [], subtasks: [], completedAt: null, archivedAt: null, trashedAt: null };
 let records: TaskDetail[];
 let generation: number;
+let projects: Group[];
 let closeRequest: () => void;
 const summary = (task: TaskDetail): TaskSummary => {
   const { notes: _notes, subtasks, ...rest } = task;
   return { ...rest, subtaskCount: subtasks.length, completedSubtaskCount: subtasks.filter(s => s.completed).length };
 };
-const catalog = (): Catalog => ({ epoch, generation, projects: [], tags: [] });
-const page = (tasks = records): Page => ({ epoch, generation, localDate: "2026-12-06", tasks: tasks.map(summary),
+const catalog = (): Catalog => ({ epoch, generation, projects, tags: [] });
+const page = (tasks = records) => ({ epoch, generation, localDate: "2026-12-06", tasks: tasks.map(summary),
   total: tasks.length, viewTotals: { inbox: tasks.length, all: tasks.length, upcoming: 0, completed: 0, archived: 0, trash: 0, projects: {} }, nextCursor: null });
 const detail = (task = records[0]): Detail => ({ epoch, generation, task, catalog: catalog() });
+const browse = (tasks = records, detailId: string | null = null): Browse => ({
+  page: page(tasks), catalog: catalog(), detail: detailId ? detail(records.find(t => t.id === detailId)!) : null,
+});
 const ackFor = (intent: Mutation): Ack => ({ ...intent.request.context, resultEpoch: epoch, committedGeneration: generation,
   replayed: false, effect: { kind: "task", taskId: records[0].id, revision: records[0].revision, changed: true } });
 const failure = (code: AppError["code"], writeOutcome: AppError["writeOutcome"]): AppError => ({ code, writeOutcome, diagnosticId: crypto.randomUUID() });
 beforeEach(() => {
   vi.clearAllMocks();
-  records = [{ ...saved, subtasks: [] }]; generation = 1;
-  vi.mocked(m2Api.query).mockReset().mockImplementation(async () => page());
-  vi.mocked(m2Api.catalog).mockReset().mockImplementation(async () => catalog());
+  records = [{ ...saved, subtasks: [] }]; generation = 1; projects = [];
+  vi.mocked(m2Api.browse).mockReset().mockImplementation(async (_query, detailId) => browse(records, detailId));
   vi.mocked(m2Api.detail).mockReset().mockImplementation(async id => detail(records.find(t => t.id === id)!));
   vi.mocked(m2Api.mutate).mockReset().mockImplementation(async intent => {
     generation++;
@@ -60,11 +63,25 @@ const open = async (user: ReturnType<typeof userEvent.setup>) => {
   return screen.findByLabelText("Title");
 };
 
+it("refreshes saved editor state in one combined read without a second detail read", async () => {
+  const { user } = await start();
+  await open(user);
+  await user.type(screen.getByLabelText("Notes (plain text)"), "Updated notes");
+  vi.mocked(m2Api.browse).mockClear();
+  await user.keyboard("{Control>}s{/Control}");
+  await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Change saved on this device."));
+  expect(m2Api.browse).toHaveBeenCalledTimes(1);
+  expect(m2Api.browse).toHaveBeenCalledWith(expect.anything(), saved.id);
+  expect(m2Api.detail).toHaveBeenCalledTimes(1);
+  expect(m2Api.query).not.toHaveBeenCalled();
+  expect(m2Api.catalog).not.toHaveBeenCalled();
+});
+
 it.each([false, true])("retains an independent editor draft when capture commits, including read recovery: %s", async retryRead => {
   const { user, input } = await start();
   await open(user);
   await user.type(screen.getByLabelText("Notes (plain text)"), "Unsaved independent notes");
-  if (retryRead) vi.mocked(m2Api.query).mockRejectedValueOnce(failure("DATABASE_BUSY", "notApplicable"));
+  if (retryRead) vi.mocked(m2Api.browse).mockRejectedValueOnce(failure("DATABASE_BUSY", "notApplicable"));
   await user.type(input, "Independent capture");
   await user.click(screen.getByRole("button", { name: "Add to Inbox" }));
   if (retryRead) {
@@ -103,24 +120,24 @@ it.each(["uncheck", "add"])("requires explicit reopen when changing a Done task'
 
 it("debounces scoped search, submits Enter immediately and clears independently of filters", async () => {
   const { user } = await start();
-  vi.mocked(m2Api.query).mockClear();
+  vi.mocked(m2Api.browse).mockClear();
   const input = screen.getByLabelText("Search title or notes in this view");
   await user.click(input);
   fireEvent.change(input, { target: { value: "first" } });
   fireEvent.change(input, { target: { value: "latest" } });
-  expect(m2Api.query).not.toHaveBeenCalled();
-  await waitFor(() => expect(m2Api.query).toHaveBeenCalledWith(expect.objectContaining({ search: "latest" })));
+  expect(m2Api.browse).not.toHaveBeenCalled();
+  await waitFor(() => expect(m2Api.browse).toHaveBeenCalledWith(expect.objectContaining({ search: "latest" }), null));
   await waitFor(() => expect(screen.getByRole("button", { name: "Search" })).toBeEnabled());
   expect(input).toHaveFocus();
-  vi.mocked(m2Api.query).mockClear();
+  vi.mocked(m2Api.browse).mockClear();
   fireEvent.change(input, { target: { value: "immediate" } });
   fireEvent.submit(input.closest("form")!);
-  expect(m2Api.query).toHaveBeenCalledWith(expect.objectContaining({ search: "immediate" }));
+  expect(m2Api.browse).toHaveBeenCalledWith(expect.objectContaining({ search: "immediate" }), null);
   await waitFor(() => expect(screen.getByRole("button", { name: "Clear search" })).toBeEnabled());
   await user.selectOptions(screen.getByLabelText("Importance"), "high");
   await waitFor(() => expect(screen.getByRole("button", { name: "Clear search" })).toBeEnabled());
   await user.click(screen.getByRole("button", { name: "Clear search" }));
-  expect(m2Api.query).toHaveBeenLastCalledWith(expect.objectContaining({ search: "", importance: "high" }));
+  expect(m2Api.browse).toHaveBeenLastCalledWith(expect.objectContaining({ search: "", importance: "high" }), null);
 });
 it("returns editor focus to its title invoker and keeps checklist add/reorder/remove keyboard reachable", async () => {
   const { user } = await start(); await open(user);
@@ -187,7 +204,7 @@ it("restores an editor control's lost focus after a pending keyboard save", asyn
 
 it("never presents loading or a startup failure as an empty dataset", async () => {
   let reject!: (e: AppError) => void;
-  vi.mocked(m2Api.query).mockImplementationOnce(() => new Promise((_, fail) => { reject = fail; }));
+  vi.mocked(m2Api.browse).mockImplementationOnce(() => new Promise((_, fail) => { reject = fail; }));
   render(<App />);
   expect(screen.getByRole("region", { name: "Browse tasks" })).toHaveAttribute("aria-busy", "true");
   expect(screen.getByRole("status")).toHaveTextContent("Opening your tasks...");
@@ -271,7 +288,7 @@ it("retains earlier uncertainty through a known retry failure; receipt settlemen
 });
 it("acknowledged capture with failed refresh is saved, not retryable as a write", async () => {
   const { input, user } = await start();
-  vi.mocked(m2Api.query).mockRejectedValueOnce(failure("DATABASE_BUSY", "notApplicable"));
+  vi.mocked(m2Api.browse).mockRejectedValueOnce(failure("DATABASE_BUSY", "notApplicable"));
   await user.type(input, "Committed{Enter}");
   await screen.findByText("Your change was saved, but the view could not refresh.", { selector: "h2" });
   expect(input).toHaveValue(""); expect(m2Api.mutate).toHaveBeenCalledTimes(1);
@@ -287,14 +304,14 @@ it("finishes an acknowledged group create after read-only recovery without retry
   vi.mocked(m2Api.mutate).mockImplementationOnce(async intent => {
     if (intent.command !== "save_project") throw new Error("Expected group create");
     generation++;
-    vi.mocked(m2Api.catalog).mockImplementation(async () => ({ ...catalog(), projects: [{
+    projects = [{
       id: intent.request.id, name: intent.request.name, revision: 1, createdAt: now, updatedAt: now,
       affectedTasks: 0, openTasks: 0, completedTasks: 0,
-    }] }));
+    }];
     return { ...intent.request.context, resultEpoch: epoch, committedGeneration: generation, replayed: false,
       effect: { kind: "project", id: intent.request.id, affectedTasks: 0 } };
   });
-  vi.mocked(m2Api.query).mockRejectedValueOnce(failure("DATABASE_BUSY", "notApplicable"));
+  vi.mocked(m2Api.browse).mockRejectedValueOnce(failure("DATABASE_BUSY", "notApplicable"));
   await user.click(screen.getByRole("button", { name: "Save project" }));
   await screen.findByRole("button", { name: "Refresh saved change" });
   expect(screen.getByRole("button", { name: "Save project" })).toBeDisabled();
@@ -310,7 +327,7 @@ it("finishes an acknowledged group create after read-only recovery without retry
 it("refresh failure keeps every prior row and capture draft", async () => {
   const { input, user } = await start();
   await user.type(input, "Unsaved");
-  vi.mocked(m2Api.query).mockRejectedValueOnce(failure("DATABASE_BUSY", "notApplicable"));
+  vi.mocked(m2Api.browse).mockRejectedValueOnce(failure("DATABASE_BUSY", "notApplicable"));
   await user.click(screen.getByRole("button", { name: "Refresh" }));
   await screen.findByText("Couldn't refresh. Showing the last successful result.");
   expect(input).toHaveValue("Unsaved"); expect(screen.getByText(saved.title)).toBeInTheDocument();
@@ -354,10 +371,10 @@ it("guards dirty, pending and uncertain closes, Escape chooses keep, clean close
   expect(input).toHaveValue("Draft"); expect(input).toHaveAttribute("readonly");
 });
 it("ignores a late result after unmount", async () => {
-  let done!: (p: Page) => void;
-  vi.mocked(m2Api.query).mockImplementation(() => new Promise(resolve => { done = resolve; }));
+  let done!: (p: Browse) => void;
+  vi.mocked(m2Api.browse).mockImplementation(() => new Promise(resolve => { done = resolve; }));
   const view = render(<App />); view.unmount();
-  await act(async () => done(page()));
+  await act(async () => done(browse()));
   expect(screen.queryByText(saved.title)).not.toBeInTheDocument();
 });
 it("guards dirty editor navigation with discard and Save-and-continue failure", async () => {
@@ -420,8 +437,8 @@ it("validates notes and date before sending an aggregate", async () => {
 });
 it("loads complete pages without duplicating or mixing a changed generation", async () => {
   const second = { ...saved, id: crypto.randomUUID(), title: "Next page", captureOrder: 2 };
-  vi.mocked(m2Api.query).mockResolvedValueOnce({ ...page(), total: 2, nextCursor: "cursor" })
-    .mockResolvedValueOnce({ ...page([second]), total: 2 });
+  vi.mocked(m2Api.browse).mockResolvedValueOnce({ ...browse(), page: { ...page(), total: 2, nextCursor: "cursor" } })
+    .mockResolvedValueOnce({ ...browse(), page: { ...page([second]), total: 2 } });
   const { user } = await start();
   await user.click(screen.getByRole("button", { name: "Load 1 more (1 remaining)" }));
   await screen.findByText("Next page"); expect(screen.getAllByText(saved.title)).toHaveLength(1);

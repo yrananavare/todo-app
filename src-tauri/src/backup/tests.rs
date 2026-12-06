@@ -1,5 +1,6 @@
 use super::*;
-use crate::query::{Due, Filters, QueryRequest, Sort, View};
+use crate::query::{BrowseRequest, Due, Filters, QueryRequest, Sort, View};
+use rusqlite::{Connection, params};
 use tempfile::TempDir;
 
 fn fixture() -> (TempDir, Storage) {
@@ -71,6 +72,81 @@ fn query(view: View) -> QueryRequest {
         sort: Sort::Newest,
         cursor: None,
     }
+}
+
+#[test]
+fn browse_shares_one_validated_snapshot_with_catalog_and_off_page_detail() {
+    let (_temp, mut s) = fixture();
+    let (_, first) = capture(&mut s, "First task");
+    let (_, second) = capture(&mut s, "Second task");
+    let expected_catalog = s.catalog().unwrap();
+    let mut request = query(View::All);
+    request.query = "First".into();
+    let expected_page = s.query(request.clone()).unwrap();
+    s.snapshot_reads = 0;
+    let result = s
+        .browse(BrowseRequest {
+            query: request,
+            detail_id: Some(second.id.clone()),
+        })
+        .unwrap();
+    assert_eq!(s.snapshot_reads, 1);
+    assert_eq!(result.page.tasks[0].id, first.id);
+    assert_eq!(result.detail.unwrap(), second);
+    assert_eq!(
+        serde_json::to_value(result.page).unwrap(),
+        serde_json::to_value(expected_page).unwrap()
+    );
+    assert_eq!(
+        serde_json::to_value(result.catalog).unwrap(),
+        serde_json::to_value(expected_catalog).unwrap()
+    );
+    let without_detail = s
+        .browse(BrowseRequest {
+            query: query(View::All),
+            detail_id: None,
+        })
+        .unwrap();
+    assert!(without_detail.detail.is_none());
+    assert_eq!(s.snapshot_reads, 2);
+}
+
+#[test]
+fn browse_rereads_external_changes_and_rejects_corruption_outside_the_page() {
+    let (_temp, mut s) = fixture();
+    let (_, first) = capture(&mut s, "First task");
+    let (_, second) = capture(&mut s, "Second task");
+    let external = Connection::open(&s.path).unwrap();
+    external
+        .execute(
+            "UPDATE tasks SET title = 'Externally changed' WHERE id = ?1",
+            [&first.id],
+        )
+        .unwrap();
+    let result = s
+        .browse(BrowseRequest {
+            query: query(View::All),
+            detail_id: Some(first.id.clone()),
+        })
+        .unwrap();
+    assert_eq!(result.detail.unwrap().title, "Externally changed");
+    external
+        .execute(
+            "UPDATE tasks SET notes = ?1 WHERE id = ?2",
+            params!["bad\0", second.id],
+        )
+        .unwrap();
+    let mut request = query(View::All);
+    request.query = "Externally changed".into();
+    assert_eq!(
+        s.browse(BrowseRequest {
+            query: request,
+            detail_id: None,
+        })
+        .unwrap_err()
+        .code,
+        "DATABASE_INVALID_DATA"
+    );
 }
 
 #[test]

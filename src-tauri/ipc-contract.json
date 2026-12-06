@@ -11,6 +11,7 @@
     "get_task": "{id:string} -> {task:TaskDetail,epoch:string,generation:number,catalog:{projects:NamedEntity[],tags:NamedEntity[]}}",
     "list_catalog": "{} -> {epoch:string,generation:number,projects:NamedEntity[],tags:NamedEntity[]}",
     "query_tasks": "{view:inbox|all|upcoming|project|completed|archived|trash,projectId:string|null,query:string,filters:{statuses:Status[],importances:Importance[],projectIds:string[],noProject:boolean,tagIds:string[],due:any|none|overdue|past|today|future|next_seven|later},sort:newest|oldest|due|importance|title,cursor:string|null} -> Page",
+    "browse_tasks": "{query:query_tasks request,detailId:string|null} -> {page:Page,catalog:{epoch:string,generation:number,projects:NamedEntity[],tags:NamedEntity[]},detail:TaskDetail|null}",
     "export_backup": "{} -> {status:cancelled}|{status:saved,path:string,digest:string,exportedAt:string,counts:Counts}",
     "choose_import_file": "{} -> {status:cancelled}|{status:selected,token:string,digest:string,fileName:string,exportedAt:string,formatVersion:1,counts:Counts}",
     "preview_import": "{token:string,mode:merge|replace,resolutions:{tasks:{id:string,choice:keep_local|use_backup}[],projects:GroupResolution[],tags:GroupResolution[]}} -> ImportPreview",
@@ -35,6 +36,7 @@
   },
   "invocation": "All M2 commands take {request:{...}}. Context/version properties are flat in request: no context or version object. Legacy create_task and list_tasks keep M1 shapes.",
   "semantics": {
+    "browseSnapshot": "browse_tasks returns page, catalog and optional requested task from one fully read/validated SQLite snapshot. The optional detail may be outside the page/view and is read only when requested; a missing requested task fails TASK_NOT_FOUND. The frontend validates all response shapes, equal page/catalog epoch and generation, and exactly the requested detail ID, then assigns that same authoritative identity/catalog to detail. No snapshot survives the call; normal external-change/graph/schema validation and cursor guards remain active. Existing standalone read commands remain supported.",
     "due": "next_seven is tomorrow through localDate+7 inclusive; later is strictly after localDate+7; future remains any date after today. These filters do not add lifecycle/status restrictions; only overdue requires live/open. The selected view still applies.",
     "backupIntegers": "JSON Schema integer semantics: exact integral decimal/exponent tokens such as 1.0, 1e0 and 10e-1 are accepted. Native decimal arithmetic never rounds through floating point; fractional values and values outside each documented safe range are rejected. Exports use canonical integer tokens. Strings are unchanged and digests still hash the original selected bytes.",
     "upcoming": "Always sorts by ascending deadline (therefore Overdue, Today, Next 7 days, Later bucket order), then captureOrder descending. Caller sort is ignored for ordering in Upcoming.",
@@ -225,7 +227,10 @@
     "filePublication": ["backup::tests::atomic_publication_preserves_existing_destination_on_validation_failure"],
     "hotPathCorrectness": [
       "backup::tests::borrowed_graph_validation_preserves_canonicality_and_tag_order",
-      "backup::tests::hot_path_queries_revalidate_external_edits_and_invalid_unmatched_rows"
+      "backup::tests::hot_path_queries_revalidate_external_edits_and_invalid_unmatched_rows",
+      "backup::tests::browse_shares_one_validated_snapshot_with_catalog_and_off_page_detail",
+      "backup::tests::browse_rereads_external_changes_and_rejects_corruption_outside_the_page",
+      "backup::tests::every_sort_reaches_all_1001_records_exactly_once_and_midnight_expires_cursors"
     ],
     "hotPathProfile": {
       "test": "backup::tests::profile_native_10k_hot_paths",
@@ -237,18 +242,20 @@
       "beforeMedianMs": {"graphValidation": 36.7567, "readAndValidate": 132.3357, "queryAll": 129.862, "querySearch": 143.472, "capture": 226.8337},
       "afterMedianMs": {"graphValidation": 27.3531, "readAndValidate": 117.4195, "queryAll": 115.7237, "querySearch": 128.4206, "capture": 197.7108},
       "validation": "Focused backup suite: 33 passed, 1 explicitly ignored profile. Full Rust suite: 54 passed, 1 explicitly ignored profile. The release profile was separately executed and passed before/after. Strict all-target Clippy, cargo fmt check and git diff check passed.",
-      "limitation": "Post-change packaged ARM64 measurements are now available separately in parent run 11/reopen 11; they do not replace this standalone profile. R37/T29 remains unpassed: submitted-search and capture usable-render p95 exceed 300ms on the non-baseline ARM64 machine; input-intent/edit/complete measurements and required x64/manual gates remain unverified."
+      "limitation": "Historical standalone profile before the combined-read correction; not rerun for that follow-up. Packaged ARM64 evidence below now includes actual input-intent capture/edit/complete. R37/T29 remains unpassed: x64/manual gates and reproducible baseline latency remain unverified."
     },
     "packagedAcceptance": {
-      "source": "Parent-reported evidence: parent session files\\native-m2-run-11 and files\\native-m2-reopen-11. Both optimized executables were rebuilt after the native optimization.",
-      "functional": "Uncontended native ARM64 run 11 and separate reopen 11 passed all covered functional flows, including real export of Archived Done/Trash/checklist records and exact pre-replace recovery graph equality.",
-      "reopen": {"records": 10105, "fullGraphSha256": "af95a70644bb59ffde2fe83aff9dc711d29aa66cf4263eda22fd527d49b8ad40"},
-      "method": "Non-baseline ARM64 machine; 100 latency samples after 5 warmups; inspection overhead included; no concurrent build/tests.",
-      "p95Ms": {"queryIpc": 226.7, "submittedSearchUsableRender": 324.0, "captureNativeInvokeUsableRender": 333.5},
-      "operationMs": {"import": 1143.4, "exportIncludingDialogAutomation": 3086.7},
-      "performanceGate": "R37/T29 unpassed. Submitted-search and capture usable-render p95 exceed 300ms on this non-baseline machine. These measurements do not demonstrate the required x64 baseline or input-intent/edit/complete latency."
+      "source": "Implementation session files\\native-m2-run-15, files\\native-m2-run-16 and files\\native-m2-reopen-16. Both optimized executables were rebuilt after the combined-read correction; normal-use executable was not launched.",
+      "functional": "Run 15 covered the native functional flows, real lifecycle export and exact pre-replace recovery graph equality, then failed only its completion-render label predicate after a committed completion. Corrected run 16 verified the exact synthetic task/epoch/generation/revision and continued only completion measurement, preserving prior-run provenance. Separate reopen 16 verified exact records and full graph. Failed runs and all original evidence/data remain preserved; original 10000 fixture tasks are unchanged.",
+      "reopen": {"records": 10105, "fullGraphSha256": "c3638c3d32d2ec56e43292517f01afc253c24da0eb8a829c3ba16afc76d1079d"},
+      "method": "Non-baseline ARM64; 100 saved raw samples after 5 warmups per operation. Trusted pointerdown before normal UI capture/save/complete/search actions through committed canonical identity/revision/content, usable controls and two animation frames. Draft preparation/reopen resets excluded. Submitted search is distinct from 150ms debounce. Edit includes open-editor refresh; completion uses visible list after closing the clean editor. Native debugger, callback, CDP/30ms polling and animation-frame overhead included. No concurrent builds/tests.",
+      "p95Ms": {"standaloneQueryIpc": 223.2, "submittedSearchInputUsableRender": 272.0, "captureInputUsableRender": 289.7, "editInputUsableRender": 289.8, "completeInputUsableRender": 285.1},
+      "operationMs": {"import": 1061.0, "exportIncludingDialogAutomation": 3943.3},
+      "historicalRun11P95Ms": {"queryIpc": 226.7, "submittedSearchUsableRender": 324.0, "captureNativeInvokeUsableRender": 333.5},
+      "followUpValidation": "53 selected frontend/adapter/authority tests; 4 selected file-backed snapshot/external-row/cursor regressions plus the typed IPC example test; TypeScript/Vite, all-target strict Clippy, Rust formatting and both optimized builds. Unchanged full suites were not rerun.",
+      "performanceGate": "R37/T29 unpassed. Final ARM64 samples are below 300ms but preliminary capture p95 varied from 273.1 to 304.4ms. These observations do not establish reproducible required x64-baseline or manual native acceptance."
     },
-    "unverifiedAcceptance": "Required x64/manual gates, input-intent/edit/complete measurements, accessibility and OS midnight/resume/timezone UI refresh remain unverified. Parent-reported post-optimization packaged ARM64 functional/reopen and latency evidence is recorded separately above; R37/T29 is not passed."
+    "unverifiedAcceptance": "Required x64/reproducible baseline performance, full native accessibility/theme/window/painting-under-lock and OS midnight/resume/timezone UI gates remain unverified. Actual input-intent capture/edit/complete measurements and canonical native reopen are now recorded above; R37/T29 is not passed."
   },
   "errors": "Inherited AppError, with optional jsonPointer:string and additionalIssues:number for safe graph diagnostics. CHANGE_UNCONFIRMED blocks new native mutations until a matching get_operation_status resolves a prior unknown outcome.",
   "recoveryPaths": "App root backups\\pre-import\\<operationId>.cue.json and backups\\pre-migration\\<UUID>.sqlite3, separate from data\\cue.sqlite3."

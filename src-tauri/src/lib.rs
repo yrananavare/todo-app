@@ -39,6 +39,7 @@ pub fn run() {
             commands::create_task,
             commands::create_task_v2,
             commands::query_tasks,
+            commands::browse_tasks,
             commands::get_task,
             commands::list_catalog,
             commands::update_task,

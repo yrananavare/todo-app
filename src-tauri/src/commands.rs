@@ -110,8 +110,17 @@ async fn work<T: Send + 'static>(
 use crate::{
     backup::*,
     model::*,
-    query::{Page, QueryRequest},
+    query::{BrowseRequest, BrowseResponse, Page, QueryRequest},
 };
+#[tauri::command]
+pub async fn browse_tasks(
+    window: WebviewWindow,
+    state: State<'_, SharedStorage>,
+    request: BrowseRequest,
+) -> Result<BrowseResponse, AppError> {
+    authorize(&window, false)?;
+    work(state.inner().clone(), false, move |s| s.browse(request)).await
+}
 #[tauri::command]
 pub async fn create_task_v2(
     window: WebviewWindow,

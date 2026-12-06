@@ -8,6 +8,7 @@
     "allow-create-task",
     "allow-create-task-v2",
     "allow-query-tasks",
+    "allow-browse-tasks",
     "allow-get-task",
     "allow-list-catalog",
     "allow-update-task",

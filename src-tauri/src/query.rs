@@ -58,6 +58,19 @@ pub struct QueryRequest {
     #[serde(deserialize_with = "required_option")]
     pub cursor: Option<String>,
 }
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BrowseRequest {
+    pub query: QueryRequest,
+    #[serde(deserialize_with = "required_option")]
+    pub detail_id: Option<String>,
+}
+#[derive(Debug, Serialize)]
+pub struct BrowseResponse {
+    pub page: Page,
+    pub catalog: CatalogResponse,
+    pub detail: Option<TaskDetail>,
+}
 #[derive(Clone)]
 pub(crate) struct Cursor {
     pub hash: Vec<u8>,
@@ -185,11 +198,51 @@ fn due_cmp(a: &TaskDetail, b: &TaskDetail) -> std::cmp::Ordering {
         .then(a.due_on.cmp(&b.due_on))
 }
 impl Storage {
+    pub fn browse(&mut self, r: BrowseRequest) -> Result<BrowseResponse, AppError> {
+        if let Some(id) = &r.detail_id {
+            validate_id(id)?;
+        }
+        let snapshot = self.snapshot()?;
+        let groups = catalog(&snapshot.0);
+        let detail = r
+            .detail_id
+            .map(|id| {
+                snapshot
+                    .0
+                    .tasks
+                    .iter()
+                    .find(|t| t.id == id)
+                    .cloned()
+                    .ok_or_else(|| AppError::new("TASK_NOT_FOUND"))
+            })
+            .transpose()?;
+        let catalog = CatalogResponse {
+            epoch: snapshot.1.clone(),
+            generation: snapshot.2,
+            projects: groups.projects,
+            tags: groups.tags,
+        };
+        let date = Local::now().date_naive().format("%Y-%m-%d").to_string();
+        let page = self.query_with_snapshot(r.query, date, Some(snapshot))?;
+        Ok(BrowseResponse {
+            page,
+            catalog,
+            detail,
+        })
+    }
     pub fn query(&mut self, r: QueryRequest) -> Result<Page, AppError> {
         let date = Local::now().date_naive().format("%Y-%m-%d").to_string();
         self.query_on(r, date)
     }
-    pub(crate) fn query_on(&mut self, mut r: QueryRequest, date: String) -> Result<Page, AppError> {
+    pub(crate) fn query_on(&mut self, r: QueryRequest, date: String) -> Result<Page, AppError> {
+        self.query_with_snapshot(r, date, None)
+    }
+    fn query_with_snapshot(
+        &mut self,
+        mut r: QueryRequest,
+        date: String,
+        snapshot: Option<(Dataset, String, i64)>,
+    ) -> Result<Page, AppError> {
         if !valid_date(&date) || NaiveDate::parse_from_str(&date, "%Y-%m-%d").is_err() {
             return Err(AppError::new("DATE_EVALUATION_FAILED"));
         }
@@ -215,7 +268,10 @@ impl Storage {
         }
         let old_cursor = r.cursor.take();
         let hash = database::fingerprint("query_tasks", &r)?;
-        let (data, epoch, generation) = self.snapshot()?;
+        let (data, epoch, generation) = match snapshot {
+            Some(snapshot) => snapshot,
+            None => self.snapshot()?,
+        };
         let offset = if let Some(id) = old_cursor {
             let c = self
                 .cursors

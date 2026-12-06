@@ -5,6 +5,7 @@ fn main() {
             "create_task",
             "create_task_v2",
             "query_tasks",
+            "browse_tasks",
             "get_task",
             "list_catalog",
             "update_task",

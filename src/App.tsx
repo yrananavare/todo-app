@@ -64,12 +64,12 @@ export default function App() {
   const context = (): Context => ({ operationId: crypto.randomUUID(), requestEpoch: current.current.page?.epoch ?? current.current.catalog!.epoch });
   const focusCapture = () => { if (!current.current.dialog) captureInput.current?.focus(); };
 
-  const refresh = async (query = current.current.query, append = false): Promise<boolean> => {
+  const refresh = async (query = current.current.query, append = false, detailId: string | null = null): Promise<false | { detail: Detail | null }> => {
     const token = ++sequence.current;
     const previous = current.current.page;
     update({ busy: "load", error: null, status: "", stale: !!previous });
     try {
-      const [page, catalog] = await Promise.all([m2Api.query(query), m2Api.catalog()]);
+      const { page, catalog, detail } = await m2Api.browse(query, detailId);
       if (!mounted.current || token !== sequence.current) return false;
       if (page.epoch !== catalog.epoch || page.generation !== catalog.generation) {
         update({ busy: null, stale: true, error: safeError({ code: "STALE_QUERY", diagnosticId: crypto.randomUUID(), writeOutcome: "notApplicable" }, false) });
@@ -77,16 +77,16 @@ export default function App() {
       }
       if (append && (!previous || page.epoch !== previous.epoch || page.generation !== previous.generation ||
         page.localDate !== previous.localDate || page.tasks.some(t => previous.tasks.some(v => v.id === t.id)))) {
-        update({ busy: null }); return refresh({ ...query, cursor: null });
+        update({ busy: null }); return refresh({ ...query, cursor: null }, false, detailId);
       }
       update({ page: append && previous ? { ...page, tasks: [...previous.tasks, ...page.tasks] } : page,
         catalog, query: { ...query, cursor: null }, busy: null, error: null, stale: false, savedButStale: false });
-      return true;
+      return { detail };
     } catch (e: unknown) {
       if (!mounted.current || token !== sequence.current) return false;
       const error = safeError(e, false);
       update({ busy: null, error, stale: current.current.page !== null });
-      if (append && error.code === "STALE_QUERY") return refresh({ ...query, cursor: null });
+      if (append && error.code === "STALE_QUERY") return refresh({ ...query, cursor: null }, false, detailId);
       return false;
     }
   };
@@ -156,23 +156,18 @@ export default function App() {
     if (ack.effect.kind === "import" || ack.resultEpoch !== current.current.page?.epoch) {
       update({ detail: null, draft: null, conflict: null, undo: null });
     }
-    const refreshed = await refresh({ ...current.current.query, cursor: null });
+    const detailId = old && ack.effect.kind !== "import" && ack.resultEpoch === old.epoch ? old.task.id : null;
+    const refreshed = await refresh({ ...current.current.query, cursor: null }, false, detailId);
     if (!mounted.current) return;
     if (!refreshed) {
       update({ savedButStale: true, status: "Your change was saved, but the view could not refresh." }); return;
     }
-    if (old && ack.effect.kind !== "import" && ack.resultEpoch === old.epoch) {
-      try {
-        const detail = await m2Api.detail(old.task.id);
-        if (!mounted.current) return;
-        if (preservedDraft && (detail.epoch !== old.epoch || detail.task.revision !== old.task.revision))
-          update({ conflict: detail, catalog: detail.catalog });
-        else update({ detail, draft: preservedDraft ?? editable(detail.task), catalog: detail.catalog, conflict: null,
-          editorValidation: preservedDraft ? current.current.editorValidation : null });
-      } catch (e: unknown) {
-        if (!mounted.current) return;
-        update({ error: safeError(e, false), savedButStale: true, stale: true, status: "Your change was saved, but its details could not refresh." }); return;
-      }
+    if (old && refreshed.detail) {
+      const detail = refreshed.detail;
+      if (preservedDraft && (detail.epoch !== old.epoch || detail.task.revision !== old.task.revision))
+        update({ conflict: detail, catalog: detail.catalog });
+      else update({ detail, draft: preservedDraft ?? editable(detail.task), catalog: detail.catalog, conflict: null,
+        editorValidation: preservedDraft ? current.current.editorValidation : null });
     }
     if (mounted.current) {
       acknowledged.current = null;

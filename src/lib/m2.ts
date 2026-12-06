@@ -38,6 +38,7 @@ export type Page = {
   epoch: string; generation: number; localDate: string; tasks: TaskSummary[];
   total: number; viewTotals: Totals; nextCursor: string | null;
 };
+export type Browse = { page: Page; catalog: Catalog; detail: Detail | null };
 export type Context = { operationId: string; requestEpoch: string };
 export type TaskVersion = { id: string; revision: number };
 export type GroupChanges = {
@@ -245,14 +246,24 @@ function mutationRequest(intent: Mutation): object {
   }
 }
 
-export const m2Api = {
-  query: (request: Query) => read("query_tasks", {
+const queryRequest = (request: Query) => ({
     view: request.view, projectId: request.projectId, query: request.search,
     filters: { statuses: request.status ? [request.status] : [], importances: request.importance ? [request.importance] : [],
       projectIds: request.filterProjectId && request.filterProjectId !== "none" ? [request.filterProjectId] : [],
       noProject: request.filterProjectId === "none", tagIds: request.tagId ? [request.tagId] : [], due: request.due },
     sort: request.sort, cursor: request.cursor,
-  }, page),
+});
+type WireBrowse = { page: Page; catalog: Catalog; detail: TaskDetail | null };
+export const m2Api = {
+  query: (request: Query) => read("query_tasks", queryRequest(request), page),
+  browse: async (request: Query, detailId: string | null = null): Promise<Browse> => {
+    const response = await read("browse_tasks", { query: queryRequest(request), detailId }, (x): x is WireBrowse =>
+      object(x) && page(x.page) && catalog(x.catalog) && x.page.epoch === x.catalog.epoch &&
+      x.page.generation === x.catalog.generation &&
+      (detailId === null ? x.detail === null : detailTask(x.detail) && x.detail.id === detailId));
+    return { ...response, detail: response.detail ? { task: response.detail, epoch: response.page.epoch,
+      generation: response.page.generation, catalog: response.catalog } : null };
+  },
   detail: async (taskId: string): Promise<Detail> => {
     const response = await read("get_task", { id: taskId }, (value): value is WireDetail => detail(value) && value.task.id === taskId);
     return { ...response, catalog: { ...response.catalog, epoch: response.epoch, generation: response.generation } };

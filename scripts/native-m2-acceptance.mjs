@@ -7,8 +7,8 @@ import { cpus, totalmem, release } from "node:os";
 import { createHash } from "node:crypto";
 
 const [executableArg, outputArg, mode, previousArg] = process.argv.slice(2);
-if (!executableArg || !outputArg || (mode && (mode !== "--reopen" || !previousArg))) {
-  throw new Error("Usage: node scripts\\native-m2-acceptance.mjs <M2 acceptance exe> <unused evidence directory> [--reopen <prior JSON>]");
+if (!executableArg || !outputArg || (mode && (!["--reopen", "--resume-measurement"].includes(mode) || !previousArg))) {
+  throw new Error("Usage: node scripts\\native-m2-acceptance.mjs <M2 acceptance exe> <unused evidence directory> [--reopen|--resume-measurement <prior JSON>]");
 }
 const executable = resolve(executableArg);
 const verified = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
@@ -18,7 +18,13 @@ if (verified.error) throw verified.error;
 if (verified.status !== 0) throw new Error("Couldn't verify the native M2 acceptance identity");
 if (verified.stdout.trim() !== "Cue (Acceptance M2)") throw new Error("Refusing to launch a non-M2-acceptance executable");
 const root = join(process.env.LOCALAPPDATA, "local.cue.desktop.acceptance.m2");
-const previous = mode === "--reopen" ? JSON.parse(readFileSync(resolve(previousArg), "utf8")) : null;
+const previous = mode ? JSON.parse(readFileSync(resolve(previousArg), "utf8")) : null;
+const resumeMeasurement = mode === "--resume-measurement";
+if (resumeMeasurement && (!previous.failure || previous.lastMeasurement?.write?.command !== "set_task_status" ||
+  previous.lastMeasurement.write.request.status !== "done" ||
+  ["captureMs", "editMs", "submittedSearchMs"].some(key => previous.measurementSamples?.[key]?.length !== 100))) {
+  throw new Error("Measurement continuation requires the preserved completed capture/edit/search run and its first completion acknowledgement");
+}
 if (!previous && existsSync(root)) throw new Error("Refusing to change existing M2 acceptance data; use --reopen or explicitly preserve it first");
 if (previous && !existsSync(root)) throw new Error("Reopen requires the existing M2 acceptance dataset");
 const output = resolve(outputArg);
@@ -165,6 +171,37 @@ const click = async label => {
   await waitFor(`(${button}) && !(${button}).disabled`);
   await session.evaluate(`(${button}).click()`);
 };
+async function trustedClick(selector, measured = false) {
+  await waitFor(`document.querySelector(${JSON.stringify(selector)}) && !document.querySelector(${JSON.stringify(selector)}).disabled`);
+  const point = await session.evaluate(`(()=>{
+    const element=document.querySelector(${JSON.stringify(selector)});
+    element.scrollIntoView({block:'center'});
+    const rect=element.getBoundingClientRect();
+    const x=rect.x+rect.width/2,y=rect.y+rect.height/2;
+    if(!element.contains(document.elementFromPoint(x,y))) throw Error('Task action is hidden or occluded');
+    ${measured ? "window.__m2IntentStart=null;window.__m2IntentTarget=element;" : ""}
+    return {x,y};
+  })()`);
+  for (const type of ["mousePressed", "mouseReleased"]) {
+    await session.call("Input.dispatchMouseEvent", { type, ...point, button: "left", clickCount: 1 });
+  }
+  if (measured) await waitFor("Number.isFinite(window.__m2IntentStart)");
+}
+const intentRenderTime = () => session.evaluate(`new Promise(resolve=>{
+  requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(performance.now()-window.__m2IntentStart)));
+})`);
+const canonicalWrite = `window.__m2Write?.start>=window.__m2IntentStart &&
+  window.__m2Query?.start>=window.__m2Write.start &&
+  window.__m2Query.page.epoch===window.__m2Write.ack.resultEpoch &&
+  window.__m2Query.page.generation===window.__m2Write.ack.committedGeneration &&
+  document.querySelector('.browse')?.getAttribute('aria-busy')==='false' &&
+  document.querySelector('.browse .list-heading h2')?.textContent===window.__m2Query.page.total+' matching tasks'`;
+const canonicalEditor = `document.querySelector('.editor')?.getAttribute('aria-busy')==='false' &&
+  window.__m2Query?.detail?.id===window.__m2Write.ack.effect.taskId &&
+  window.__m2Query.detail.revision===window.__m2Write.ack.effect.revision &&
+  Array.from(document.querySelectorAll('.editor .metadata dt')).some(e=>
+    e.textContent==='Revision' && e.nextElementSibling?.textContent===String(window.__m2Query.detail.revision)) &&
+  !document.querySelector('.editor button[type=submit]')?.disabled`;
 const clickView = label => session.evaluate(`Array.from(document.querySelectorAll('nav[aria-label="Task views"] button')).find(b=>b.textContent.trim().startsWith(${JSON.stringify(label)})).click()`);
 const select = (selector, value) => session.evaluate(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});const setter=Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set;setter.call(e,${JSON.stringify(value)});e.dispatchEvent(new Event('change',{bubbles:true}));})()`);
 async function capture(title) {
@@ -229,6 +266,44 @@ async function dialogFile(path, cancel = false) {
 }
 const p95 = values => [...values].sort((a, b) => a - b)[Math.ceil(values.length * .95) - 1];
 const fixtureId = n => `00000000-0000-4000-8000-${n.toString(16).padStart(12, "0")}`;
+async function measureCompletion(id, values) {
+  const selector = `.task-row[data-task-id="${id}"] .complete-control`;
+  const canonicalRow = `window.__m2Query?.page.tasks.some(t=>
+    t.id===${JSON.stringify(id)} && t.revision===window.__m2Write.ack.effect.revision &&
+    t.status===window.__m2Write.request.status)`;
+  for (let i = 0; i < 105; i++) {
+    if (i > 0) {
+      await trustedClick(selector);
+      await waitFor(`${canonicalWrite} && ${canonicalRow} &&
+        window.__m2Write.command==='set_task_status' && window.__m2Write.request.status==='todo' &&
+        document.querySelector(${JSON.stringify(selector)})?.textContent==='Complete'`);
+    }
+    await trustedClick(selector, true);
+    await waitFor(`${canonicalWrite} && ${canonicalRow} &&
+      window.__m2Write.command==='set_task_status' && window.__m2Write.request.status==='done' &&
+      window.__m2Query.page.tasks.some(t=>t.id===${JSON.stringify(id)} && !!t.completedAt) &&
+      window.__m2Query.detail===null &&
+      document.querySelector(${JSON.stringify(selector)})?.textContent==='Done' &&
+      document.querySelector(${JSON.stringify(selector)})?.getAttribute('aria-label')?.startsWith('Reopen ')`);
+    const elapsed = await intentRenderTime();
+    if (i >= 5) values.push(elapsed);
+  }
+  evidence.timings.completeInputRender10000P95Ms = p95(values);
+}
+async function recordFinalGraph(originalTasks) {
+  assert.equal((await allTasks()).total, 10105);
+  await click("Backup & restore");
+  const finalExport = join(output, "final-state.cue.json");
+  await session.evaluate("window.__m2Export=null");
+  await click("Export all data"); await dialogFile(finalExport); await waitFor("window.__m2Export!==null", 60000);
+  assert.equal((await session.evaluate("window.__m2Export")).status, "saved");
+  const finalData = JSON.parse(readFileSync(finalExport, "utf8")).data;
+  assert.equal(finalData.tasks.length, 10105);
+  assert.deepEqual(finalData.tasks.slice(0, 10000), originalTasks);
+  evidence.checks.original10000RecordsUnchanged = true;
+  evidence.finalDataSha256 = createHash("sha256").update(JSON.stringify(finalData)).digest("hex");
+  evidence.finalRecords = (await allTasks()).tasks;
+}
 function fixture(size) {
   const timestamp = "2026-12-06T12:00:00.000Z";
   const tags = [1, 2].map(n => ({ id: fixtureId(100000 + n), name: `Tag ${n}`, createdAt: timestamp, updatedAt: timestamp, revision: 1 }));
@@ -272,12 +347,21 @@ try {
             if(command==='export_backup') window.__m2Export={error:value};
           }else{
             if(command==='query_tasks') window.__m2Query={request:args.request,page:value,start};
+            if(command==='browse_tasks') window.__m2Query={request:args.request.query,page:value.page,detail:value.detail,start};
             if(command==='create_task_v2') window.__m2Capture={request:args.request,ack:value,start};
+            if(['create_task_v2','update_task','set_task_status'].includes(command))
+              window.__m2Write={command,request:args.request,ack:value,start};
             if(command==='apply_import') window.__m2Applied={request:args.request,ack:value,elapsed:performance.now()-start};
             if(command==='export_backup') window.__m2Export=value;
           }
           return original.call(this,value);
         };
+        document.addEventListener('pointerdown',event=>{
+          if(event.isTrusted && window.__m2IntentTarget?.contains(event.target)){
+            window.__m2IntentStart=performance.now();
+            window.__m2IntentTarget=null;
+          }
+        },true);
         return set.call(this,id,typeof entry==='function'?callback:{...entry,callback});
       };
     })()`);
@@ -286,12 +370,34 @@ try {
     assert.ok(result.objectId, "Native invoke must be inspectable");
     await session.call("Debugger.setBreakpointOnFunctionCall", {
       objectId: result.objectId,
-      condition: "['query_tasks','create_task_v2','apply_import','export_backup'].includes(arguments[0])",
+      condition: "['query_tasks','browse_tasks','create_task_v2','update_task','set_task_status','apply_import','export_backup'].includes(arguments[0])",
     });
   };
   await observeFiles();
   evidence.checks.isolatedNativeIdentity = true;
-  if (previous) {
+  if (resumeMeasurement) {
+    evidence.priorRun = { path: resolve(previousArg), checks: previous.checks, failure: previous.failure };
+    evidence.timings = { ...previous.timings };
+    evidence.measurementSamples = { ...previous.measurementSamples, completeMs: [] };
+    evidence.timingMethod = previous.timingMethod + " Completion continuation retains prior measurement provenance and starts with five new warmups; it verifies the exact synthetic task before normal UI writes.";
+    const id = previous.lastMeasurement.write.ack.effect.taskId;
+    const detail = await ipc("get_task", { id });
+    assert.equal(detail.epoch, previous.lastMeasurement.write.ack.resultEpoch);
+    assert.equal(detail.generation, previous.lastMeasurement.write.ack.committedGeneration);
+    assert.equal(detail.task.revision, previous.lastMeasurement.write.ack.effect.revision);
+    assert.equal(detail.task.title, "Synthetic timed capture 104");
+    assert.equal(detail.task.notes, "Synthetic timed edit 104");
+    assert.equal(detail.task.status, "done");
+    evidence.checks.exactSyntheticContinuationTaskVerified = true;
+    await clickView("All tasks");
+    await waitFor("window.__m2Query?.request.view==='all' && document.querySelector('.browse')?.getAttribute('aria-busy')==='false'");
+    await session.evaluate("window.__m2IntentStart=0");
+    await trustedClick(`.task-row[data-task-id="${id}"] .complete-control`);
+    await waitFor(`${canonicalWrite} && window.__m2Write.command==='set_task_status' &&
+      window.__m2Write.request.status==='todo' && window.__m2Query.page.tasks.some(t=>t.id===${JSON.stringify(id)} && t.status==='todo')`);
+    await measureCompletion(id, evidence.measurementSamples.completeMs);
+    await recordFinalGraph(fixture(10000).data.tasks);
+  } else if (previous) {
     const snapshot = await allTasks();
     assert.deepEqual(snapshot.tasks, previous.finalRecords);
     evidence.checks.nativeReopenExactSnapshot = true; evidence.finalRecords = snapshot.tasks;
@@ -498,38 +604,59 @@ try {
     evidence.checks.nativeExportCancellation = true;
     await session.evaluate("Array.from(document.querySelectorAll('nav[aria-label=\"Task views\"] button')).find(b=>b.textContent.startsWith('Inbox')).click()");
     await waitFor("document.querySelector('.browse')?.getAttribute('aria-busy')==='false'");
-    const renderSearches = [];
+    const renderSearches = [], captureTimes = [], editTimes = [], completeTimes = [];
+    evidence.measurementSamples = { warmupsPerOperation: 5, measuredPerOperation: 100,
+      captureMs: captureTimes, editMs: editTimes, completeMs: completeTimes, submittedSearchMs: renderSearches };
+    evidence.timingMethod = "100 samples after 5 warmups per operation. Trusted CDP pointerdown on a verified visible/hit-testable control, captured before React action, through acknowledged same-epoch/generation canonical page/editor DOM, enabled controls and two animation frames. Capture title/edit draft preparation and completion reopen resets are outside timed intervals. Edits include canonical editor refresh; completion uses the visible task list after closing the clean editor. Search submission is distinct from its 150 ms input debounce and requires a post-intent response. Native debugger pause/resume, callback observation, CDP/30 ms DOM polling and animation-frame observation overhead are included, not subtracted. ARM64 observations, not x64 baseline acceptance.";
     for (let i = 0; i < 105; i++) {
       const text = `benchmark ${i % 10 + 1}`;
       await fill("#task-search", text);
-      await session.evaluate("window.__m2QueryStart=performance.now();document.querySelector('#task-search').closest('form').requestSubmit()");
-      await waitFor(`window.__m2Query?.request.query===${JSON.stringify(text)} &&
+      await trustedClick(".search-form button[type=submit]", true);
+      await waitFor(`window.__m2Query?.start>=window.__m2IntentStart && window.__m2Query.request.query===${JSON.stringify(text)} &&
         document.querySelector('.browse')?.getAttribute('aria-busy')==='false' &&
         document.querySelector('.browse .list-heading h2')?.textContent===window.__m2Query.page.total+' matching tasks' &&
         document.querySelector('.task-row')?.dataset.taskId===window.__m2Query.page.tasks[0]?.id`);
-      if (i >= 5) renderSearches.push(await session.evaluate("performance.now()-window.__m2QueryStart"));
+      const elapsed = await intentRenderTime();
+      if (i >= 5) renderSearches.push(elapsed);
     }
     evidence.timings.searchSubmitRender10000P95Ms = p95(renderSearches);
     await session.evaluate("Array.from(document.querySelectorAll('nav[aria-label=\"Task views\"] button')).find(b=>b.textContent.startsWith('Inbox')).click()");
     await waitFor("document.querySelector('.browse')?.getAttribute('aria-busy')==='false' && document.querySelector('#task-search')?.value===''");
-    const captureTimes = [];
     for (let i = 0; i < 105; i++) {
-      await capture(`Synthetic timed capture ${i}`);
-      if (i >= 5) captureTimes.push(await session.evaluate("performance.now()-window.__m2Capture.start"));
+      const title = `Synthetic timed capture ${i}`;
+      await fill("#task-title", title);
+      await trustedClick(".capture button[type=submit]", true);
+      await waitFor(`${canonicalWrite} &&
+        window.__m2Write.command==='create_task_v2' && window.__m2Write.request.title===${JSON.stringify(title)} &&
+        document.querySelector('#task-title')?.value==='' && !document.querySelector('.capture button[type=submit]')?.disabled &&
+        Array.from(document.querySelectorAll('.task-row')).some(e=>
+          e.dataset.taskId===window.__m2Write.ack.effect.taskId &&
+          e.querySelector('.task-title')?.textContent===${JSON.stringify(title)})`);
+      const elapsed = await intentRenderTime();
+      if (i >= 5) captureTimes.push(elapsed);
     }
-    evidence.timings.captureCommitRender10000P95Ms = p95(captureTimes);
-    evidence.timingMethod = "100 samples after 5 warmups; submit/native-invoke to canonical usable render; inspection polling overhead included; not x64 baseline evidence";
-    assert.equal((await allTasks()).total, 10105);
-    await click("Backup & restore");
-    const finalExport = join(output, "final-state.cue.json");
-    await session.evaluate("window.__m2Export=null");
-    await click("Export all data"); await dialogFile(finalExport); await waitFor("window.__m2Export!==null", 60000);
-    assert.equal((await session.evaluate("window.__m2Export")).status, "saved");
-    const finalData = JSON.parse(readFileSync(finalExport, "utf8")).data;
-    assert.equal(finalData.tasks.length, 10105);
-    assert.deepEqual(finalData.tasks.slice(0, 10000), data.data.tasks);
-    evidence.finalDataSha256 = createHash("sha256").update(JSON.stringify(finalData)).digest("hex");
-    evidence.finalRecords = (await allTasks()).tasks;
+    evidence.timings.captureInputRender10000P95Ms = p95(captureTimes);
+    const editedId = await session.evaluate("window.__m2Write.ack.effect.taskId");
+    const rowSelector = `.task-row[data-task-id="${editedId}"]`;
+    await clickView("All tasks");
+    await waitFor("window.__m2Query?.request.view==='all' && document.querySelector('.browse')?.getAttribute('aria-busy')==='false'");
+    await trustedClick(`${rowSelector} .task-title`);
+    await waitFor("document.querySelector('#edit-notes') && !document.querySelector('#edit-notes').disabled");
+    for (let i = 0; i < 105; i++) {
+      const notes = `Synthetic timed edit ${i}`;
+      await fill("#edit-notes", notes);
+      await trustedClick(".editor button[type=submit]", true);
+      await waitFor(`${canonicalWrite} && ${canonicalEditor} &&
+        window.__m2Write.command==='update_task' && window.__m2Query.detail.notes===${JSON.stringify(notes)} &&
+        document.querySelector('#edit-notes')?.value===${JSON.stringify(notes)}`);
+      const elapsed = await intentRenderTime();
+      if (i >= 5) editTimes.push(elapsed);
+    }
+    evidence.timings.editInputRender10000P95Ms = p95(editTimes);
+    await click("Back to tasks");
+    await waitFor("!document.querySelector('.editor') && document.querySelector('.browse')?.getAttribute('aria-busy')==='false'");
+    await measureCompletion(editedId, completeTimes);
+    await recordFinalGraph(data.data.tasks);
   }
   await closeClean();
   assert.equal(evidence.externalRequests.length, 0);
@@ -539,6 +666,15 @@ try {
   if (session) {
     try { evidence.lastFileResult = await session.evaluate("window.__m2Export ?? null"); }
     catch (inspectionError) { evidence.inspectionError = String(inspectionError); }
+    try {
+      evidence.lastMeasurement = await session.evaluate(`({
+        intentStart:window.__m2IntentStart??null,write:window.__m2Write??null,
+        viewport:{width:innerWidth,height:innerHeight},active:{tag:document.activeElement?.tagName,id:document.activeElement?.id},
+        intentTarget:window.__m2IntentTarget?.outerHTML??null
+      })`);
+      const image = await session.call("Page.captureScreenshot", { format: "png" });
+      writeFileSync(join(output, "failure.png"), Buffer.from(image.data, "base64"));
+    } catch (inspectionError) { evidence.measurementInspectionError = String(inspectionError); }
   }
   throw e;
 } finally {

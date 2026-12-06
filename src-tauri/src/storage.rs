@@ -29,6 +29,8 @@ pub struct Storage {
     pub(crate) cursors: std::collections::HashMap<String, crate::query::Cursor>,
     pub(crate) imports: crate::backup::ImportState,
     pub(crate) unresolved_intent: Option<(String, String)>,
+    #[cfg(test)]
+    pub(crate) snapshot_reads: usize,
 }
 
 impl Storage {
@@ -45,6 +47,8 @@ impl Storage {
             cursors: std::collections::HashMap::new(),
             imports: crate::backup::ImportState::default(),
             unresolved_intent: None,
+            #[cfg(test)]
+            snapshot_reads: 0,
         }
     }
 
