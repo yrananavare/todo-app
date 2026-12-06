@@ -1,14 +1,40 @@
+#[cfg(test)]
+use crate::task::timestamp;
 use crate::{
     error::{AppError, Details, WriteOutcome},
-    migrations,
-    task::{CreateTaskRequest, CreateTaskResponse, Task, timestamp, validate_id, validate_title},
+    task::{CreateTaskRequest, CreateTaskResponse, Task, validate_id, validate_title},
 };
-use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
+use rusqlite::{Connection, OpenFlags};
+#[cfg(test)]
+use rusqlite::{OptionalExtension, params};
 use std::path::PathBuf;
 
+pub(crate) fn recovery_root(path: &std::path::Path) -> Result<PathBuf, AppError> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| AppError::new("RECOVERY_COPY_FAILED"))?;
+    Ok(if parent.file_name().is_some_and(|n| n == "data") {
+        parent
+            .parent()
+            .ok_or_else(|| AppError::new("RECOVERY_COPY_FAILED"))?
+    } else {
+        parent
+    }
+    .to_path_buf())
+}
+
 pub struct Storage {
-    path: PathBuf,
+    pub(crate) path: PathBuf,
     connection: Option<Connection>,
+    pub(crate) cursors: std::collections::HashMap<String, crate::query::Cursor>,
+    pub(crate) imports: crate::backup::ImportState,
+    pub(crate) unresolved_intent: Option<(String, String)>,
+}
+
+impl Storage {
+    pub(crate) fn invalidate(&mut self) {
+        self.connection = None;
+    }
 }
 
 impl Storage {
@@ -16,6 +42,9 @@ impl Storage {
         Self {
             path,
             connection: None,
+            cursors: std::collections::HashMap::new(),
+            imports: crate::backup::ImportState::default(),
+            unresolved_intent: None,
         }
     }
 
@@ -36,11 +65,11 @@ impl Storage {
         let conn = Connection::open_with_flags(&self.path, flags).map_err(AppError::sql)?;
         conn.busy_timeout(std::time::Duration::from_millis(3000))
             .map_err(AppError::sql)?;
-        migrations::initialize(&conn)?;
+        crate::database::initialize(&conn)?;
         Ok(conn)
     }
 
-    fn ensure_open(&mut self) -> Result<&mut Connection, AppError> {
+    pub(crate) fn ensure_open(&mut self) -> Result<&mut Connection, AppError> {
         if self.connection.is_none() {
             let conn = self.open_connection()?;
             read_all(&conn)?;
@@ -52,10 +81,12 @@ impl Storage {
     }
 
     fn decorate(&self, mut error: AppError) -> AppError {
-        let details = error.details.get_or_insert(Details {
-            database_path: None,
-            found_schema_version: None,
-            supported_schema_version: None,
+        let details = error.details.get_or_insert_with(|| {
+            Box::new(Details {
+                database_path: None,
+                found_schema_version: None,
+                supported_schema_version: None,
+            })
         });
         details.database_path = Some(self.path.to_string_lossy().into_owned());
         error
@@ -81,9 +112,30 @@ impl Storage {
     pub fn create(&mut self, request: CreateTaskRequest) -> Result<CreateTaskResponse, AppError> {
         let id = validate_id(&request.capture_id)?;
         let title = validate_title(&request.title)?;
-        let result = self
-            .ensure_open()
-            .and_then(|conn| create_transaction(conn, &id, &title));
+        let result: Result<CreateTaskResponse, AppError> = (|| {
+            let (epoch, _) = crate::database::meta(self.ensure_open()?)?;
+            let ack = self
+                .create_v2(crate::model::CreateRequest {
+                    operation_id: id.clone(),
+                    request_epoch: epoch,
+                    title,
+                })
+                .map_err(|mut e| {
+                    if e.code == "OPERATION_ID_CONFLICT" {
+                        e.code = "CAPTURE_ID_CONFLICT";
+                    }
+                    e
+                })?;
+            let task = self
+                .list()?
+                .into_iter()
+                .find(|t| t.id == id)
+                .ok_or_else(|| AppError::new("INTERNAL_ERROR"))?;
+            Ok(CreateTaskResponse {
+                task,
+                replayed: ack.replayed,
+            })
+        })();
         match result {
             Ok(response) => Ok(response),
             Err(mut error) => {
@@ -121,6 +173,7 @@ fn read_all(conn: &Connection) -> Result<Vec<Task>, AppError> {
     Ok(tasks)
 }
 
+#[cfg(test)]
 fn create_transaction(
     conn: &mut Connection,
     id: &str,
@@ -151,7 +204,7 @@ fn create_transaction(
             });
         }
         conn.execute(
-            "INSERT INTO tasks(id, title, created_at, revision) VALUES (?1, ?2, ?3, 1)",
+            "INSERT INTO tasks(id, title, created_at, updated_at, status, importance, revision) VALUES (?1, ?2, ?3, ?3, 'todo', 'none', 1)",
             params![id, title, timestamp()],
         )
         .map_err(AppError::sql)?;
@@ -179,6 +232,7 @@ fn create_transaction(
     }
 }
 
+#[cfg(test)]
 fn rollback_error(conn: &Connection, mut error: AppError, commit_attempted: bool) -> AppError {
     if conn.is_autocommit() {
         error.write_outcome = if commit_attempted {

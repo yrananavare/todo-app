@@ -1,0 +1,170 @@
+import { useEffect, useRef, useState } from "react";
+import { m2Api, type ImportPreview, type Mutation, type Recovery, type Resolution, type Selection } from "../lib/m2";
+import { messages, safeError, type AppError } from "../lib/tasks";
+
+type Props = {
+  frozen: boolean; generation: number;
+  onMutation: (intent: Mutation, done: () => void) => void;
+  onBusy: (busy: boolean) => void; onDirty: (dirty: boolean) => void;
+};
+export function Backup(p: Props) {
+  const [selection, setSelection] = useState<Selection | null>(null);
+  const [preview, setPreview] = useState<ImportPreview | null>(null);
+  const [conflicts, setConflicts] = useState<ImportPreview["conflicts"]>([]);
+  const [mode, setMode] = useState<"merge" | "replace">("merge");
+  const [resolutions, setResolutions] = useState<Resolution[]>([]);
+  const [confirmation, setConfirmation] = useState("");
+  const [copies, setCopies] = useState<Recovery[] | null>(null);
+  const [status, setStatus] = useState("");
+  const [error, setError] = useState<AppError | null>(null);
+  const [working, setWorking] = useState(false);
+  const active = useRef(true);
+  const sequence = useRef(0);
+  const gate = useRef(false);
+  const chosen = useRef<Selection | null>(null);
+  const select = (value: Selection | null) => { chosen.current = value; setSelection(value); p.onDirty(!!value); };
+  const run = async (action: () => Promise<void>) => {
+    if (gate.current || p.frozen) return;
+    gate.current = true; setWorking(true); p.onBusy(true); setError(null); setStatus("");
+    try { await action(); }
+    catch (value: unknown) { if (active.current) setError(safeError(value, false)); }
+    finally { gate.current = false; if (active.current) { setWorking(false); p.onBusy(false); } }
+  };
+  useEffect(() => {
+    active.current = true;
+    void m2Api.recoveries().then(v => { if (active.current) setCopies(v); }).catch((e: unknown) => { if (active.current) setError(safeError(e, false)); });
+    return () => {
+      active.current = false; sequence.current++;
+      if (chosen.current) void m2Api.cancel(chosen.current.token).catch((e: unknown) => {
+        // Log only the allowlisted code; restart always invalidates tokens.
+        console.error("Cue import token revocation failed", safeError(e, false).code);
+      });
+    };
+  }, []);
+  const compute = async (s: Selection, nextMode: "merge" | "replace", choices: Resolution[]) => {
+    const token = ++sequence.current;
+    setPreview(null); setConfirmation("");
+    const next = await m2Api.preview(s.token, nextMode, choices);
+    if (active.current && token === sequence.current) { setPreview(next); setConflicts(next.conflicts); }
+  };
+  const choose = (copyId?: string) => void run(async () => {
+    if (chosen.current) await m2Api.cancel(chosen.current.token);
+    select(null); setPreview(null); setConflicts([]); setResolutions([]); setConfirmation(""); setMode("merge");
+    const next = copyId ? await m2Api.chooseRecovery(copyId) : await m2Api.choose();
+    if (!active.current) return;
+    if (next.status === "cancelled") { setStatus("No backup selected. Nothing was imported."); return; }
+    select(next); await compute(next, "merge", []);
+  });
+  const resolve = (resolution: Resolution) => {
+    if (!selection) return;
+    const choices = [...resolutions.filter(v => v.kind !== resolution.kind || v.id !== resolution.id), resolution];
+    setResolutions(choices);
+    void run(() => compute(selection, mode, choices));
+  };
+  const cancel = () => void run(async () => {
+    if (chosen.current) await m2Api.cancel(chosen.current.token);
+    select(null); setPreview(null); setConflicts([]); setResolutions([]); setConfirmation(""); setStatus("Import cancelled. Nothing was changed.");
+  });
+  const apply = () => {
+    if (!preview || !preview.applicable || working || p.frozen || gate.current ||
+      preview.generation !== p.generation || (mode === "replace" && confirmation !== "REPLACE")) return;
+    p.onMutation({ command: "apply_import", request: {
+      context: { operationId: crypto.randomUUID(), requestEpoch: preview.epoch },
+      planId: preview.planId, expectedGeneration: preview.generation,
+      confirmation: mode === "replace" ? confirmation : null,
+    } }, () => {
+      select(null); setPreview(null); setConflicts([]); setConfirmation("");
+      setStatus("Restore committed. Your previous data is preserved in the verified recovery copy.");
+      void m2Api.recoveries().then(v => { if (active.current) setCopies(v); })
+        .catch((e: unknown) => { if (active.current) setError(safeError(e, false)); });
+    });
+  };
+  const disabled = p.frozen || working;
+  const stale = !!preview && preview.generation !== p.generation;
+  return <section aria-labelledby="backup-heading" aria-busy={working}>
+    <h2 id="backup-heading">Backup &amp; restore</h2>
+    <p className="helper">JSON backups contain the entire collection, including Completed, Archived, Trash, and unused groups. They are plaintext, not encrypted. Keep them private.</p>
+    <p className="helper">Supported JSON size: 25 MiB. Larger collections require Cue's documented offline data-folder backup. Recovery copies are never automatically deleted.</p>
+    <div className="actions"><button disabled={disabled || !!selection} onClick={() => void run(async () => {
+      const result = await m2Api.export();
+      setStatus(result.status === "cancelled" ? "Export cancelled. No backup was saved." :
+        `Backup saved: ${result.counts.tasks} tasks, ${result.counts.projects} projects, ${result.counts.tags} tags. ${result.path} · ${result.exportedAt} · SHA-256 ${result.digest}`);
+    })}>Export all data</button>
+      <button disabled={disabled} onClick={() => choose()}>Choose backup</button></div>
+    {working && <p role="status">Preparing and validating the selected backup...</p>}
+    {status && <p role="status" className="backup-result">{status}</p>}
+    {error && <div role="alert" className="notice"><p>{messages[error.code]}</p><p>Code: {error.code} · Diagnostic ID: {error.diagnosticId}</p>
+      {error.field && <p>Field: {error.field}</p>}
+      {error.jsonPointer !== undefined && <p>JSON path: {error.jsonPointer || "(document)"}</p>}
+      {!!error.additionalIssues && <p>{error.additionalIssues} additional validation issues.</p>}</div>}
+    {selection && <section className="import-preview" aria-label="Import preview">
+      <h3><bdi>{selection.fileName}</bdi></h3><p>Backup format v1 · exported {selection.exportedAt}</p>
+      <p>{selection.counts.tasks} tasks · {selection.counts.projects} projects · {selection.counts.tags} tags · {selection.counts.archived} archived · {selection.counts.trashed} in Trash</p>
+      <label htmlFor="import-mode">Restore mode</label><select id="import-mode" value={mode} disabled={disabled}
+        onChange={e => {
+          const next = e.target.value as "merge" | "replace"; setMode(next); setResolutions([]);
+          void run(() => compute(selection, next, []));
+        }}><option value="merge">Merge - keep absent local records</option><option value="replace">Replace all - adopt the entire backup</option></select>
+      <button disabled={disabled} onClick={cancel}>Cancel import</button>
+      {!preview && !working && <button disabled={disabled} onClick={() => void run(() => compute(selection, mode, resolutions))}>Retry preview</button>}
+      {stale && <div className="notice warning"><p>Your data changed. Review a fresh preview.</p>
+        <button disabled={disabled} onClick={() => void run(() => compute(selection, mode, resolutions))}>Refresh preview</button></div>}
+      {mode === "merge" && conflicts.length > 0 && <>
+        {!preview && !working && <p className="helper">The last conflict comparison is retained. Adjust your choices or retry preview before applying.</p>}
+        {conflicts.some(c => c.kind === "task") && <button disabled={disabled}
+          onClick={() => {
+            const choices: Resolution[] = [...resolutions.filter(r => r.kind !== "task"),
+              ...conflicts.filter(c => c.kind === "task").map(c => ({ kind: "task" as const, id: c.id, choice: "local" as const }))];
+            setResolutions(choices); void run(() => compute(selection, mode, choices));
+          }}>Keep all local task conflicts</button>}
+        {conflicts.map(c => <fieldset key={`${c.kind}-${c.id}`} disabled={disabled}>
+          <legend>{c.kind}: <bdi>{c.name}</bdi></legend><p>{c.reason}</p>
+          <details><summary>Compare local and backup</summary><h4>Local</h4><pre>{JSON.stringify(c.local, null, 2)}</pre>
+            <h4>Backup</h4><pre>{JSON.stringify(c.incoming, null, 2)}</pre></details>
+          <label><input type="radio" name={`${c.kind}-${c.id}`} checked={resolutions.some(r => r.kind === c.kind && r.id === c.id && r.choice === "local")}
+            onChange={() => resolve({ kind: c.kind, id: c.id, choice: "local" })} />Keep local</label>
+          <label><input type="radio" name={`${c.kind}-${c.id}`} checked={resolutions.some(r => r.kind === c.kind && r.id === c.id && r.choice === "backup")}
+            onChange={() => resolve({ kind: c.kind, id: c.id, choice: "backup" })} />Use backup</label>
+          {c.kind !== "task" && c.localId && <button onClick={() => {
+            if (c.kind !== "task" && c.localId) resolve({ kind: c.kind, id: c.id, choice: "reuse", targetId: c.localId });
+          }}>Explicitly reuse local group</button>}
+          {c.kind !== "task" && <form onSubmit={e => {
+            e.preventDefault(); const form = new FormData(e.currentTarget); const name = form.get("name");
+            if (c.kind !== "task" && typeof name === "string") resolve({ kind: c.kind, id: c.id, choice: "rename", name });
+          }}><label htmlFor={`rename-${c.id}`}>Rename incoming group</label><div className="field-line">
+            <input id={`rename-${c.id}`} name="name" required dir="auto" /><button type="submit">Use explicit new name</button></div></form>}
+        </fieldset>)}
+      </>}
+      {preview && <>
+        <p className="preview-counts">{preview.counts.added} additions · {preview.counts.updated} updates · {preview.counts.unchanged} semantic equals · {preview.counts.keptLocal} kept local conflicts · {preview.counts.removed} removals</p>
+        <p>Projects: {preview.counts.groupChanges.projects.added} added, {preview.counts.groupChanges.projects.updated} changed, {preview.counts.groupChanges.projects.removed} removed. Tags: {preview.counts.groupChanges.tags.added} added, {preview.counts.groupChanges.tags.updated} changed, {preview.counts.groupChanges.tags.removed} removed.</p>
+        <p>Lifecycle effects: {preview.lifecycle.archived} archived, {preview.lifecycle.trashed} moved to Trash, {preview.lifecycle.restored} restored, {preview.lifecycle.completed} completed.</p>
+        {mode === "replace" && <div className="notice warning">
+          <h3>Replace {preview.before.tasks} current tasks with {preview.after.tasks} backup tasks.</h3>
+          <p>{preview.counts.removed} current task IDs are absent from the backup. Archived and Trash are included. Projects and tags are also replaced.</p>
+          {preview.after.tasks === 0 && <p>This backup contains no tasks. Your task collection will become empty.</p>}
+          <label htmlFor="replace-confirmation">Type REPLACE to confirm this exact preview</label>
+          <input id="replace-confirmation" value={confirmation} disabled={disabled || stale} autoComplete="off"
+            onChange={e => setConfirmation(e.target.value)} />
+        </div>}
+        {!preview.applicable && <p className="helper">Resolve all task and group conflicts before Apply. No backup choice is preselected.</p>}
+        <div className="actions">
+          <button className={mode === "replace" ? "danger" : "primary"} disabled={disabled || stale || !preview.applicable || (mode === "replace" && confirmation !== "REPLACE")}
+            onClick={apply}>Create recovery copy and {mode === "replace" ? "replace" : "merge"}</button></div>
+      </>}
+    </section>}
+    <section className="recovery-copies"><div className="list-heading"><h3>Recovery copies</h3>
+      <button disabled={disabled} onClick={() => void run(async () => setCopies(await m2Api.recoveries()))}>Refresh recovery copies</button></div>
+      {copies === null ? <p>Recovery copies have not been loaded. Refresh recovery copies to retry.</p> : copies.length === 0 && <p>No recovery copies yet.</p>}
+      <ul className="group-list">{copies?.map(c => <li key={c.id}><div>
+        <strong>{c.reason === "migration" ? "Pre-migration SQLite copy" : "Pre-import JSON copy"}</strong><p>{c.timestamp} · {c.counts.tasks} tasks</p>
+        <p>{c.reason === "migration" ? "Preserved before schema migration" : c.outcome === "committed" ? "Import committed" : c.outcome === "notApplied" ? "Import not applied" : "Operation outcome unknown"}</p>
+        <p className="helper">{c.path}</p><details><summary>Recovery identity</summary>
+          {c.reason === "import" && <p>Operation {c.operationId} · generation {c.sourceGeneration}</p>}
+          <p>SHA-256 {c.digest}</p></details>
+        {c.reason === "migration" && <p className="helper">Preview converts the verified SQLite snapshot into a size-limited JSON import. The original remains unchanged.</p>}</div>
+        <button disabled={disabled} onClick={() => choose(c.id)}>Preview this recovery copy</button>
+      </li>)}</ul>
+    </section>
+  </section>;
+}

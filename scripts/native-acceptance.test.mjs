@@ -46,3 +46,19 @@ it("retains the existing-data guard after verifying an acceptance build", async 
   expect(spawn).not.toHaveBeenCalled();
   expect(mkdirSync).not.toHaveBeenCalled();
 });
+
+it.each(["Cue", "Cue (Development)", "Cue (Acceptance)"])("M2 harness refuses product %j without launch or filesystem preparation", async product => {
+  vi.mocked(spawnSync).mockReturnValue({ status: 0, stdout: product, stderr: "" });
+  await expect(import("./native-m2-acceptance.mjs")).rejects.toThrow("Refusing to launch a non-M2-acceptance executable");
+  expect(spawn).not.toHaveBeenCalled();
+  expect(existsSync).not.toHaveBeenCalled();
+  expect(mkdirSync).not.toHaveBeenCalled();
+});
+
+it("M2 harness refuses existing data before evidence preparation", async () => {
+  vi.mocked(spawnSync).mockReturnValue({ status: 0, stdout: "Cue (Acceptance M2)", stderr: "" });
+  vi.mocked(existsSync).mockReturnValue(true);
+  await expect(import("./native-m2-acceptance.mjs")).rejects.toThrow("Refusing to change existing M2 acceptance data");
+  expect(spawn).not.toHaveBeenCalled();
+  expect(mkdirSync).not.toHaveBeenCalled();
+});

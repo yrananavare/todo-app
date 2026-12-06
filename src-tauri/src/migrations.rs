@@ -1,4 +1,6 @@
+#[cfg(test)]
 use crate::error::{AppError, Details};
+#[cfg(test)]
 use rusqlite::Connection;
 
 pub const SCHEMA: &str = "CREATE TABLE tasks (
@@ -9,17 +11,18 @@ pub const SCHEMA: &str = "CREATE TABLE tasks (
     revision INTEGER NOT NULL DEFAULT 1 CHECK (revision >= 1)
 ) STRICT";
 
+#[cfg(test)]
 pub fn initialize(conn: &Connection) -> Result<(), AppError> {
     let version: i64 = conn
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .map_err(AppError::sql)?;
     if version > 1 {
         let mut error = AppError::new("SCHEMA_TOO_NEW");
-        error.details = Some(Details {
+        error.details = Some(Box::new(Details {
             database_path: None,
             found_schema_version: Some(version),
             supported_schema_version: Some(1),
-        });
+        }));
         return Err(error);
     }
     if version == 0 {

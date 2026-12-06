@@ -1,0 +1,255 @@
+{
+  "context": "{operationId:string,requestEpoch:string}",
+  "version": "{id:string,expectedRevision:number}",
+  "commands": {
+    "create_task_v2": "context + {title:string} -> MutationAck",
+    "update_task": "context + version + {expectedCatalogGeneration:number,task:EditableTask,completeRemainingSubtasks:boolean,reopenForChecklist:boolean} -> MutationAck",
+    "set_task_status": "context + version + {status:Status,completeRemainingSubtasks:boolean} -> MutationAck",
+    "set_task_lifecycle": "context + version + {action:archive|unarchive|trash|restore} -> MutationAck",
+    "save_project / save_tag": "context + {id:string,name:string,expectedRevision:number|null} -> MutationAck",
+    "remove_project / remove_tag": "context + version + {expectedGeneration:number} -> MutationAck",
+    "get_task": "{id:string} -> {task:TaskDetail,epoch:string,generation:number,catalog:{projects:NamedEntity[],tags:NamedEntity[]}}",
+    "list_catalog": "{} -> {epoch:string,generation:number,projects:NamedEntity[],tags:NamedEntity[]}",
+    "query_tasks": "{view:inbox|all|upcoming|project|completed|archived|trash,projectId:string|null,query:string,filters:{statuses:Status[],importances:Importance[],projectIds:string[],noProject:boolean,tagIds:string[],due:any|none|overdue|past|today|future|next_seven|later},sort:newest|oldest|due|importance|title,cursor:string|null} -> Page",
+    "export_backup": "{} -> {status:cancelled}|{status:saved,path:string,digest:string,exportedAt:string,counts:Counts}",
+    "choose_import_file": "{} -> {status:cancelled}|{status:selected,token:string,digest:string,fileName:string,exportedAt:string,formatVersion:1,counts:Counts}",
+    "preview_import": "{token:string,mode:merge|replace,resolutions:{tasks:{id:string,choice:keep_local|use_backup}[],projects:GroupResolution[],tags:GroupResolution[]}} -> ImportPreview",
+    "apply_import": "context + {planId:string,expectedGeneration:number,replaceConfirmation:string|null} -> MutationAck + {recoveryCopyId:string}",
+    "cancel_import": "{token:string} -> {cancelled:boolean}",
+    "get_operation_status": "{requestEpoch:string,operationId:string} -> {status:committed,currentEpoch:string,ack:MutationAck}|{status:notFound,currentEpoch:string}",
+    "list_recovery_copies": "{} -> {copies:RecoveryCopy[]}",
+    "preview_recovery_copy": "{id:string} -> selected import response"
+  },
+  "types": {
+    "EditableTask": "{title:string,notes:string,status:todo|in_progress|done,importance:none|low|medium|high,dueOn:string|null,projectId:string|null,tagIds:string[],subtasks:{id:string,title:string,completed:boolean}[]}",
+    "TaskDetail": "EditableTask + {id:string,revision:number,captureOrder:number,createdAt:string,updatedAt:string,completedAt:string|null,archivedAt:string|null,trashedAt:string|null}",
+    "NamedEntity": "{id:string,name:string,revision:number,createdAt:string,updatedAt:string,affectedTasks:number,openTasks:number,completedTasks:number}",
+    "TaskSummary": "TaskDetail without notes/subtasks + {subtaskCount:number,completedSubtaskCount:number}",
+    "Page": "{epoch:string,generation:number,localDate:string,tasks:TaskSummary[],total:number,viewTotals:{inbox:number,all:number,upcoming:number,completed:number,archived:number,trash:number,projects:Record<string,number>},nextCursor:string|null}",
+    "Counts": "{projects:number,tags:number,tasks:number,archived:number,trashed:number}",
+    "GroupResolution": "{id:string,choice:keep_local|use_backup|reuse|rename,targetId:string|null,name:string|null}",
+    "ImportPreview": "{planId:string,token:string,mode:merge|replace,epoch:string,generation:number,canApply:boolean,counts:ImportEffect,conflicts:{kind:task|project|tag,id:string,localId:string|null,localName:string|null,incomingName:string,title:string|null,reason:string,restoresTrashed:boolean,localTask:TaskDetail|null,incomingTask:TaskDetail|null,localGroup:NamedEntity|null,incomingGroup:NamedEntity|null}[],before:Counts,after:Counts,lifecycle:{archived:number,trashed:number,restored:number,completed:number}}",
+    "ImportEffect": "{kind:import,added:number,updated:number,unchanged:number,keptLocal:number,removed:number,groupChanges:{projects:{added:number,updated:number,removed:number},tags:{added:number,updated:number,removed:number}}}",
+    "MutationAck": "{operationId:string,requestEpoch:string,resultEpoch:string,committedGeneration:number,replayed:boolean,effect:{kind:task,taskId:string,revision:number,changed:boolean}|{kind:project|tag,id:string,affectedTasks:number}|ImportEffect,recoveryCopyId?:string}",
+    "RecoveryCopy": "{id:string,reason:pre_import|pre_migration,operationId:string|null,requestEpoch:string|null,sourceGeneration:number|null,createdAt:string,digest:string,counts:Counts,path:string,outcome:committed|notApplied|unknown|preserved,ack:MutationAck|null}"
+  },
+  "invocation": "All M2 commands take {request:{...}}. Context/version properties are flat in request: no context or version object. Legacy create_task and list_tasks keep M1 shapes.",
+  "semantics": {
+    "due": "next_seven is tomorrow through localDate+7 inclusive; later is strictly after localDate+7; future remains any date after today. These filters do not add lifecycle/status restrictions; only overdue requires live/open. The selected view still applies.",
+    "backupIntegers": "JSON Schema integer semantics: exact integral decimal/exponent tokens such as 1.0, 1e0 and 10e-1 are accepted. Native decimal arithmetic never rounds through floating point; fractional values and values outside each documented safe range are rejected. Exports use canonical integer tokens. Strings are unchanged and digests still hash the original selected bytes.",
+    "upcoming": "Always sorts by ascending deadline (therefore Overdue, Today, Next 7 days, Later bucket order), then captureOrder descending. Caller sort is ignored for ordering in Upcoming.",
+    "groupConflicts": "localGroup and incomingGroup are complete original-snapshot NamedEntity records, not inferred names or post-resolution revisions. affectedTasks includes archived/trash; openTasks/completedTasks count only live linked tasks. Task conflicts have null group fields.",
+    "receipts": "apply_import has a top-level recoveryCopyId on MutationAck. Exact receipt replay and get_operation_status.ack retain this same field even after later edits/Replace/restart. Non-import acknowledgements omit recoveryCopyId.",
+    "migrationRecovery": "pre_migration has null operationId/requestEpoch/sourceGeneration/ack and outcome preserved (not an import outcome). Counts and original v1 records are read-only schema/graph verified; createdAt is the preserved SQLite file's last-write UTC timestamp. Digest hashes SQLite bytes. Preview converts verified v1 rows to canonical v2 defaults and a normal bounded JSON import selection without altering the SQLite copy; its selected digest hashes converted JSON and may differ from the listed SQLite digest. Above-limit copies remain listed and available for offline rollback, but JSON preview fails BACKUP_TOO_LARGE."
+  },
+  "examples": {
+    "update_task": {
+      "request": {
+        "operationId": "00000000-0000-4000-8000-000000000010",
+        "requestEpoch": "00000000-0000-4000-8000-000000000001",
+        "id": "00000000-0000-4000-8000-000000000002",
+        "expectedRevision": 1,
+        "expectedCatalogGeneration": 4,
+        "task": {
+          "title": "Prepare review",
+          "notes": "Bring draft",
+          "status": "todo",
+          "importance": "high",
+          "dueOn": "2026-12-07",
+          "projectId": "00000000-0000-4000-8000-000000000003",
+          "tagIds": [],
+          "subtasks": [
+            {"id": "00000000-0000-4000-8000-000000000004", "title": "Read draft", "completed": false}
+          ]
+        },
+        "completeRemainingSubtasks": false,
+        "reopenForChecklist": false
+      }
+    },
+    "set_task_lifecycle": {
+      "request": {
+        "operationId": "00000000-0000-4000-8000-000000000011",
+        "requestEpoch": "00000000-0000-4000-8000-000000000001",
+        "id": "00000000-0000-4000-8000-000000000002",
+        "expectedRevision": 2,
+        "action": "archive"
+      }
+    },
+    "remove_project": {
+      "request": {
+        "operationId": "00000000-0000-4000-8000-000000000012",
+        "requestEpoch": "00000000-0000-4000-8000-000000000001",
+        "id": "00000000-0000-4000-8000-000000000003",
+        "expectedRevision": 1,
+        "expectedGeneration": 4
+      }
+    },
+    "apply_import": {
+      "request": {
+        "operationId": "00000000-0000-4000-8000-000000000013",
+        "requestEpoch": "00000000-0000-4000-8000-000000000001",
+        "planId": "00000000-0000-4000-8000-000000000014",
+        "expectedGeneration": 4,
+        "replaceConfirmation": "REPLACE"
+      }
+    },
+    "apply_import_response": {
+      "operationId": "00000000-0000-4000-8000-000000000013",
+      "requestEpoch": "00000000-0000-4000-8000-000000000001",
+      "resultEpoch": "00000000-0000-4000-8000-000000000015",
+      "committedGeneration": 5,
+      "replayed": false,
+      "effect": {
+        "kind": "import", "added": 0, "updated": 0, "unchanged": 0, "keptLocal": 0, "removed": 1,
+        "groupChanges": {"projects": {"added": 0, "updated": 0, "removed": 1}, "tags": {"added": 0, "updated": 0, "removed": 0}}
+      },
+      "recoveryCopyId": "00000000-0000-4000-8000-000000000013"
+    },
+    "get_task": {"request": {"id": "00000000-0000-4000-8000-000000000002"}},
+    "get_task_response": {
+      "task": {
+        "id": "00000000-0000-4000-8000-000000000002",
+        "title": "Prepare review", "notes": "Bring draft", "status": "todo", "importance": "high",
+        "dueOn": "2026-12-07", "projectId": "00000000-0000-4000-8000-000000000003", "tagIds": [],
+        "subtasks": [{"id": "00000000-0000-4000-8000-000000000004", "title": "Read draft", "completed": false}],
+        "revision": 2, "captureOrder": 1,
+        "createdAt": "2026-12-06T12:00:00.000Z", "updatedAt": "2026-12-06T12:01:00.000Z",
+        "completedAt": null, "archivedAt": null, "trashedAt": null
+      },
+      "epoch": "00000000-0000-4000-8000-000000000001", "generation": 4,
+      "catalog": {
+        "projects": [{
+          "id": "00000000-0000-4000-8000-000000000003", "name": "Review", "revision": 1,
+          "createdAt": "2026-12-06T12:00:00.000Z", "updatedAt": "2026-12-06T12:00:00.000Z",
+          "affectedTasks": 1, "openTasks": 1, "completedTasks": 0
+        }],
+        "tags": []
+      }
+    },
+    "preview_import": {
+      "request": {
+        "token": "00000000-0000-4000-8000-000000000016", "mode": "merge",
+        "resolutions": {"tasks": [], "projects": [], "tags": []}
+      }
+    },
+    "preview_import_response": {
+      "planId": "00000000-0000-4000-8000-000000000014",
+      "token": "00000000-0000-4000-8000-000000000016", "mode": "merge",
+      "epoch": "00000000-0000-4000-8000-000000000001", "generation": 4, "canApply": false,
+      "counts": {
+        "kind": "import", "added": 0, "updated": 0, "unchanged": 1, "keptLocal": 0, "removed": 0,
+        "groupChanges": {"projects": {"added": 0, "updated": 0, "removed": 0}, "tags": {"added": 0, "updated": 0, "removed": 0}}
+      },
+      "conflicts": [{
+        "kind": "project", "id": "00000000-0000-4000-8000-000000000003",
+        "localId": "00000000-0000-4000-8000-000000000003", "localName": "Review",
+        "incomingName": "Review launch", "title": null, "reason": "identity_name", "restoresTrashed": false,
+        "localTask": null, "incomingTask": null,
+        "localGroup": {
+          "id": "00000000-0000-4000-8000-000000000003", "name": "Review", "revision": 1,
+          "createdAt": "2026-12-06T12:00:00.000Z", "updatedAt": "2026-12-06T12:00:00.000Z",
+          "affectedTasks": 1, "openTasks": 1, "completedTasks": 0
+        },
+        "incomingGroup": {
+          "id": "00000000-0000-4000-8000-000000000003", "name": "Review launch", "revision": 3,
+          "createdAt": "2026-12-06T12:00:00.000Z", "updatedAt": "2026-12-06T12:02:00.000Z",
+          "affectedTasks": 1, "openTasks": 1, "completedTasks": 0
+        }
+      }],
+      "before": {"projects": 1, "tags": 0, "tasks": 1, "archived": 0, "trashed": 0},
+      "after": {"projects": 1, "tags": 0, "tasks": 1, "archived": 0, "trashed": 0},
+      "lifecycle": {"archived": 0, "trashed": 0, "restored": 0, "completed": 0}
+    },
+    "list_recovery_copies": {"request": {}},
+    "list_recovery_copies_response": {
+      "copies": [{
+        "id": "00000000-0000-4000-8000-000000000013", "reason": "pre_import",
+        "operationId": "00000000-0000-4000-8000-000000000013",
+        "requestEpoch": "00000000-0000-4000-8000-000000000001", "sourceGeneration": 4,
+        "createdAt": "2026-12-06T12:03:00.000Z",
+        "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "counts": {"projects": 1, "tags": 0, "tasks": 1, "archived": 0, "trashed": 0},
+        "path": "C:\\CueExample\\backups\\pre-import\\00000000-0000-4000-8000-000000000013.cue.json",
+        "outcome": "committed",
+        "ack": {
+          "operationId": "00000000-0000-4000-8000-000000000013",
+          "requestEpoch": "00000000-0000-4000-8000-000000000001",
+          "resultEpoch": "00000000-0000-4000-8000-000000000015",
+          "committedGeneration": 5, "replayed": false,
+          "effect": {
+            "kind": "import", "added": 0, "updated": 0, "unchanged": 0, "keptLocal": 0, "removed": 1,
+            "groupChanges": {"projects": {"added": 0, "updated": 0, "removed": 1}, "tags": {"added": 0, "updated": 0, "removed": 0}}
+          },
+          "recoveryCopyId": "00000000-0000-4000-8000-000000000013"
+        }
+      }, {
+        "id": "00000000-0000-4000-8000-000000000017", "reason": "pre_migration",
+        "operationId": null, "requestEpoch": null, "sourceGeneration": null,
+        "createdAt": "2026-12-06T11:00:00.000Z",
+        "digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "counts": {"projects": 0, "tags": 0, "tasks": 1, "archived": 0, "trashed": 0},
+        "path": "C:\\CueExample\\backups\\pre-migration\\00000000-0000-4000-8000-000000000017.sqlite3",
+        "outcome": "preserved", "ack": null
+      }]
+    },
+    "preview_recovery_copy": {"request": {"id": "00000000-0000-4000-8000-000000000017"}},
+    "preview_recovery_copy_response": {
+      "status": "selected", "token": "00000000-0000-4000-8000-000000000018",
+      "digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "fileName": "Cue recovery copy", "exportedAt": "2026-12-06T12:04:00.000Z", "formatVersion": 1,
+      "counts": {"projects": 0, "tags": 0, "tasks": 1, "archived": 0, "trashed": 0}
+    }
+  },
+  "nativeTestCoverage": {
+    "evidence": "Rust tests on Windows ARM64, not manual native or optimized x64 acceptance. cargo test --lib backup::tests covers the mappings below. Inherited storage regressions use cargo test without a selector.",
+    "exactIntegers": [
+      "backup::tests::backup_parser_accepts_exact_integral_decimal_and_exponent_forms",
+      "backup::tests::backup_parser_rejects_fractional_overflow_and_invalid_number_tokens",
+      "backup::tests::lexical_integer_backups_import_atomically_and_export_canonical_integers"
+    ],
+    "integerScenarios": "Valid decimals/exponents, exact MAX_SAFE, cancelled decimal scales, long zero tails, unchanged numeric-looking strings; fractions below floating precision, overflow, huge signed exponents, zero/negative range violations and malformed number syntax rejected. Duplicate-key/newer-format detection retained. File-backed SQLite imports adopt exact counters and canonical exports; invalid selections preserve graph and recovery-copy count.",
+    "dateFiltersAndUpcoming": ["backup::tests::native_due_windows_and_upcoming_ignore_incompatible_sorts"],
+    "taxonomyConflictRecordsAndImpact": ["backup::tests::taxonomy_conflicts_expose_original_records_and_linked_task_impact"],
+    "ipcExamples": ["backup::tests::ipc_examples_use_actual_flat_request_and_response_types"],
+    "migrationVisibilityPreviewAndPreservation": ["backup::tests::v1_migration_verifies_recovery_preserves_rows_and_seeds_capture_receipts"],
+    "migrationFailureAtomicity": ["backup::tests::v1_backup_failure_and_schema_write_failure_preserve_exact_v1"],
+    "mergeReplaceReceiptAndRecoveryIdRetention": ["backup::tests::merge_replace_recovery_and_replay_after_restart"],
+    "restartCrashReconciliation": ["backup::tests::import_process_termination_preserves_exact_old_or_new_graph_and_receipt_outcomes"],
+    "unknownRecoveryOutcome": ["backup::tests::orphan_intent_manifest_is_retained_and_database_failure_stays_unknown"],
+    "parserStructuralGraphAndLimits": [
+      "backup::tests::parser_rejects_unknown_missing_keys_duplicates_depth_and_graph",
+      "backup::tests::stream_size_boundaries_and_notes_normalization_limits",
+      "backup::tests::oversized_export_is_rejected_and_does_not_produce_an_unrestorable_file"
+    ],
+    "viewsSearchAndCursors": ["backup::tests::literal_unicode_search_views_filters_and_stable_pages"],
+    "filePublication": ["backup::tests::atomic_publication_preserves_existing_destination_on_validation_failure"],
+    "hotPathCorrectness": [
+      "backup::tests::borrowed_graph_validation_preserves_canonicality_and_tag_order",
+      "backup::tests::hot_path_queries_revalidate_external_edits_and_invalid_unmatched_rows"
+    ],
+    "hotPathProfile": {
+      "test": "backup::tests::profile_native_10k_hot_paths",
+      "command": "cargo test --manifest-path src-tauri\\Cargo.toml --release --lib backup::tests::profile_native_10k_hot_paths -- --ignored --exact --nocapture",
+      "method": "Optimized Windows ARM64 Rust function-body timings, 30 samples after 5 warmups, isolated project-local file-backed fixture: 10000 initial tasks, 32 projects, 64 tags, 3 checklist children per task, Unicode notes/search, mixed status/lifecycle. No concurrent test/build during samples. Captures append 35 tasks across warmup/measured iterations. Fixture is cleaned up. Excludes IPC, WebView observer and usable render; not a repeat of packaged acceptance.",
+      "change": "TaskDetail::validate no longer clones the entire editable task twice, normalizes one clone and compares both clones. Equivalent borrowed field checks retain the same title/notes/UUID/date/checklist/duplicate/status/lifecycle/range validation. Full graph reads and all SQL, schema, receipt, transaction, cursor and external-change behavior remain unchanged. No cache or validation bypass.",
+      "beforeP95Ms": {"graphValidation": 37.1877, "readAndValidate": 134.9869, "queryAll": 132.9074, "querySearch": 147.5282, "capture": 234.6966},
+      "afterP95Ms": {"graphValidation": 27.7208, "readAndValidate": 121.2298, "queryAll": 118.9431, "querySearch": 132.6191, "capture": 203.4825},
+      "beforeMedianMs": {"graphValidation": 36.7567, "readAndValidate": 132.3357, "queryAll": 129.862, "querySearch": 143.472, "capture": 226.8337},
+      "afterMedianMs": {"graphValidation": 27.3531, "readAndValidate": 117.4195, "queryAll": 115.7237, "querySearch": 128.4206, "capture": 197.7108},
+      "validation": "Focused backup suite: 33 passed, 1 explicitly ignored profile. Full Rust suite: 54 passed, 1 explicitly ignored profile. The release profile was separately executed and passed before/after. Strict all-target Clippy, cargo fmt check and git diff check passed.",
+      "limitation": "Post-change packaged ARM64 measurements are now available separately in parent run 11/reopen 11; they do not replace this standalone profile. R37/T29 remains unpassed: submitted-search and capture usable-render p95 exceed 300ms on the non-baseline ARM64 machine; input-intent/edit/complete measurements and required x64/manual gates remain unverified."
+    },
+    "packagedAcceptance": {
+      "source": "Parent-reported evidence: parent session files\\native-m2-run-11 and files\\native-m2-reopen-11. Both optimized executables were rebuilt after the native optimization.",
+      "functional": "Uncontended native ARM64 run 11 and separate reopen 11 passed all covered functional flows, including real export of Archived Done/Trash/checklist records and exact pre-replace recovery graph equality.",
+      "reopen": {"records": 10105, "fullGraphSha256": "af95a70644bb59ffde2fe83aff9dc711d29aa66cf4263eda22fd527d49b8ad40"},
+      "method": "Non-baseline ARM64 machine; 100 latency samples after 5 warmups; inspection overhead included; no concurrent build/tests.",
+      "p95Ms": {"queryIpc": 226.7, "submittedSearchUsableRender": 324.0, "captureNativeInvokeUsableRender": 333.5},
+      "operationMs": {"import": 1143.4, "exportIncludingDialogAutomation": 3086.7},
+      "performanceGate": "R37/T29 unpassed. Submitted-search and capture usable-render p95 exceed 300ms on this non-baseline machine. These measurements do not demonstrate the required x64 baseline or input-intent/edit/complete latency."
+    },
+    "unverifiedAcceptance": "Required x64/manual gates, input-intent/edit/complete measurements, accessibility and OS midnight/resume/timezone UI refresh remain unverified. Parent-reported post-optimization packaged ARM64 functional/reopen and latency evidence is recorded separately above; R37/T29 is not passed."
+  },
+  "errors": "Inherited AppError, with optional jsonPointer:string and additionalIssues:number for safe graph diagnostics. CHANGE_UNCONFIRMED blocks new native mutations until a matching get_operation_status resolves a prior unknown outcome.",
+  "recoveryPaths": "App root backups\\pre-import\\<operationId>.cue.json and backups\\pre-migration\\<UUID>.sqlite3, separate from data\\cue.sqlite3."
+}

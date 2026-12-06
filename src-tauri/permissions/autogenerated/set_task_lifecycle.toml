@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-set-task-lifecycle"
+description = "Enables the set_task_lifecycle command without any pre-configured scope."
+commands.allow = ["set_task_lifecycle"]
+
+[[permission]]
+identifier = "deny-set-task-lifecycle"
+description = "Denies the set_task_lifecycle command without any pre-configured scope."
+commands.deny = ["set_task_lifecycle"]

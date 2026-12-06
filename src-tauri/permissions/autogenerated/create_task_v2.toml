@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-create-task-v2"
+description = "Enables the create_task_v2 command without any pre-configured scope."
+commands.allow = ["create_task_v2"]
+
+[[permission]]
+identifier = "deny-create-task-v2"
+description = "Denies the create_task_v2 command without any pre-configured scope."
+commands.deny = ["create_task_v2"]

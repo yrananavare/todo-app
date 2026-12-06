@@ -29,13 +29,50 @@ export const messages = {
   SAVE_UNCONFIRMED: "We couldn't confirm the save.",
   INTERNAL_ERROR: "Something prevented Cue from completing this action.",
   TRANSPORT_ERROR: "Cue couldn't confirm the result of this action.",
+  NOTES_TOO_LONG: "Use 10,000 characters or fewer in notes.",
+  NOTES_INVALID: "Notes may contain tabs and newlines, but not other control characters.",
+  DATE_INVALID: "Enter a real calendar date in YYYY-MM-DD format.",
+  NAME_INVALID: "Enter a valid single-line group name.",
+  NAME_CONFLICT: "Another group already uses that name.",
+  CHECKLIST_INVALID: "Check every checklist item's title and identity.",
+  INCOMPLETE_SUBTASKS: "Complete the remaining checklist items or explicitly reopen the task.",
+  REFERENCE_MISSING: "A selected project or tag no longer exists. Review your choices.",
+  REVISION_CONFLICT: "This task or group changed since you opened it. Your draft is still here.",
+  CATALOG_CHANGED: "Your data changed. Review the current project and tag choices before saving.",
+  STALE_DATASET: "This dataset was replaced. Review your draft against the current data.",
+  STALE_QUERY: "Your results changed. Refresh from the first page.",
+  STALE_IMPORT: "Your data changed. Review a fresh preview before importing.",
+  OPERATION_ID_CONFLICT: "This operation ID was already used for a different change.",
+  TASK_ID_EXISTS: "This task identity already exists.",
+  TASK_NOT_FOUND: "This task is no longer in the current dataset.",
+  TASK_TRASHED: "Restore this task before changing it.",
+  CHANGE_UNCONFIRMED: "We couldn't confirm this change.",
+  BACKUP_INVALID: "This file isn't a valid Cue backup.",
+  BACKUP_TOO_NEW: "This backup needs a newer version of Cue.",
+  BACKUP_TOO_LARGE: "JSON backups support up to 25 MiB. Use the documented offline data-folder backup for larger collections.",
+  BACKUP_DUPLICATE_KEY: "This backup contains duplicate JSON keys.",
+  BACKUP_GRAPH_INVALID: "This backup contains invalid identities, relationships, or lifecycle states.",
+  EXPORT_FAILED: "The backup couldn't be published. No success is confirmed.",
+  EXPORT_UNCONFIRMED: "We couldn't confirm publication of the backup. Inspect the selected destination before retrying.",
+  RECOVERY_COPY_FAILED: "Couldn't create the recovery copy. Nothing was imported.",
+  FILE_ACCESS_DENIED: "Cue couldn't access the selected file.",
+  FILESYSTEM_UNSUPPORTED: "This filesystem doesn't support safe atomic backup publication.",
+  REVISION_EXHAUSTED: "This revision cannot be increased safely. Preserve your data.",
+  ORDER_EXHAUSTED: "This collection cannot allocate another safe capture order. Preserve your data.",
+  GENERATION_EXHAUSTED: "This dataset generation cannot be increased safely. Preserve your data.",
+  IMPORT_PLAN_INVALID: "This import preview is no longer available. Choose the backup again.",
+  IMPORT_CONFLICT: "Resolve every import conflict before applying.",
+  REPLACE_CONFIRMATION_REQUIRED: "Type REPLACE to confirm this exact replacement.",
+  QUERY_INVALID: "This query couldn't be prepared safely.",
 } as const;
 export type ErrorCode = keyof typeof messages;
 export type AppError = {
   code: ErrorCode;
   diagnosticId: string;
   writeOutcome: "notApplicable" | "notCommitted" | "unknown";
-  field?: "title" | "captureId";
+  field?: string;
+  jsonPointer?: string;
+  additionalIssues?: number;
   details?: {
     databasePath?: string;
     foundSchemaVersion?: number;
@@ -57,7 +94,10 @@ export function isAppError(value: unknown): value is AppError {
     typeof value.diagnosticId !== "string" ||
     !uuid.test(value.diagnosticId) ||
     !["notApplicable", "notCommitted", "unknown"].includes(String(value.writeOutcome)) ||
-    (value.field !== undefined && value.field !== "title" && value.field !== "captureId")
+    (value.field !== undefined && typeof value.field !== "string") ||
+    (value.jsonPointer !== undefined && typeof value.jsonPointer !== "string") ||
+    (value.additionalIssues !== undefined && (typeof value.additionalIssues !== "number" ||
+      !Number.isSafeInteger(value.additionalIssues) || value.additionalIssues < 0))
   ) return false;
   if (value.details !== undefined) {
     if (!record(value.details)) return false;
@@ -78,6 +118,8 @@ export function safeError(value: unknown, write: boolean): AppError {
       diagnosticId: value.diagnosticId,
       writeOutcome: value.writeOutcome,
       field: value.field,
+      jsonPointer: value.jsonPointer,
+      additionalIssues: value.additionalIssues,
       details: value.details && {
         databasePath: value.details.databasePath,
         foundSchemaVersion: value.details.foundSchemaVersion,

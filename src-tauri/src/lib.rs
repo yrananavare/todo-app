@@ -1,10 +1,15 @@
+mod backup;
 mod commands;
+mod database;
+mod domain;
 mod error;
 mod migrations;
+mod model;
+mod query;
 mod storage;
 mod task;
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use tauri::Manager;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -24,14 +29,33 @@ pub fn run() {
         .setup(|app| {
             let root = app.path().app_local_data_dir()?;
             error::set_diagnostic_log_path(root.join("logs").join("diagnostics.log"));
-            app.manage(Arc::new(Mutex::new(storage::Storage::new(
+            app.manage(Arc::new(commands::StorageGate::new(storage::Storage::new(
                 root.join("data").join("cue.sqlite3"),
             ))));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             commands::list_tasks,
-            commands::create_task
+            commands::create_task,
+            commands::create_task_v2,
+            commands::query_tasks,
+            commands::get_task,
+            commands::list_catalog,
+            commands::update_task,
+            commands::set_task_status,
+            commands::set_task_lifecycle,
+            commands::save_project,
+            commands::save_tag,
+            commands::remove_project,
+            commands::remove_tag,
+            commands::export_backup,
+            commands::choose_import_file,
+            commands::preview_import,
+            commands::apply_import,
+            commands::cancel_import,
+            commands::get_operation_status,
+            commands::list_recovery_copies,
+            commands::preview_recovery_copy
         ])
         .run(tauri::generate_context!())
         .unwrap_or_else(|_| {

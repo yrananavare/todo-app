@@ -34,3 +34,11 @@ it("preserves a native known-failure envelope and only allowlisted diagnostics",
   });
   expect(JSON.stringify(safeError(native, true))).not.toContain("private task title");
 });
+it("preserves safe backup issue locations without retaining raw file contents", () => {
+  const native = { code: "BACKUP_GRAPH_INVALID", diagnosticId: task.id, writeOutcome: "notApplicable",
+    jsonPointer: "/data/tasks/0/dueOn", additionalIssues: 3, rawContents: "private task content" };
+  const error = safeError(native, false);
+  expect(error).toMatchObject({ jsonPointer: "/data/tasks/0/dueOn", additionalIssues: 3 });
+  expect(JSON.stringify(error)).not.toContain("private task content");
+  expect(safeError({ ...native, additionalIssues: 2 ** 53 }, false).code).toBe("TRANSPORT_ERROR");
+});

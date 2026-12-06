@@ -1,259 +1,546 @@
 import { useEffect, useRef, useState } from "react";
-import { CloseGuard } from "./components/CloseGuard";
-import { TaskList } from "./components/TaskList";
-import { messages, safeError, tasksApi, type AppError, type CreateRequest, type Task } from "./lib/tasks";
-import { normalizeTitle, titleError, type TitleCode } from "./lib/title";
+import { Backup } from "./components/Backup";
+import { Groups } from "./components/Groups";
+import { Modal } from "./components/Modal";
+import { TaskEditor } from "./components/TaskEditor";
+import {
+  editable, editorError, importances, m2Api, statuses, statusLabel,
+  type Ack, type Catalog, type Context, type Detail, type EditableTask, type Group,
+  type Mutation, type Page, type Query, type TaskSummary, type View,
+} from "./lib/m2";
+import { messages, safeError, type AppError } from "./lib/tasks";
+import { normalizeTitle, titleError } from "./lib/title";
 import { windowApi } from "./lib/window";
 import "./styles.css";
 
-type Attempt = { request: CreateRequest; unresolved: boolean };
-type Model = {
-  tasks: Task[] | null;
-  ready: boolean;
-  draft: string;
-  busy: "load" | "save" | null;
-  attempt: Attempt | null;
-  error: AppError | null;
-  errorOperation: "read" | "write";
-  validation: TitleCode | null;
-  status: string;
-  closeDialog: boolean;
-  windowError: AppError | null;
-  windowReady: boolean;
-};
+const initialQuery: Query = { view: "inbox", projectId: null, search: "", status: null, importance: null,
+  filterProjectId: null, tagId: null, due: "any", sort: "newest", cursor: null };
 const hardStops = new Set(["SCHEMA_TOO_NEW", "SCHEMA_UNRECOGNIZED", "DATABASE_CORRUPT", "DATABASE_INVALID_DATA"]);
-const initial: Model = {
-  tasks: null, ready: false, draft: "", busy: null, attempt: null,
-  error: null, errorOperation: "read", validation: null, status: "",
-  closeDialog: false, windowError: null, windowReady: false,
+type Screen = "browse" | "projects" | "groups" | "backup";
+type Pending = { intent: Mutation; unknown: boolean; done: () => void };
+type Dialog =
+  | { kind: "dirty"; next: () => void }
+  | { kind: "confirm"; title: string; body: string; action: string; confirm: () => void }
+  | { kind: "close" };
+type Model = {
+  query: Query; screen: Screen; page: Page | null; catalog: Catalog | null;
+  capture: string; detail: Detail | null; draft: EditableTask | null; conflict: Detail | null;
+  editorValidation: { field: string; message: string } | null;
+  busy: "load" | "detail" | "save" | "files" | null; pending: Pending | null;
+  error: AppError | null; savedButStale: boolean; stale: boolean; status: string;
+  dialog: Dialog | null; windowReady: boolean; windowError: AppError | null;
+  otherDirty: boolean; componentKey: number; undo: { id: string; revision: number; epoch: string } | null;
 };
+const initial: Model = { query: initialQuery, screen: "browse", page: null, catalog: null,
+  capture: "", detail: null, draft: null, conflict: null, editorValidation: null,
+  busy: null, pending: null, error: null, savedButStale: false, stale: false, status: "",
+  dialog: null, windowReady: false, windowError: null, otherDirty: false, componentKey: 0, undo: null };
+const viewLabels: Record<View, string> = { inbox: "Inbox", all: "All tasks", upcoming: "Upcoming",
+  project: "Project", completed: "Completed", archived: "Archived", trash: "Trash" };
 
 export default function App() {
   const [model, setModel] = useState<Model>(initial);
+  const [searchDraft, setSearchDraft] = useState("");
   const current = useRef(model);
-  const input = useRef<HTMLInputElement>(null);
+  const captureInput = useRef<HTMLInputElement>(null);
+  const searchInput = useRef<HTMLInputElement>(null);
+  const detailInvoker = useRef<HTMLElement | null>(null);
+  const previousDetail = useRef<string | null>(null);
+  const restoreBrowseFocus = useRef(false);
+  const restoreSearchFocus = useRef(false);
   const composing = useRef(false);
-  const operation = useRef(0);
+  const searchComposing = useRef(false);
   const mounted = useRef(false);
-  const closeUnlisten = useRef<(() => void) | null>(null);
+  const sequence = useRef(0);
+  const mutationGate = useRef(false);
+  const acknowledged = useRef<{ ack: Ack; done: () => void } | null>(null);
   const closing = useRef(false);
-  const update = (patch: Partial<Model>) => {
-    current.current = { ...current.current, ...patch };
-    setModel(current.current);
+  const unlisten = useRef<(() => void) | null>(null);
+  const searchTimer = useRef<number | null>(null);
+  const update = (patch: Partial<Model>) => { current.current = { ...current.current, ...patch }; setModel(current.current); };
+  const dirtyEditor = () => !!current.current.draft && !!current.current.detail &&
+    JSON.stringify(editable(current.current.draft)) !== JSON.stringify(editable(current.current.detail.task));
+  const dirty = () => dirtyEditor() || !!current.current.capture || current.current.otherDirty;
+  const context = (): Context => ({ operationId: crypto.randomUUID(), requestEpoch: current.current.page?.epoch ?? current.current.catalog!.epoch });
+  const focusCapture = () => { if (!current.current.dialog) captureInput.current?.focus(); };
+
+  const refresh = async (query = current.current.query, append = false): Promise<boolean> => {
+    const token = ++sequence.current;
+    const previous = current.current.page;
+    update({ busy: "load", error: null, status: "", stale: !!previous });
+    try {
+      const [page, catalog] = await Promise.all([m2Api.query(query), m2Api.catalog()]);
+      if (!mounted.current || token !== sequence.current) return false;
+      if (page.epoch !== catalog.epoch || page.generation !== catalog.generation) {
+        update({ busy: null, stale: true, error: safeError({ code: "STALE_QUERY", diagnosticId: crypto.randomUUID(), writeOutcome: "notApplicable" }, false) });
+        return false;
+      }
+      if (append && (!previous || page.epoch !== previous.epoch || page.generation !== previous.generation ||
+        page.localDate !== previous.localDate || page.tasks.some(t => previous.tasks.some(v => v.id === t.id)))) {
+        update({ busy: null }); return refresh({ ...query, cursor: null });
+      }
+      update({ page: append && previous ? { ...page, tasks: [...previous.tasks, ...page.tasks] } : page,
+        catalog, query: { ...query, cursor: null }, busy: null, error: null, stale: false, savedButStale: false });
+      return true;
+    } catch (e: unknown) {
+      if (!mounted.current || token !== sequence.current) return false;
+      const error = safeError(e, false);
+      update({ busy: null, error, stale: current.current.page !== null });
+      if (append && error.code === "STALE_QUERY") return refresh({ ...query, cursor: null });
+      return false;
+    }
   };
-  const focusCapture = () => { if (!current.current.closeDialog) input.current?.focus(); };
   const close = async () => {
     if (closing.current) return;
     closing.current = true;
     try { await windowApi.close(); }
-    catch (error: unknown) {
-      closeUnlisten.current?.();
-      closeUnlisten.current = null;
-      update({ windowError: safeError(error, false), windowReady: false, closeDialog: false });
-    } finally {
-      closing.current = false;
-    }
+    catch (e: unknown) {
+      unlisten.current?.(); unlisten.current = null;
+      update({ windowError: safeError(e, false), windowReady: false, dialog: null });
+    } finally { closing.current = false; }
   };
   const requestClose = () => {
-    const state = current.current;
-    if (state.draft || state.attempt || state.busy === "save") update({ closeDialog: true });
+    if (dirty() || current.current.pending || current.current.busy === "save" || current.current.busy === "files")
+      update({ dialog: { kind: "close" } });
     else void close();
   };
-  const load = async (manual = false) => {
-    if (current.current.busy || current.current.attempt?.unresolved) return;
-    const token = ++operation.current;
-    update({ busy: "load", status: "", error: null });
-    try {
-      const tasks = await tasksApi.list();
-      if (!mounted.current || token !== operation.current) return;
-      const attempt = current.current.attempt?.unresolved ? current.current.attempt : null;
-      update({
-        tasks, ready: true, busy: null, error: null, attempt,
-        status: manual ? "Your Inbox is up to date." : "",
-      });
-    } catch (error: unknown) {
-      if (!mounted.current || token !== operation.current) return;
-      const safe = safeError(error, false);
-      update({
-        busy: null,
-        ready: hardStops.has(safe.code) ? false : current.current.tasks !== null,
-        error: safe,
-        errorOperation: "read",
-      });
+  const navigate = (next: () => void) => {
+    if (acknowledged.current || current.current.busy === "save" || current.current.busy === "files" || current.current.pending?.unknown) return;
+    if (dirty()) update({ dialog: { kind: "dirty", next } });
+    else next();
+  };
+  const focusBrowse = (target: "capture" | "search") => {
+    const state = current.current;
+    if (state.screen === "browse" && !state.detail && state.busy !== "detail") {
+      if (target === "search") searchInput.current?.focus(); else focusCapture();
+      return;
     }
+    navigate(() => {
+      if (current.current.busy === "detail") sequence.current++;
+      detailInvoker.current = null; restoreBrowseFocus.current = true; restoreSearchFocus.current = target === "search";
+      update({ screen: "browse", detail: null, draft: null, conflict: null,
+        busy: current.current.busy === "detail" ? null : current.current.busy });
+    });
+  };
+  const selectView = (view: View, projectId: string | null = null) => navigate(() => {
+    if (searchTimer.current !== null) window.clearTimeout(searchTimer.current);
+    setSearchDraft("");
+    const query = { ...initialQuery, view, projectId, sort: view === "upcoming" ? "due" as const : "newest" as const };
+    update({ screen: "browse", detail: null, draft: null, conflict: null, otherDirty: false, query, pending: null, componentKey: current.current.componentKey + 1 });
+    void refresh(query);
+  });
+  const selectScreen = (screen: Screen) => navigate(() => {
+    if (searchTimer.current !== null) window.clearTimeout(searchTimer.current);
+    update({ screen, detail: null, draft: null, conflict: null, otherDirty: false, pending: null, componentKey: current.current.componentKey + 1 });
+  });
+  const loadDetail = async (id: string) => {
+    if (current.current.detail?.task.id !== id)
+      detailInvoker.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const token = ++sequence.current;
+    update({ busy: "detail", error: null, detail: null, draft: null, conflict: null, editorValidation: null });
+    try {
+      const detail = await m2Api.detail(id);
+      if (!mounted.current || sequence.current !== token) return;
+      update({ detail, draft: editable(detail.task), catalog: detail.catalog, busy: null });
+    } catch (e: unknown) { if (mounted.current && token === sequence.current) update({ busy: null, error: safeError(e, false) }); }
+  };
+  const settle = async (ack: Ack, done: () => void) => {
+    acknowledged.current = { ack, done };
+    const intent = current.current.pending?.intent;
+    if (intent?.command === "set_task_lifecycle" && intent.request.action === "trash" && ack.effect.kind === "task")
+      update({ undo: { id: ack.effect.taskId, revision: ack.effect.revision, epoch: ack.resultEpoch } });
+    update({ pending: null, busy: null, error: null, status: "Change saved on this device." });
+    const old = current.current.detail;
+    const preservedDraft = old && dirtyEditor() && ack.effect.kind !== "import" &&
+      (ack.effect.kind !== "task" || ack.effect.taskId !== old.task.id) ? current.current.draft : null;
+    if (ack.effect.kind === "import" || ack.resultEpoch !== current.current.page?.epoch) {
+      update({ detail: null, draft: null, conflict: null, undo: null });
+    }
+    const refreshed = await refresh({ ...current.current.query, cursor: null });
+    if (!mounted.current) return;
+    if (!refreshed) {
+      update({ savedButStale: true, status: "Your change was saved, but the view could not refresh." }); return;
+    }
+    if (old && ack.effect.kind !== "import" && ack.resultEpoch === old.epoch) {
+      try {
+        const detail = await m2Api.detail(old.task.id);
+        if (!mounted.current) return;
+        if (preservedDraft && (detail.epoch !== old.epoch || detail.task.revision !== old.task.revision))
+          update({ conflict: detail, catalog: detail.catalog });
+        else update({ detail, draft: preservedDraft ?? editable(detail.task), catalog: detail.catalog, conflict: null,
+          editorValidation: preservedDraft ? current.current.editorValidation : null });
+      } catch (e: unknown) {
+        if (!mounted.current) return;
+        update({ error: safeError(e, false), savedButStale: true, stale: true, status: "Your change was saved, but its details could not refresh." }); return;
+      }
+    }
+    if (mounted.current) {
+      acknowledged.current = null;
+      update({ savedButStale: false, status: "Change saved on this device." }); done();
+    }
+  };
+  const execute = async (intent: Mutation, done: () => void = () => {}, safeRetry = false) => {
+    if (mutationGate.current || acknowledged.current || !current.current.windowReady || current.current.windowError ||
+      (current.current.pending?.unknown && !safeRetry) || (current.current.error && hardStops.has(current.current.error.code))) return;
+    const previouslyUnknown = safeRetry && !!current.current.pending?.unknown;
+    mutationGate.current = true;
+    const pending: Pending = { intent, done, unknown: false };
+    update({ busy: "save", pending, error: null, status: intent.command === "apply_import" ? "Creating a verified recovery copy, then applying the reviewed restore..." : "Saving changes..." });
+    try {
+      const ack = await m2Api.mutate(intent);
+      if (!mounted.current) return;
+      if (intent.command === "create_task_v2") update({ capture: "" });
+      await settle(ack, done);
+    } catch (e: unknown) {
+      if (!mounted.current) return;
+      const error = safeError(e, true);
+      update({ busy: null, pending: { ...pending, unknown: previouslyUnknown || error.writeOutcome !== "notCommitted" }, error, status: "" });
+      if (["REVISION_CONFLICT", "CATALOG_CHANGED", "STALE_DATASET"].includes(error.code) && current.current.detail) {
+        try {
+          const latest = await m2Api.detail(current.current.detail.task.id);
+          if (mounted.current) update({ conflict: latest, catalog: latest.catalog });
+        } catch (readError: unknown) {
+          if (mounted.current) update({ status: `Your draft is retained. The current saved version could not be read (${safeError(readError, false).code}).` });
+        }
+      }
+    } finally { mutationGate.current = false; }
+  };
+  const checkOperation = async () => {
+    const pending = current.current.pending;
+    if (!pending || mutationGate.current || current.current.busy) return;
+    mutationGate.current = true; update({ busy: "load", status: "Checking the durable operation receipt..." });
+    try {
+      const result = await m2Api.operation(pending.intent.request.context);
+      if (!mounted.current) return;
+      if (result.status === "committed") {
+        if (pending.intent.command === "create_task_v2") update({ capture: "" });
+        await settle(result.ack, pending.done);
+      } else update({ busy: null, pending: { ...pending, unknown: false }, error: null, status: "The operation did not commit. Your draft is retained; retry or edit it." });
+    } catch (e: unknown) {
+      if (mounted.current) update({ busy: null, error: safeError(e, false), pending: { ...pending, unknown: true }, status: "The operation is still unconfirmed. Keep its exact intent unchanged." });
+    } finally { mutationGate.current = false; }
+  };
+  const submitCapture = (done = focusCapture) => {
+    const state = current.current;
+    if (state.busy || acknowledged.current || composing.current || !state.page || state.pending?.unknown) return;
+    const invalid = titleError(state.capture);
+    if (invalid) { update({ error: safeError({ code: invalid, diagnosticId: crypto.randomUUID(), writeOutcome: "notCommitted", field: "title" }, true) }); focusCapture(); return; }
+    void execute({ command: "create_task_v2", request: { context: context(), title: normalizeTitle(state.capture) } }, done);
+  };
+  const saveEditor = (done: () => void = () => {}) => {
+    const state = current.current;
+    if (!state.detail || !state.draft || state.busy || acknowledged.current || state.pending?.unknown || state.conflict) return;
+    const validation = editorError(state.draft);
+    if (validation) { update({ editorValidation: validation }); return; }
+    const draft = editable(state.draft);
+    const remaining = draft.subtasks.filter(s => !s.completed).length;
+    const needsComplete = draft.status === "done" && remaining > 0;
+    const needsReopen = state.detail.task.status === "done" && remaining > 0 && draft.status !== "done";
+    const commit = (completeRemainingSubtasks: boolean, reopenForChecklist: boolean) => {
+      update({ dialog: null });
+      void execute({ command: "update_task", request: { context: context(),
+        version: { id: state.detail!.task.id, revision: state.detail!.task.revision },
+        catalogGeneration: state.detail!.generation, task: draft, completeRemainingSubtasks, reopenForChecklist } }, done);
+    };
+    if (needsComplete || needsReopen) update({ dialog: { kind: "confirm",
+      title: needsComplete ? `Complete task and ${remaining} remaining subtasks?` : "Reopen this task to change its checklist?",
+      body: "This applies the explicitly reviewed task and checklist changes together, in one save.",
+      action: needsComplete ? "Complete task and subtasks" : "Reopen and save", confirm: () => commit(needsComplete, needsReopen) } });
+    else commit(false, false);
+  };
+  const statusAction = (task: TaskSummary) => navigate(() => {
+    const status = task.status === "done" ? "todo" as const : "done" as const;
+    const commit = (consent: boolean) => {
+      update({ dialog: null });
+      void execute({ command: "set_task_status", request: { context: context(), version: { id: task.id, revision: task.revision }, status, completeRemainingSubtasks: consent } });
+    };
+    const remaining = task.subtaskCount - task.completedSubtaskCount;
+    if (status === "done" && remaining) update({ dialog: { kind: "confirm", title: `Complete task and ${remaining} remaining subtasks?`,
+      body: task.title, action: "Complete task and subtasks", confirm: () => commit(true) } });
+    else commit(false);
+  });
+  const lifecycle = (task: { id: string; revision: number; title: string; subtaskCount?: number }, action: "archive" | "unarchive" | "trash" | "restore") => {
+    const commit = () => {
+      update({ dialog: null });
+      void execute({ command: "set_task_lifecycle", request: { context: context(), version: { id: task.id, revision: task.revision }, action } });
+    };
+    if (action === "trash") update({ dialog: { kind: "confirm", title: "Delete this task to Trash?",
+      body: `${task.title}. Its ${task.subtaskCount ?? current.current.detail?.task.subtasks.length ?? 0} checklist items and all assignments stay recoverable.`, action: "Delete to Trash", confirm: commit } });
+    else commit();
+  };
+  const removeGroup = (kind: "project" | "tag", group: Group) => {
+    const generation = current.current.catalog!.generation;
+    update({ dialog: { kind: "confirm", title: `Remove ${kind} ${group.name}?`,
+      body: `This removes ${group.affectedTasks} assignments, including completed, archived, and trashed tasks. No task is deleted.${kind === "project" ? " Open live tasks return to Inbox." : ""}`,
+      action: `Remove ${kind}`, confirm: () => {
+        update({ dialog: null });
+        void execute({ command: kind === "project" ? "remove_project" : "remove_tag", request: { context: context(), id: group.id, expectedRevision: group.revision, expectedGeneration: generation } });
+      } } });
+  };
+  const changeQuery = (patch: Partial<Query>) => navigate(() => {
+    const query = { ...current.current.query, ...patch, cursor: null };
+    update({ query, detail: null, draft: null, pending: null });
+    void refresh(query);
+  });
+  const saveAndContinue = (next: () => void) => {
+    if (current.current.otherDirty) return;
+    update({ dialog: null });
+    const afterEditor = () => {
+      if (current.current.capture) submitCapture(next);
+      else next();
+    };
+    if (dirtyEditor()) saveEditor(afterEditor); else afterEditor();
+  };
+  const discard = (next: () => void) => {
+    update({ dialog: null, capture: "", draft: current.current.detail ? editable(current.current.detail.task) : null,
+      conflict: null, pending: null, otherDirty: false, componentKey: current.current.componentKey + 1 });
+    next();
   };
   useEffect(() => {
     mounted.current = true;
     let disposed = false;
     void windowApi.onClose(requestClose).then(stop => {
-      if (disposed) { stop(); return; }
-      closeUnlisten.current = stop;
-      update({ windowReady: true });
-    }).catch((error: unknown) => {
-      if (!disposed) update({ windowError: safeError(error, false) });
-    });
-    void load(false);
-    const keyboard = (event: KeyboardEvent) => {
-      if (event.ctrlKey && !event.altKey && !event.shiftKey && !event.metaKey && event.key.toLowerCase() === "n" && !current.current.closeDialog) {
-        event.preventDefault();
-        input.current?.focus();
+      if (disposed) stop(); else { unlisten.current = stop; update({ windowReady: true }); }
+    }).catch((e: unknown) => { if (!disposed) update({ windowError: safeError(e, false) }); });
+    void refresh();
+    const key = (e: KeyboardEvent) => {
+      if (e.isComposing || e.altKey || e.metaKey) return;
+      if (e.ctrlKey && e.key.toLowerCase() === "s") { e.preventDefault(); if (!current.current.dialog) saveEditor(); }
+      if (e.ctrlKey && e.key.toLowerCase() === "n") {
+        e.preventDefault(); if (!current.current.dialog) focusBrowse("capture");
       }
+      if (e.ctrlKey && e.key.toLowerCase() === "f") { e.preventDefault(); if (!current.current.dialog) focusBrowse("search"); }
+      if (e.key === "Escape" && current.current.detail && !current.current.dialog) { e.preventDefault(); navigate(() => update({ detail: null, draft: null, conflict: null })); }
     };
-    document.addEventListener("keydown", keyboard);
+    const rollover = () => {
+      const s = current.current;
+      if (!s.busy && !s.pending && !acknowledged.current && s.screen === "browse" && !s.dialog) void refresh();
+    };
+    const timer = window.setInterval(rollover, 60000);
+    window.addEventListener("focus", rollover);
+    document.addEventListener("keydown", key);
     return () => {
-      disposed = true;
-      mounted.current = false;
-      closing.current = false;
-      operation.current++;
+      disposed = true; mounted.current = false; sequence.current++;
       current.current = { ...current.current, busy: null, windowReady: false };
-      closeUnlisten.current?.();
-      closeUnlisten.current = null;
-      document.removeEventListener("keydown", keyboard);
+      unlisten.current?.(); unlisten.current = null;
+      document.removeEventListener("keydown", key); window.removeEventListener("focus", rollover); window.clearInterval(timer);
+      if (searchTimer.current !== null) window.clearTimeout(searchTimer.current);
     };
   }, []);
+  useEffect(() => { if (model.page && !model.detail && !model.dialog && model.screen === "browse") captureInput.current?.focus(); }, [model.windowReady, model.page === null]);
   useEffect(() => {
-    if (model.tasks !== null && !current.current.closeDialog) input.current?.focus();
-  }, [model.tasks]);
-
-  const submit = async () => {
-    const state = current.current;
-    if (state.busy || composing.current || !state.windowReady || state.windowError) return;
-    if (!state.ready && !state.attempt?.unresolved) return;
-    if (state.error && hardStops.has(state.error.code)) return;
-    const validation = titleError(state.draft);
-    if (validation) {
-      update({ validation, status: "" });
-      focusCapture();
-      return;
+    const id = model.detail?.task.id ?? null;
+    if (previousDetail.current && !id) restoreBrowseFocus.current = true;
+    previousDetail.current = id;
+    if (id || model.screen !== "browse") { restoreBrowseFocus.current = false; restoreSearchFocus.current = false; }
+    if (restoreBrowseFocus.current && model.page && !model.busy && !model.dialog) {
+      const invoker = detailInvoker.current;
+      if (restoreSearchFocus.current) searchInput.current?.focus();
+      else if (invoker?.isConnected && !invoker.matches(":disabled")) invoker.focus();
+      else captureInput.current?.focus();
+      restoreBrowseFocus.current = false;
+      restoreSearchFocus.current = false;
     }
-    const title = normalizeTitle(state.draft);
-    const attempt = state.attempt ?? {
-      request: { captureId: crypto.randomUUID(), title }, unresolved: false,
-    };
-    const token = ++operation.current;
-    update({ attempt, draft: attempt.request.title, busy: "save", validation: null, error: null, status: "" });
-    try {
-      const response = await tasksApi.create(attempt.request);
-      if (!mounted.current || token !== operation.current) return;
-      const rows = current.current.tasks ?? [];
-      // A replay already in the snapshot keeps its insertion position.
-      const tasks = rows.some(task => task.id === response.task.id)
-        ? rows.map(task => task.id === response.task.id ? response.task : task)
-        : [response.task, ...rows];
-      update({ tasks, ready: true, draft: "", attempt: null, busy: null, error: null, status: "Task saved on this device." });
-    } catch (value: unknown) {
-      if (!mounted.current || token !== operation.current) return;
-      const error = safeError(value, true);
-      const unresolved = attempt.unresolved || error.writeOutcome !== "notCommitted";
-      const nextAttempt = error.code === "CAPTURE_ID_CONFLICT" && !unresolved
-        ? null
-        : { ...attempt, unresolved };
-      update({
-        busy: null, attempt: nextAttempt, error, errorOperation: "write",
-        ready: hardStops.has(error.code) ? false : current.current.ready,
-      });
-    }
+  }, [model.detail?.task.id, model.screen, model.busy, model.dialog, model.page === null]);
+  const frozen = !!model.busy || !!acknowledged.current || !!model.pending?.unknown || !model.windowReady || !!model.windowError ||
+    (!!model.error && hardStops.has(model.error.code));
+  const searchDisabled = (frozen && model.busy !== "load") || !!acknowledged.current || !!model.pending?.unknown ||
+    !model.windowReady || !!model.windowError || (!!model.error && hardStops.has(model.error.code));
+  const editorDirty = !!model.draft && !!model.detail && JSON.stringify(editable(model.draft)) !== JSON.stringify(editable(model.detail.task));
+  const heading = model.screen === "browse" ? model.query.view === "project"
+    ? model.catalog?.projects.find(g => g.id === model.query.projectId)?.name ?? "Project" : viewLabels[model.query.view]
+    : model.screen === "projects" ? "Projects" : model.screen === "groups" ? "Manage groups" : "Backup & restore";
+  const search = (value: string) => {
+    if (searchTimer.current !== null) window.clearTimeout(searchTimer.current);
+    searchTimer.current = null;
+    changeQuery({ search: value });
   };
-  const changeDraft = (draft: string) => {
-    const state = current.current;
-    if (state.busy === "save" || state.attempt?.unresolved) return;
-    const attempt = state.attempt?.request.title === normalizeTitle(draft) ? state.attempt : null;
-    update({ draft, attempt, validation: null, status: "", error: state.errorOperation === "write" && state.ready ? null : state.error });
+  const scheduleSearch = (value: string) => {
+    if (searchTimer.current !== null) window.clearTimeout(searchTimer.current);
+    searchTimer.current = null;
+    if (!searchComposing.current)
+      searchTimer.current = window.setTimeout(() => { searchTimer.current = null; changeQuery({ search: value }); }, 150);
   };
-  const uncertain = Boolean(model.attempt?.unresolved);
-  const frozen = model.busy === "save" || uncertain;
-  const count = Array.from(normalizeTitle(model.draft)).length;
-  const blocked = model.error !== null && hardStops.has(model.error.code);
-  const canSave = model.windowReady && !model.busy && !blocked && (model.ready || uncertain) && !model.windowError;
-  const error = model.error;
-  const isWarning = !blocked && (uncertain || (model.errorOperation === "read" && model.tasks !== null));
-  const errorHeading = !error ? ""
-    : uncertain ? "We couldn't confirm the save."
-    : blocked ? messages[error.code]
-    : model.errorOperation === "write" ? "Couldn't save this task. Your draft is still here."
-    : model.tasks !== null ? "Couldn't refresh your Inbox. Showing the last successful load."
-    : "Your Inbox couldn't be opened.";
-  const liveStatus = model.busy === "save"
-    ? "Saving..."
-    : model.busy === "load"
-    ? (model.tasks !== null ? "Refreshing your Inbox..." : "Opening your Inbox...")
-    : model.status;
-  const closeKind = model.busy === "save" ? "saving" : uncertain ? "uncertain" : model.draft ? "draft" : "saved";
-
+  const clear = () => {
+    if (searchTimer.current !== null) window.clearTimeout(searchTimer.current);
+    searchTimer.current = null; setSearchDraft("");
+    changeQuery({ ...initialQuery, view: model.query.view, projectId: model.query.projectId, sort: model.query.view === "upcoming" ? "due" : "newest" });
+  };
+  const liveStatus = model.busy === "load" ? model.page ? "Refreshing your tasks..." : "Opening your tasks..." :
+    model.busy === "detail" ? "Opening task details..." : model.status;
   return <>
-    <main className="app-body">
-      <div className="brand-row"><strong className="brand">Cue</strong><span className="local-badge">On this device</span></div>
-      <header className="page-heading"><h1>Inbox</h1><p>A place for what comes next.</p></header>
-      {model.windowError && <section className="notice">
-        <p role="alert">Cue couldn't prepare or close its window safely. Reopen Cue before capturing tasks.</p>
-        <p>Diagnostic ID: {model.windowError.diagnosticId}</p>
-      </section>}
-      {error && <section className={`notice ${isWarning ? "warning" : ""}`}>
-        <div role="alert">
-          <h2>{errorHeading}</h2>
-          {messages[error.code] !== errorHeading && <p>{messages[error.code]}</p>}
-          {error.code === "CAPTURE_ID_CONFLICT" && !uncertain &&
-            <p>Refresh your Inbox to inspect existing tasks before adding this as a new capture.</p>}
-          {uncertain && <p>Retry safely checks this capture before adding another. Keep this draft unchanged until the result is confirmed.</p>}
-          {blocked && <p>{error.code === "SCHEMA_TOO_NEW" ? "Update Cue. This version won't downgrade or reset your data."
-            : "Preserve the data folder and sidecar files before recovery. Cue won't replace it with an empty Inbox."}</p>}
-          {blocked && model.tasks !== null && <p>Showing the last successful load. Capturing new tasks is disabled until this is resolved.</p>}
-        </div>
-        {!blocked && model.errorOperation === "read" && !uncertain &&
-          <button disabled={!!model.busy} onClick={() => void load(model.tasks !== null)}>{model.tasks !== null ? "Retry refresh" : "Retry"}</button>}
-        <details><summary>Technical details</summary>
-          <dl><dt>Code</dt><dd>{error.code}</dd><dt>Write outcome</dt><dd>{uncertain ? "unknown" : error.writeOutcome}</dd>
-            <dt>Diagnostic ID</dt><dd>{error.diagnosticId}</dd>
-            {error.details?.databasePath && <><dt>Data location</dt><dd>{error.details.databasePath}</dd></>}
-            {error.details?.foundSchemaVersion !== undefined && <><dt>Found schema</dt><dd>{error.details.foundSchemaVersion}</dd></>}
-            {error.details?.supportedSchemaVersion !== undefined && <><dt>Supported schema</dt><dd>{error.details.supportedSchemaVersion}</dd></>}
-          </dl>
-        </details>
-      </section>}
-      <form className="capture" aria-busy={model.busy === "save"}
-        onSubmit={event => { event.preventDefault(); void submit(); }}>
-        <label htmlFor="task-title">Task title</label>
-        <div className="capture-line">
-          <input id="task-title" ref={input} value={model.draft} placeholder="What do you need to do?"
-            autoComplete="off" dir="auto" readOnly={frozen}
-            disabled={model.tasks === null && !model.ready && !uncertain}
-            aria-invalid={!!model.validation} aria-describedby="title-help counter field-error"
-            onChange={event => changeDraft(event.target.value)}
-            onCompositionStart={() => { composing.current = true; }}
-            onCompositionEnd={() => { composing.current = false; }}
-            onKeyDown={event => {
-              if (event.key === "Enter" && (event.nativeEvent.isComposing || composing.current || event.keyCode === 229))
-                event.preventDefault();
-            }}
-            onPaste={event => {
-              if (frozen) return;
-              const element = event.currentTarget;
-              const candidate = model.draft.slice(0, element.selectionStart ?? 0) +
-                event.clipboardData.getData("text") + model.draft.slice(element.selectionEnd ?? model.draft.length);
-              const code = titleError(candidate);
-              if (code === "TITLE_CONTROL_CHARACTER" || code === "TITLE_INVALID_UNICODE") {
-                event.preventDefault();
-                update({ validation: code, status: "" });
-              }
-            }} />
-          <button className="primary" type="submit" disabled={!canSave}>
-            {model.busy === "save" ? "Saving..." : model.attempt ? "Retry save" : "Add task"}
-          </button>
-        </div>
-        <div className="input-meta"><p id="title-help">Only added tasks are saved.</p><span id="counter" className={count > 240 ? "over" : ""}>{count} / 240</span></div>
-        <p id="field-error" className="field-error">{model.validation ? <span role="alert">{messages[model.validation]}</span> : null}</p>
-      </form>
-      <p className="save-status" role="status" aria-live="polite">{liveStatus}</p>
-      {(model.busy === "load" || model.tasks !== null) && <section aria-label="Captured tasks" aria-busy={model.busy === "load"}>
-        {model.tasks !== null ? <>
-          <div className="list-heading"><h2 id="list-title">Captured tasks <span className="task-count">{model.tasks.length}</span></h2>
-            <button disabled={!!model.busy || uncertain || blocked} onClick={() => void load(true)}>Refresh</button></div>
-          <TaskList tasks={model.tasks} />
-        </> : <div className="loading" aria-hidden="true">Opening your Inbox...</div>}
-      </section>}
-      <footer className="app-footer"><p>Stored on this device. No account or AI needed.</p><span><kbd>Ctrl</kbd> + <kbd>N</kbd> to capture</span></footer>
-    </main>
-    {model.closeDialog && <CloseGuard kind={closeKind} onReturnFocus={focusCapture}
-      onCancel={() => update({ closeDialog: false })} onConfirm={() => void close()} />}
+    <div className="app-shell">
+      <aside className="sidebar"><strong className="brand">Cue</strong>
+        <nav aria-label="Task views">{(["inbox", "all", "upcoming", "completed", "archived", "trash"] as const).map(view =>
+          <button key={view} disabled={frozen} aria-current={model.screen === "browse" && model.query.view === view ? "page" : undefined}
+            onClick={() => selectView(view)}>{viewLabels[view]} <span>{model.page?.viewTotals[view] ?? "—"}</span></button>)}
+          <button disabled={frozen} aria-current={model.screen === "projects" ? "page" : undefined} onClick={() => selectScreen("projects")}>Projects</button>
+          {model.catalog?.projects.map(g => <button key={g.id} className="project-nav" disabled={frozen}
+            aria-current={model.query.projectId === g.id && model.screen === "browse" ? "page" : undefined}
+            onClick={() => selectView("project", g.id)}><bdi>{g.name}</bdi><span>{g.openTasks}</span></button>)}
+        </nav>
+        <nav aria-label="Data management"><button disabled={frozen} onClick={() => selectScreen("groups")}>Manage groups</button>
+          <button disabled={frozen} onClick={() => selectScreen("backup")}>Backup &amp; restore</button></nav>
+      </aside>
+      <main className="work-area"><header className="page-heading"><div className="brand-row"><h1 tabIndex={-1}>{heading}</h1><span className="local-badge">On this device</span></div></header>
+        {model.windowError && <section className="notice" role="alert"><p>Cue couldn't prepare or close its window safely. Reopen Cue before making changes.</p><p>Diagnostic ID: {model.windowError.diagnosticId}</p></section>}
+        {model.error && <section className={`notice ${model.stale || model.pending?.unknown ? "warning" : ""}`} role="alert">
+          <h2>{model.savedButStale ? "Your change was saved, but the view could not refresh." : model.pending?.unknown ? "We couldn't confirm this change." :
+            hardStops.has(model.error.code) ? "Cue couldn't safely open this data." : model.stale ? "Couldn't refresh. Showing the last successful result." : "This action couldn't finish. Your draft is still here."}</h2>
+          <p>{messages[model.error.code]}</p>
+          {hardStops.has(model.error.code) && <p>Preserve your data folder and sidecars. Cue won't reset, downgrade, or silently skip invalid records.</p>}
+          {model.pending?.unknown && <p>Keep this exact intent unchanged. Check its receipt or retry the same operation, never a new one.</p>}
+          <details><summary>Technical details</summary><dl><dt>Code</dt><dd>{model.error.code}</dd>
+            <dt>Write outcome</dt><dd>{model.pending?.unknown ? "unknown" : model.error.writeOutcome}</dd>
+            <dt>Diagnostic ID</dt><dd>{model.error.diagnosticId}</dd>
+            {model.error.field && <><dt>Field</dt><dd>{model.error.field}</dd></>}
+            {model.error.jsonPointer !== undefined && <><dt>JSON path</dt><dd>{model.error.jsonPointer || "(document)"}</dd></>}
+            {!!model.error.additionalIssues && <><dt>Additional issues</dt><dd>{model.error.additionalIssues}</dd></>}
+            {model.error.details?.databasePath && <><dt>Data location</dt><dd>{model.error.details.databasePath}</dd></>}
+          </dl></details>
+        </section>}
+        <p className="save-status" role="status" aria-live="polite">{liveStatus}</p>
+        {model.savedButStale && acknowledged.current && <button disabled={!!model.busy || !!model.windowError || !model.windowReady}
+          onClick={() => { const saved = acknowledged.current!; void settle(saved.ack, saved.done); }}>Refresh saved change</button>}
+        {model.pending && <div className="actions">
+          <button disabled={!!model.busy} onClick={() => void checkOperation()}>Check operation</button>
+          <button disabled={!!model.busy || !!model.conflict || !model.windowReady} onClick={() => {
+            const pending = current.current.pending!;
+            void execute(pending.intent, pending.done, true);
+          }}>Retry same operation</button>
+          {!model.pending.unknown && <button disabled={!!model.busy} onClick={() => update({ pending: null, error: null })}>Keep editing</button>}
+        </div>}
+        {model.undo && !model.pending?.unknown && <div className="undo-message" role="status">Task moved to Trash.
+          <button disabled={frozen} onClick={() => {
+            const undo = current.current.undo!;
+            void execute({ command: "set_task_lifecycle", request: { context: { operationId: crypto.randomUUID(), requestEpoch: undo.epoch },
+              version: { id: undo.id, revision: undo.revision }, action: "restore" } }, () => update({ undo: null }));
+          }}>Undo delete</button><button disabled={frozen} onClick={() => update({ undo: null })}>Dismiss</button></div>}
+        {!model.page && !model.busy && <button disabled={frozen} onClick={() => void refresh()}>Retry opening tasks</button>}
+        {model.screen === "browse" && <div className={`workspace-grid ${model.detail ? "has-editor" : ""}`}>
+          <section className="browse" aria-label="Browse tasks" aria-busy={model.busy === "load"}>
+            <form className="capture" onSubmit={e => { e.preventDefault(); submitCapture(); }}>
+              <label htmlFor="task-title">Add to Inbox</label><div className="capture-line">
+                <input id="task-title" ref={captureInput} dir="auto" value={model.capture} placeholder="What do you need to do?"
+                  disabled={!model.page || !model.windowReady || !!model.windowError || (!!model.error && hardStops.has(model.error.code))}
+                  readOnly={model.busy === "save" || !!acknowledged.current || !!model.pending?.unknown} autoComplete="off"
+                  onChange={e => { if (model.busy !== "save" && !model.pending?.unknown) update({ capture: e.target.value, pending: null, error: null }); }}
+                  onCompositionStart={() => { composing.current = true; }} onCompositionEnd={() => { composing.current = false; }}
+                  onKeyDown={e => { if (e.key === "Enter" && (e.nativeEvent.isComposing || composing.current || e.keyCode === 229)) e.preventDefault(); }}
+                  onPaste={e => {
+                    const el = e.currentTarget; const next = model.capture.slice(0, el.selectionStart ?? 0) + e.clipboardData.getData("text") + model.capture.slice(el.selectionEnd ?? model.capture.length);
+                    const code = titleError(next); if (code === "TITLE_CONTROL_CHARACTER" || code === "TITLE_INVALID_UNICODE") {
+                      e.preventDefault(); update({ error: safeError({ code, diagnosticId: crypto.randomUUID(), writeOutcome: "notCommitted" }, true) });
+                    }
+                  }} />
+                <button className="primary" type="submit" disabled={frozen || !model.page}>Add to Inbox</button></div>
+              <div className="input-meta"><span>Only saved changes persist.</span><span>{Array.from(normalizeTitle(model.capture)).length} / 240</span></div>
+            </form>
+            <form className="search-form" onSubmit={e => { e.preventDefault(); if (!searchComposing.current) search(searchDraft); }}>
+              <label htmlFor="task-search">Search title or notes in this view</label><div className="field-line">
+                <input id="task-search" ref={searchInput} dir="auto" value={searchDraft}
+                  disabled={searchDisabled} onChange={e => {
+                    const value = e.target.value; setSearchDraft(value);
+                    scheduleSearch(value);
+                  }}
+                  onCompositionStart={() => { searchComposing.current = true; scheduleSearch(searchDraft); }}
+                  onCompositionEnd={e => { searchComposing.current = false; scheduleSearch(e.currentTarget.value); }}
+                  onKeyDown={e => { if (e.key === "Enter" && (e.nativeEvent.isComposing || searchComposing.current || e.keyCode === 229)) e.preventDefault(); }} />
+                <button disabled={searchDisabled} type="submit">Search</button></div>
+              <div className="actions"><button disabled={frozen} type="button" onClick={() => { setSearchDraft(""); search(""); }}>Clear search</button>
+                <button disabled={frozen} type="button" onClick={() => changeQuery({ view: "all", projectId: null, search: searchDraft })}>Search all tasks</button></div></form>
+            <div className="filters">
+              <label>Status<select disabled={frozen} value={model.query.status ?? ""} onChange={e => changeQuery({ status: e.target.value as Query["status"] || null })}>
+                <option value="">Any status</option>{statuses.map(s => <option key={s} value={s}>{statusLabel[s]}</option>)}</select></label>
+              <label>Importance<select disabled={frozen} value={model.query.importance ?? ""} onChange={e => changeQuery({ importance: e.target.value as Query["importance"] || null })}>
+                <option value="">Any importance</option>{importances.map(s => <option key={s}>{s}</option>)}</select></label>
+              <label>Project filter<select disabled={frozen} value={model.query.filterProjectId ?? ""} onChange={e => changeQuery({ filterProjectId: e.target.value || null })}>
+                <option value="">Any project</option><option value="none">No project</option>{model.catalog?.projects.map(g => <option key={g.id} value={g.id}>{g.name}</option>)}</select></label>
+              <label>Tag<select disabled={frozen} value={model.query.tagId ?? ""} onChange={e => changeQuery({ tagId: e.target.value || null })}>
+                <option value="">Any tag</option>{model.catalog?.tags.map(g => <option key={g.id} value={g.id}>{g.name}</option>)}</select></label>
+              <label>Deadline<select disabled={frozen} value={model.query.due} onChange={e => changeQuery({ due: e.target.value as Query["due"] })}>
+                <option value="any">Any deadline</option><option value="overdue">Overdue</option><option value="today">Due today</option>
+                <option value="next_seven">Next 7 days</option><option value="later">Later</option><option value="none">No deadline</option></select></label>
+              <label>Sort<select disabled={frozen || model.query.view === "upcoming"} value={model.query.sort} onChange={e => changeQuery({ sort: e.target.value as Query["sort"] })}>
+                <option value="newest">Newest captured</option><option value="oldest">Oldest captured</option><option value="due">Due date</option>
+                <option value="importance">Importance</option><option value="title">Title</option></select></label>
+            </div>
+            {model.query.view === "upcoming" && <p className="helper">Upcoming groups deadlines by Overdue, Today, Next 7 days, and Later, then sorts by date.</p>}
+            <div className="filter-tools"><p>{model.query.search && <>Search: <bdi>{model.query.search}</bdi>. </>}{model.query.status && `Status: ${statusLabel[model.query.status]}. `}
+              {model.query.importance && `Importance: ${model.query.importance}. `}{model.query.due !== "any" && `Deadline: ${model.query.due}. `}
+              {model.query.filterProjectId && `Project filter active. `}{model.query.tagId && `Tag filter active. `}</p>
+              <button disabled={frozen} onClick={clear}>Clear search and filters</button></div>
+            <button disabled={frozen} onClick={() => changeQuery({ status: null, importance: null, filterProjectId: null, tagId: null, due: "any" })}>Clear filters</button>
+            <div className="list-heading"><h2>{model.page ? `${model.page.total} matching tasks` : "Tasks"}</h2>
+              <button disabled={frozen} onClick={() => void refresh()}>Refresh</button></div>
+            {model.stale && <p className="helper">Showing the previous result until this query refreshes. Don't interpret it as the new view.</p>}
+            {model.query.view === "trash" && <p className="helper">Deleted tasks stay here until you restore them. There is no expiry or permanent-delete action.</p>}
+            {model.page && model.page.tasks.length === 0 && <div className="empty"><h3>{model.query.search || model.query.status || model.query.importance || model.query.tagId || model.query.due !== "any" || model.query.filterProjectId ? "No tasks match this view and its filters." : "A clear place to start."}</h3></div>}
+            <ul className="task-list">{model.page?.tasks.map((task, i, tasks) => <li className="task-row" key={task.id} data-task-id={task.id}>
+              {model.query.view === "upcoming" && (i === 0 || bucket(task.dueOn, model.page!.localDate) !== bucket(tasks[i - 1].dueOn, model.page!.localDate)) &&
+                <h3 className="deadline-bucket">{bucket(task.dueOn, model.page!.localDate)}</h3>}
+              <div className="row-main">{task.trashedAt ? <button disabled={frozen || model.stale} onClick={() => navigate(() => lifecycle(task, "restore"))} aria-label={`Restore ${task.title}`}>Restore</button> :
+                <button disabled={frozen || model.stale} className="complete-control" aria-label={`${task.status === "done" ? "Reopen" : "Complete"} ${task.title}`}
+                  onClick={() => statusAction(task)}>{task.status === "done" ? "Done" : "Complete"}</button>}
+                <div className="row-content"><button className="task-title title-button" disabled={frozen || model.stale} onClick={() => navigate(() => void loadDetail(task.id))}><bdi>{task.title}</bdi></button>
+                  <p className="task-meta">{statusLabel[task.status]}{task.importance !== "none" && ` · ${task.importance} importance`}
+                    {task.dueOn && ` · ${task.dueOn < model.page!.localDate && task.status !== "done" ? "Overdue" : task.dueOn === model.page!.localDate ? "Due today" : "Due"} ${task.dueOn}`}
+                    {task.projectId && <> · <bdi>{model.catalog?.projects.find(g => g.id === task.projectId)?.name}</bdi></>}
+                    {task.tagIds.map(id => <bdi key={id}> · {model.catalog?.tags.find(g => g.id === id)?.name}</bdi>)}
+                    {task.subtaskCount > 0 && ` · ${task.completedSubtaskCount} of ${task.subtaskCount} checklist items done`}</p>
+                  <time className="sr-only" dateTime={task.createdAt}>{task.createdAt}</time></div></div>
+            </li>)}</ul>
+            {model.page?.nextCursor && <button className="load-more" disabled={frozen || model.stale}
+              onClick={() => void refresh({ ...model.query, cursor: model.page!.nextCursor }, true)}>Load {Math.min(100, model.page.total - model.page.tasks.length)} more ({model.page.total - model.page.tasks.length} remaining)</button>}
+          </section>
+          {model.detail && model.draft && model.catalog && <TaskEditor detail={model.detail} draft={model.draft} catalog={model.catalog}
+            frozen={frozen} dirty={editorDirty} validation={model.editorValidation} conflict={model.conflict}
+            onChange={draft => update({ draft, pending: null, editorValidation: null, error: null })}
+            onSave={() => saveEditor()} onCancel={() => navigate(() => update({ detail: null, draft: null, conflict: null, pending: null }))}
+            onLifecycle={action => lifecycle(model.detail!.task, action)}
+            onReload={() => update({ dialog: { kind: "confirm", title: "Discard your draft and reload?", body: "Your saved task is unchanged by discarding this draft.", action: "Discard and reload", confirm: () => { update({ dialog: null }); void loadDetail(model.detail!.task.id); } } })}
+            onReconcile={() => update({ dialog: { kind: "confirm", title: "Reapply this draft against the current saved version?",
+              body: "You have reviewed both versions. Saving next uses the current revision and fresh group choices, not a forced overwrite.",
+              action: "Use current revision for reviewed draft", confirm: () => update({ detail: model.conflict!, catalog: model.conflict!.catalog, conflict: null, pending: null, dialog: null, error: null }) } })} />}
+        </div>}
+        {model.screen === "projects" && model.catalog && <section><p className="helper">Counts are all live open/completed tasks, independent of task search.</p>
+          {model.catalog.projects.length === 0 && <p className="empty">No projects yet. Create one in Manage groups.</p>}
+          <ul className="group-list">{model.catalog.projects.map(g => <li key={g.id}><button disabled={frozen} onClick={() => selectView("project", g.id)}><bdi>{g.name}</bdi></button>
+            <p>{g.openTasks} open · {g.completedTasks} completed</p></li>)}</ul></section>}
+        {model.screen === "groups" && model.catalog && <Groups key={model.componentKey} catalog={model.catalog} frozen={frozen}
+          onDirty={otherDirty => update({ otherDirty })} onRemove={removeGroup}
+          onSave={(kind, id, name, expectedRevision, done) => void execute({ command: kind === "project" ? "save_project" : "save_tag",
+            request: { context: context(), id, name, expectedRevision } }, done)} />}
+        {model.screen === "backup" && model.page && <Backup key={model.componentKey} generation={model.page.generation} frozen={frozen && model.busy !== "files"}
+          onDirty={otherDirty => update({ otherDirty })} onBusy={busy => update({ busy: busy ? "files" : null })}
+          onMutation={(intent, done) => void execute(intent, done)} />}
+        <footer className="app-footer"><p>Stored on this device. No account or AI needed.</p><p>Ctrl+N capture · Ctrl+F search · Ctrl+S save</p></footer>
+      </main>
+    </div>
+    {model.dialog?.kind === "confirm" && <Modal title={model.dialog.title} onCancel={() => update({ dialog: null })}>
+      <p><bdi>{model.dialog.body}</bdi></p><div className="dialog-actions"><button data-safe-focus onClick={() => update({ dialog: null })}>Cancel</button>
+        <button className="danger" onClick={model.dialog.confirm}>{model.dialog.action}</button></div></Modal>}
+    {model.dialog?.kind === "dirty" && <Modal title="Save your changes before leaving?" onCancel={() => update({ dialog: null })}>
+      <p>Your capture and editor drafts are only in memory. No silent save or discard.</p>
+      {model.otherDirty && <p>Finish the group edit or import preview first, or explicitly discard it.</p>}
+      <div className="dialog-actions"><button data-safe-focus className="primary" onClick={() => update({ dialog: null })}>Keep editing</button>
+        <button onClick={() => discard((model.dialog as Extract<Dialog, { kind: "dirty" }>).next)}>Discard changes</button>
+        <button disabled={model.otherDirty} onClick={() => saveAndContinue((model.dialog as Extract<Dialog, { kind: "dirty" }>).next)}>Save and continue</button></div></Modal>}
+    {model.dialog?.kind === "close" && <Modal title={model.pending?.unknown ? "This change hasn't been confirmed." : model.busy === "save" || model.busy === "files" ? "An operation is still in progress." : "Save your changes before closing?"}
+      onCancel={() => update({ dialog: null })}>
+      <p>{model.pending?.unknown || model.busy === "save" || model.busy === "files"
+        ? "Stay open to resolve the result. Closing may lose the memory-only intent. Reopen and inspect saved data and recovery receipts before repeating it."
+        : "Closing discards unsaved drafts, not saved tasks. Drafts cannot survive a process crash."}</p>
+      <div className="dialog-actions"><button data-safe-focus className="primary" onClick={() => update({ dialog: null })}>Keep open</button>
+        {!model.busy && !model.pending?.unknown && !model.otherDirty && <button onClick={() => saveAndContinue(() => void close())}>Save and close</button>}
+        <button className="danger" onClick={() => void close()}>Close anyway</button></div></Modal>}
   </>;
+}
+
+function bucket(date: string | null, today: string): string {
+  if (!date) return "No deadline";
+  if (date < today) return "Overdue";
+  if (date === today) return "Today";
+  const end = new Date(`${today}T00:00:00.000Z`); end.setUTCDate(end.getUTCDate() + 7);
+  return date <= end.toISOString().slice(0, 10) ? "Next 7 days" : "Later";
 }

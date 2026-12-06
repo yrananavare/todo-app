@@ -54,7 +54,11 @@ pub struct AppError {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub field: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub details: Option<Details>,
+    pub json_pointer: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub additional_issues: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub details: Option<Box<Details>>,
 }
 
 impl AppError {
@@ -64,6 +68,8 @@ impl AppError {
             diagnostic_id: Uuid::new_v4().to_string(),
             write_outcome: WriteOutcome::NotApplicable,
             field: None,
+            json_pointer: None,
+            additional_issues: None,
             details: None,
         }
     }
@@ -72,6 +78,12 @@ impl AppError {
         let mut error = Self::new(code);
         error.field = Some(field);
         error.write_outcome = WriteOutcome::NotCommitted;
+        error
+    }
+
+    pub fn pointer(code: &'static str, pointer: String) -> Self {
+        let mut error = Self::new(code);
+        error.json_pointer = Some(pointer);
         error
     }
 
@@ -164,11 +176,11 @@ mod tests {
     #[test]
     fn diagnostic_lines_include_allowlisted_metadata_and_omit_paths() {
         let mut error = AppError::new("SCHEMA_TOO_NEW");
-        error.details = Some(Details {
+        error.details = Some(Box::new(Details {
             database_path: Some(r"C:\Users\private\AppData\Local\cue.sqlite3".into()),
             found_schema_version: Some(2),
             supported_schema_version: Some(1),
-        });
+        }));
         let line = error.format_diagnostic("list_tasks", Some(14));
         assert!(line.contains("operation=list_tasks"));
         assert!(line.contains("code=SCHEMA_TOO_NEW"));
@@ -200,7 +212,7 @@ mod tests {
 
     #[test]
     fn diagnostic_log_rotates_bounded_file() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = tempfile::tempdir_in(".").unwrap();
         let path = temp.path().join("logs").join("diagnostics.log");
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(&path, vec![b'x'; MAX_LOG_BYTES as usize]).unwrap();

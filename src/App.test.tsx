@@ -1,275 +1,428 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { StrictMode } from "react";
 import { beforeEach, expect, it, vi } from "vitest";
 import App from "./App";
-import { tasksApi, type AppError, type CreateResponse, type Task } from "./lib/tasks";
+import { editable, m2Api, type Ack, type Catalog, type Detail, type Mutation, type Page, type TaskDetail, type TaskSummary } from "./lib/m2";
+import type { AppError } from "./lib/tasks";
 import { windowApi } from "./lib/window";
 
-vi.mock("./lib/tasks", async importOriginal => {
-  const original = await importOriginal<typeof import("./lib/tasks")>();
-  return { ...original, tasksApi: { list: vi.fn(), create: vi.fn() } };
-});
+vi.mock("./lib/m2", async original => ({ ...await original<typeof import("./lib/m2")>(),
+  m2Api: { query: vi.fn(), catalog: vi.fn(), detail: vi.fn(), mutate: vi.fn(), operation: vi.fn(),
+    export: vi.fn(), choose: vi.fn(), preview: vi.fn(), cancel: vi.fn(), recoveries: vi.fn() } }));
 vi.mock("./lib/window", () => ({ windowApi: { onClose: vi.fn(), close: vi.fn() } }));
-const saved: Task = {
-  id: "00000000-0000-4000-8000-000000000001", title: "Already saved",
-  createdAt: "2026-12-05T18:00:00.000Z", revision: 1,
-};
-const failure = (code: AppError["code"], writeOutcome: AppError["writeOutcome"]): AppError => ({
-  code, writeOutcome, diagnosticId: crypto.randomUUID(),
-});
+const epoch = "11111111-1111-4111-8111-111111111111";
+const now = "2026-12-06T12:00:00.000Z";
+const saved: TaskDetail = { id: "00000000-0000-4000-8000-000000000001", title: "Already saved", notes: "",
+  revision: 1, captureOrder: 1, createdAt: now, updatedAt: now, status: "todo", importance: "none", dueOn: null,
+  projectId: null, tagIds: [], subtasks: [], completedAt: null, archivedAt: null, trashedAt: null };
+let records: TaskDetail[];
+let generation: number;
 let closeRequest: () => void;
+const summary = (task: TaskDetail): TaskSummary => {
+  const { notes: _notes, subtasks, ...rest } = task;
+  return { ...rest, subtaskCount: subtasks.length, completedSubtaskCount: subtasks.filter(s => s.completed).length };
+};
+const catalog = (): Catalog => ({ epoch, generation, projects: [], tags: [] });
+const page = (tasks = records): Page => ({ epoch, generation, localDate: "2026-12-06", tasks: tasks.map(summary),
+  total: tasks.length, viewTotals: { inbox: tasks.length, all: tasks.length, upcoming: 0, completed: 0, archived: 0, trash: 0, projects: {} }, nextCursor: null });
+const detail = (task = records[0]): Detail => ({ epoch, generation, task, catalog: catalog() });
+const ackFor = (intent: Mutation): Ack => ({ ...intent.request.context, resultEpoch: epoch, committedGeneration: generation,
+  replayed: false, effect: { kind: "task", taskId: records[0].id, revision: records[0].revision, changed: true } });
+const failure = (code: AppError["code"], writeOutcome: AppError["writeOutcome"]): AppError => ({ code, writeOutcome, diagnosticId: crypto.randomUUID() });
 beforeEach(() => {
-  vi.mocked(tasksApi.list).mockReset().mockResolvedValue([saved]);
-  vi.mocked(tasksApi.create).mockReset().mockImplementation(async request => ({
-    task: { ...saved, id: request.captureId, title: request.title }, replayed: false,
-  }));
-  vi.mocked(windowApi.onClose).mockReset().mockImplementation(async callback => {
-    closeRequest = callback; return () => {};
+  vi.clearAllMocks();
+  records = [{ ...saved, subtasks: [] }]; generation = 1;
+  vi.mocked(m2Api.query).mockReset().mockImplementation(async () => page());
+  vi.mocked(m2Api.catalog).mockReset().mockImplementation(async () => catalog());
+  vi.mocked(m2Api.detail).mockReset().mockImplementation(async id => detail(records.find(t => t.id === id)!));
+  vi.mocked(m2Api.mutate).mockReset().mockImplementation(async intent => {
+    generation++;
+    if (intent.command === "create_task_v2") records.unshift({ ...saved, id: intent.request.context.operationId, title: intent.request.title, captureOrder: records.length + 1 });
+    if (intent.command === "update_task") {
+      const index = records.findIndex(t => t.id === intent.request.version.id);
+      records[index] = { ...records[index], ...editable(intent.request.task), revision: records[index].revision + 1 };
+    }
+    return ackFor(intent);
   });
+  vi.mocked(m2Api.recoveries).mockResolvedValue([]);
+  vi.mocked(m2Api.cancel).mockResolvedValue({ cancelled: true });
+  vi.mocked(windowApi.onClose).mockReset().mockImplementation(async cb => { closeRequest = cb; return () => {}; });
   vi.mocked(windowApi.close).mockReset().mockResolvedValue();
 });
 const start = async () => {
-  render(<App />);
-  await screen.findByText(saved.title);
-  return { input: screen.getByLabelText("Task title"), user: userEvent.setup() };
+  render(<App />); await screen.findByText(saved.title);
+  await waitFor(() => expect(screen.getByRole("button", { name: "Add to Inbox" })).toBeEnabled());
+  return { input: screen.getByLabelText("Add to Inbox"), user: userEvent.setup() };
 };
-it("never presents loading or an initial failure as empty", async () => {
-  let rejectLoad!: (error: AppError) => void;
-  vi.mocked(tasksApi.list).mockImplementationOnce(() => new Promise((_, reject) => { rejectLoad = reject; }));
-  render(<App />);
-  const region = screen.getByRole("region", { name: "Captured tasks" });
-  expect(region).toHaveAttribute("aria-busy", "true");
-  expect(screen.getByRole("status")).toHaveTextContent("Opening your Inbox...");
-  expect(screen.queryByText("A clear place to start.")).not.toBeInTheDocument();
-  await act(async () => rejectLoad(failure("DATABASE_UNAVAILABLE", "notApplicable")));
-  await screen.findByText("Your Inbox couldn't be opened.");
-  expect(screen.queryByText("Captured tasks")).not.toBeInTheDocument();
-  vi.mocked(tasksApi.list).mockResolvedValue([]);
-  await userEvent.click(screen.getByRole("button", { name: "Retry" }));
-  await screen.findByText("A clear place to start.");
-  expect(screen.getByLabelText("Task title")).toHaveFocus();
-  expect(screen.getByRole("status")).toHaveTextContent("");
+const open = async (user: ReturnType<typeof userEvent.setup>) => {
+  await user.click(screen.getByRole("button", { name: saved.title }));
+  return screen.findByLabelText("Title");
+};
+
+it.each([false, true])("retains an independent editor draft when capture commits, including read recovery: %s", async retryRead => {
+  const { user, input } = await start();
+  await open(user);
+  await user.type(screen.getByLabelText("Notes (plain text)"), "Unsaved independent notes");
+  if (retryRead) vi.mocked(m2Api.query).mockRejectedValueOnce(failure("DATABASE_BUSY", "notApplicable"));
+  await user.type(input, "Independent capture");
+  await user.click(screen.getByRole("button", { name: "Add to Inbox" }));
+  if (retryRead) {
+    await screen.findByRole("button", { name: "Refresh saved change" });
+    expect(screen.getByLabelText("Notes (plain text)")).toHaveValue("Unsaved independent notes");
+    await user.click(screen.getByRole("button", { name: "Refresh saved change" }));
+  }
+  await waitFor(() => expect(screen.getByRole("button", { name: "Save changes" })).toBeEnabled());
+  expect(screen.getByLabelText("Notes (plain text)")).toHaveValue("Unsaved independent notes");
+  expect(input).toHaveValue("");
+  expect(m2Api.mutate).toHaveBeenCalledTimes(1);
+  expect(records.find(t => t.id === saved.id)?.notes).toBe("");
+  await user.click(screen.getByRole("button", { name: "Save changes" }));
+  await waitFor(() => expect(records.find(t => t.id === saved.id)?.notes).toBe("Unsaved independent notes"));
 });
-it.each([
-  { state: "empty", tasks: [] },
-  { state: "populated", tasks: [saved] },
-])("focuses capture after the $state Inbox enables its input", async ({ tasks }) => {
-  vi.mocked(tasksApi.list).mockResolvedValue(tasks);
-  render(<StrictMode><App /></StrictMode>);
-  const input = screen.getByLabelText("Task title");
-  await waitFor(() => expect(input).toBeEnabled());
+
+it.each(["uncheck", "add"])("requires explicit reopen when changing a Done task's checklist: %s", async action => {
+  records[0] = { ...records[0], status: "done", completedAt: now,
+    subtasks: [{ id: "00000000-0000-4000-8000-000000000002", title: "Existing item", completed: true }] };
+  const { user } = await start(); await open(user);
+  if (action === "uncheck") await user.click(screen.getByRole("checkbox", { name: /Complete checklist item 1/ }));
+  else {
+    await user.click(screen.getByRole("button", { name: "Add checklist item" }));
+    await user.type(screen.getByLabelText("Checklist item 2 title"), "New item");
+  }
+  expect(within(screen.getByRole("region", { name: "Task details" })).getByLabelText("Status")).toHaveValue("todo");
+  await user.click(screen.getByRole("button", { name: "Save changes" }));
+  expect(screen.getByRole("dialog")).toHaveTextContent("Reopen this task");
+  expect(m2Api.mutate).not.toHaveBeenCalled();
+  await user.click(screen.getByRole("button", { name: "Reopen and save" }));
+  await waitFor(() => expect(m2Api.mutate).toHaveBeenCalledTimes(1));
+  expect(m2Api.mutate).toHaveBeenCalledWith(expect.objectContaining({ command: "update_task",
+    request: expect.objectContaining({ reopenForChecklist: true, completeRemainingSubtasks: false,
+      task: expect.objectContaining({ status: "todo" }) }) }));
+});
+
+it("debounces scoped search, submits Enter immediately and clears independently of filters", async () => {
+  const { user } = await start();
+  vi.mocked(m2Api.query).mockClear();
+  const input = screen.getByLabelText("Search title or notes in this view");
+  await user.click(input);
+  fireEvent.change(input, { target: { value: "first" } });
+  fireEvent.change(input, { target: { value: "latest" } });
+  expect(m2Api.query).not.toHaveBeenCalled();
+  await waitFor(() => expect(m2Api.query).toHaveBeenCalledWith(expect.objectContaining({ search: "latest" })));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Search" })).toBeEnabled());
   expect(input).toHaveFocus();
-  expect(screen.getByRole("status")).toHaveTextContent("");
+  vi.mocked(m2Api.query).mockClear();
+  fireEvent.change(input, { target: { value: "immediate" } });
+  fireEvent.submit(input.closest("form")!);
+  expect(m2Api.query).toHaveBeenCalledWith(expect.objectContaining({ search: "immediate" }));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Clear search" })).toBeEnabled());
+  await user.selectOptions(screen.getByLabelText("Importance"), "high");
+  await waitFor(() => expect(screen.getByRole("button", { name: "Clear search" })).toBeEnabled());
+  await user.click(screen.getByRole("button", { name: "Clear search" }));
+  expect(m2Api.query).toHaveBeenLastCalledWith(expect.objectContaining({ search: "", importance: "high" }));
 });
-it("captures with Enter and button, permits deliberate duplicate titles and returns focus", async () => {
+it("returns editor focus to its title invoker and keeps checklist add/reorder/remove keyboard reachable", async () => {
+  const { user } = await start(); await open(user);
+  await user.click(screen.getByRole("button", { name: "Back to tasks" }));
+  expect(screen.getByRole("button", { name: saved.title })).toHaveFocus();
+  await open(user);
+  await user.click(screen.getByRole("button", { name: "Add checklist item" }));
+  const first = screen.getByLabelText("Checklist item 1 title");
+  expect(first).toHaveFocus(); await user.type(first, "First");
+  await user.click(screen.getByRole("button", { name: "Add checklist item" }));
+  const second = screen.getByLabelText("Checklist item 2 title");
+  expect(second).toHaveFocus(); await user.type(second, "Second");
+  await user.click(screen.getByRole("button", { name: "Move item 1 down" }));
+  expect(screen.getByLabelText("Checklist item 2 title")).toHaveValue("First");
+  expect(screen.getByLabelText("Checklist item 2 title")).toHaveFocus();
+  const moved = screen.getByLabelText("Checklist item 2 title").closest("li")!;
+  await user.click(within(moved).getByRole("button", { name: "Remove checklist item" }));
+  expect(screen.getByLabelText("Checklist item 1 title")).toHaveValue("Second");
+  expect(screen.getByLabelText("Checklist item 1 title")).toHaveFocus();
+  await user.click(screen.getByRole("button", { name: "Remove checklist item" }));
+  expect(screen.getByRole("button", { name: "Add checklist item" })).toHaveFocus();
+});
+it("Ctrl+N preserves a capture draft and Ctrl+F closes only a clean editor", async () => {
+  const { user, input } = await start(); await user.type(input, "Still a draft");
+  await user.keyboard("{Control>}n{/Control}");
+  expect(input).toHaveFocus(); expect(input).toHaveValue("Still a draft");
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  await user.clear(input); await open(user); await user.keyboard("{Control>}f{/Control}");
+  expect(screen.queryByLabelText("Title")).not.toBeInTheDocument();
+  expect(screen.getByLabelText("Search title or notes in this view")).toHaveFocus();
+  const title = await open(user); await user.type(title, " edited");
+  await user.keyboard("{Control>}f{/Control}");
+  expect(screen.getByRole("dialog")).toHaveTextContent("Save your changes before leaving");
+  await user.click(screen.getByRole("button", { name: "Keep editing" }));
+  expect(title).toHaveValue("Already saved edited");
+});
+it("returning to capture supersedes an in-flight detail read", async () => {
+  const { user, input } = await start(); let resolve!: (value: Detail) => void;
+  vi.mocked(m2Api.detail).mockImplementationOnce(() => new Promise(done => { resolve = done; }));
+  await user.click(screen.getByRole("button", { name: saved.title }));
+  await user.keyboard("{Control>}n{/Control}");
+  expect(input).toHaveFocus();
+  await act(async () => resolve(detail()));
+  expect(screen.queryByLabelText("Title")).not.toBeInTheDocument();
+});
+it("restores an editor control's lost focus after a pending keyboard save", async () => {
+  const { user } = await start(); await open(user);
+  const notes = screen.getByLabelText("Notes (plain text)");
+  await user.type(notes, "Saved notes");
+  let release!: () => void;
+  const mutate = vi.mocked(m2Api.mutate).getMockImplementation()!;
+  vi.mocked(m2Api.mutate).mockImplementationOnce(async intent => {
+    await new Promise<void>(resolve => { release = resolve; }); return mutate(intent);
+  });
+  await user.keyboard("{Control>}s{/Control}");
+  await act(async () => {
+    document.body.tabIndex = -1; document.body.focus(); document.body.removeAttribute("tabindex");
+  });
+  expect(document.body).toHaveFocus();
+  await act(async () => release());
+  await waitFor(() => expect(notes).toHaveFocus());
+  expect(notes).toHaveValue("Saved notes");
+});
+
+it("never presents loading or a startup failure as an empty dataset", async () => {
+  let reject!: (e: AppError) => void;
+  vi.mocked(m2Api.query).mockImplementationOnce(() => new Promise((_, fail) => { reject = fail; }));
+  render(<App />);
+  expect(screen.getByRole("region", { name: "Browse tasks" })).toHaveAttribute("aria-busy", "true");
+  expect(screen.getByRole("status")).toHaveTextContent("Opening your tasks...");
+  expect(screen.queryByText("A clear place to start.")).not.toBeInTheDocument();
+  await act(async () => reject(failure("DATABASE_UNAVAILABLE", "notApplicable")));
+  expect(screen.queryByText("A clear place to start.")).not.toBeInTheDocument();
+  records = [];
+  await userEvent.click(screen.getByRole("button", { name: "Retry opening tasks" }));
+  await screen.findByText("A clear place to start.");
+});
+it.each([true, false])("focuses enabled capture at startup in StrictMode, empty=%s", async empty => {
+  if (empty) records = [];
+  render(<StrictMode><App /></StrictMode>);
+  const input = screen.getByLabelText("Add to Inbox");
+  await waitFor(() => { expect(input).toBeEnabled(); expect(input).toHaveFocus(); });
+});
+it("preserves capture normalization, deliberate duplicates, Enter/button and focus", async () => {
   const { input, user } = await start();
   await user.type(input, "  New task  {Enter}");
   await screen.findByText("New task");
-  expect(input).toHaveValue("");
-  expect(input).toHaveFocus();
-  await user.type(input, "New task");
-  await user.click(screen.getByRole("button", { name: "Add task" }));
+  expect(input).toHaveValue(""); expect(input).toHaveFocus();
+  await user.type(input, "New task"); await user.click(screen.getByRole("button", { name: "Add to Inbox" }));
   await waitFor(() => expect(screen.getAllByText("New task")).toHaveLength(2));
-  expect(vi.mocked(tasksApi.create).mock.calls[0][0].captureId).not.toBe(vi.mocked(tasksApi.create).mock.calls[1][0].captureId);
+  const calls = vi.mocked(m2Api.mutate).mock.calls;
+  expect(calls[0][0].request.context.operationId).not.toBe(calls[1][0].request.context.operationId);
 });
-it("synchronously gates duplicate submissions and shows no optimistic row", async () => {
-  let resolve!: (response: CreateResponse) => void;
-  vi.mocked(tasksApi.create).mockImplementation(() => new Promise(done => { resolve = done; }));
+it("gates duplicate submission synchronously and never shows an optimistic capture", async () => {
+  let done!: (a: Ack) => void;
+  vi.mocked(m2Api.mutate).mockImplementation(() => new Promise(resolve => { done = resolve; }));
   const { input } = await start();
   fireEvent.change(input, { target: { value: "Pending" } });
-  const form = input.closest("form")!;
-  fireEvent.submit(form); fireEvent.submit(form);
-  expect(tasksApi.create).toHaveBeenCalledTimes(1);
-  expect(input).toHaveValue("Pending");
-  expect(input).toHaveAttribute("readonly");
+  fireEvent.submit(input.closest("form")!); fireEvent.submit(input.closest("form")!);
+  expect(m2Api.mutate).toHaveBeenCalledTimes(1); expect(input).toHaveAttribute("readonly");
   expect(screen.queryByText("Pending")).not.toBeInTheDocument();
-  const request = vi.mocked(tasksApi.create).mock.calls[0][0];
-  await act(async () => resolve({ task: { ...saved, id: request.captureId, title: request.title }, replayed: false }));
+  const intent = vi.mocked(m2Api.mutate).mock.calls[0][0];
+  records.unshift({ ...saved, id: intent.request.context.operationId, title: "Pending", captureOrder: 2 }); generation++;
+  await act(async () => done(ackFor(intent)));
   await screen.findByText("Pending");
 });
-it("rejects multiline paste without flattening or erasing the draft and honors IME", async () => {
+it("rejects multiline paste without changing the draft and respects IME", async () => {
   const { input } = await start();
   fireEvent.change(input, { target: { value: "Keep" } });
   fireEvent.paste(input, { clipboardData: { getData: () => "first\nsecond" } });
   expect(input).toHaveValue("Keep");
   expect(screen.getByRole("alert")).toHaveTextContent("Keep the title on one line");
-  fireEvent.compositionStart(input);
-  fireEvent.submit(input.closest("form")!);
-  expect(tasksApi.create).not.toHaveBeenCalled();
-  fireEvent.compositionEnd(input);
-  fireEvent.submit(input.closest("form")!);
-  await waitFor(() => expect(tasksApi.create).toHaveBeenCalledTimes(1));
+  fireEvent.compositionStart(input); fireEvent.submit(input.closest("form")!);
+  expect(m2Api.mutate).not.toHaveBeenCalled();
+  fireEvent.compositionEnd(input); fireEvent.submit(input.closest("form")!);
+  await waitFor(() => expect(m2Api.mutate).toHaveBeenCalledTimes(1));
 });
-it("preserves a known-failed draft and list, reuses its ID until the draft changes", async () => {
+it("keeps known-failed drafts/rows and retries the exact intent unless edited", async () => {
   const { input, user } = await start();
-  vi.mocked(tasksApi.create).mockRejectedValue(failure("DISK_FULL", "notCommitted"));
+  vi.mocked(m2Api.mutate).mockRejectedValue(failure("DISK_FULL", "notCommitted"));
   await user.type(input, "Draft{Enter}");
-  await screen.findByText("Couldn't save this task. Your draft is still here.");
-  expect(input).toHaveValue("Draft");
+  await screen.findByText("This action couldn't finish. Your draft is still here.");
+  expect(input).toHaveValue("Draft"); expect(input).not.toHaveAttribute("readonly");
   expect(screen.getByText(saved.title)).toBeInTheDocument();
-  expect(input).not.toHaveAttribute("readonly");
-  await user.click(screen.getByRole("button", { name: "Retry save" }));
-  await waitFor(() => expect(tasksApi.create).toHaveBeenCalledTimes(2));
-  expect(vi.mocked(tasksApi.create).mock.calls[0][0]).toEqual(vi.mocked(tasksApi.create).mock.calls[1][0]);
+  await user.click(screen.getByRole("button", { name: "Retry same operation" }));
+  await waitFor(() => expect(m2Api.mutate).toHaveBeenCalledTimes(2));
+  expect(vi.mocked(m2Api.mutate).mock.calls[1][0]).toEqual(vi.mocked(m2Api.mutate).mock.calls[0][0]);
   await user.type(input, " changed{Enter}");
-  await waitFor(() => expect(tasksApi.create).toHaveBeenCalledTimes(3));
-  expect(vi.mocked(tasksApi.create).mock.calls[2][0].captureId).not.toBe(vi.mocked(tasksApi.create).mock.calls[0][0].captureId);
+  await waitFor(() => expect(m2Api.mutate).toHaveBeenCalledTimes(3));
+  expect(vi.mocked(m2Api.mutate).mock.calls[2][0].request.context.operationId).not.toBe(vi.mocked(m2Api.mutate).mock.calls[0][0].request.context.operationId);
 });
-it("retains uncertainty through a definitive retry failure and settles only canonical success", async () => {
+it("retains earlier uncertainty through a known retry failure; receipt settlement clears it", async () => {
   const { input, user } = await start();
-  vi.mocked(tasksApi.create)
-    .mockRejectedValueOnce(failure("TRANSPORT_ERROR", "unknown"))
+  vi.mocked(m2Api.mutate).mockRejectedValueOnce(failure("TRANSPORT_ERROR", "unknown"))
     .mockRejectedValueOnce(failure("DATABASE_BUSY", "notCommitted"));
   await user.type(input, "Unconfirmed{Enter}");
-  await screen.findByText("We couldn't confirm the save.");
+  await screen.findByText("We couldn't confirm this change.");
   expect(input).toHaveAttribute("readonly");
-  expect(screen.getByRole("button", { name: "Refresh" })).toBeDisabled();
-  await user.click(screen.getByRole("button", { name: "Retry save" }));
+  await user.click(screen.getByRole("button", { name: "Retry same operation" }));
   await screen.findByText("Cue's data is busy. Try again in a moment.");
   expect(input).toHaveAttribute("readonly");
-  await user.click(screen.getByRole("button", { name: "Retry save" }));
-  await screen.findByText("Unconfirmed");
-  expect(screen.getAllByText("Unconfirmed")).toHaveLength(1);
-  const requests = vi.mocked(tasksApi.create).mock.calls.map(call => call[0]);
-  expect(requests[1]).toEqual(requests[0]);
-  expect(requests[2]).toEqual(requests[0]);
+  const intent = vi.mocked(m2Api.mutate).mock.calls[0][0];
+  records.unshift({ ...saved, id: intent.request.context.operationId, title: "Unconfirmed", captureOrder: 2 }); generation++;
+  vi.mocked(m2Api.operation).mockResolvedValue({ status: "committed", ack: ackFor(intent), currentEpoch: epoch });
+  await user.click(screen.getByRole("button", { name: "Check operation" }));
+  await screen.findByText("Unconfirmed"); expect(input).toHaveValue("");
+  expect(m2Api.mutate).toHaveBeenCalledTimes(2);
 });
-it("a refresh failure preserves every row and the draft", async () => {
+it("acknowledged capture with failed refresh is saved, not retryable as a write", async () => {
+  const { input, user } = await start();
+  vi.mocked(m2Api.query).mockRejectedValueOnce(failure("DATABASE_BUSY", "notApplicable"));
+  await user.type(input, "Committed{Enter}");
+  await screen.findByText("Your change was saved, but the view could not refresh.", { selector: "h2" });
+  expect(input).toHaveValue(""); expect(m2Api.mutate).toHaveBeenCalledTimes(1);
+  expect(screen.queryByRole("button", { name: "Retry same operation" })).not.toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Refresh saved change" }));
+  await screen.findByText("Committed"); expect(m2Api.mutate).toHaveBeenCalledTimes(1);
+});
+it("finishes an acknowledged group create after read-only recovery without retrying the write", async () => {
+  const { user } = await start();
+  await user.click(screen.getByRole("button", { name: "Manage groups" }));
+  await user.click(screen.getByRole("button", { name: "Create project" }));
+  await user.type(screen.getByLabelText("New project name"), "Created project");
+  vi.mocked(m2Api.mutate).mockImplementationOnce(async intent => {
+    if (intent.command !== "save_project") throw new Error("Expected group create");
+    generation++;
+    vi.mocked(m2Api.catalog).mockImplementation(async () => ({ ...catalog(), projects: [{
+      id: intent.request.id, name: intent.request.name, revision: 1, createdAt: now, updatedAt: now,
+      affectedTasks: 0, openTasks: 0, completedTasks: 0,
+    }] }));
+    return { ...intent.request.context, resultEpoch: epoch, committedGeneration: generation, replayed: false,
+      effect: { kind: "project", id: intent.request.id, affectedTasks: 0 } };
+  });
+  vi.mocked(m2Api.query).mockRejectedValueOnce(failure("DATABASE_BUSY", "notApplicable"));
+  await user.click(screen.getByRole("button", { name: "Save project" }));
+  await screen.findByRole("button", { name: "Refresh saved change" });
+  expect(screen.getByRole("button", { name: "Save project" })).toBeDisabled();
+  expect(screen.queryByRole("button", { name: "Retry same operation" })).not.toBeInTheDocument();
+  await user.keyboard("{Control>}n{/Control}");
+  expect(screen.getByLabelText("New project name")).toHaveValue("Created project");
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Refresh saved change" }));
+  await waitFor(() => expect(screen.queryByLabelText("New project name")).not.toBeInTheDocument());
+  expect(m2Api.mutate).toHaveBeenCalledTimes(1);
+  expect(screen.getByRole("button", { name: "Rename Created project" })).toBeInTheDocument();
+});
+it("refresh failure keeps every prior row and capture draft", async () => {
   const { input, user } = await start();
   await user.type(input, "Unsaved");
-  vi.mocked(tasksApi.list).mockRejectedValueOnce(failure("DATABASE_BUSY", "notApplicable"));
+  vi.mocked(m2Api.query).mockRejectedValueOnce(failure("DATABASE_BUSY", "notApplicable"));
   await user.click(screen.getByRole("button", { name: "Refresh" }));
-  await screen.findByText("Couldn't refresh your Inbox. Showing the last successful load.");
-  expect(input).toHaveValue("Unsaved");
-  expect(screen.getByText(saved.title)).toBeInTheDocument();
+  await screen.findByText("Couldn't refresh. Showing the last successful result.");
+  expect(input).toHaveValue("Unsaved"); expect(screen.getByText(saved.title)).toBeInTheDocument();
 });
-it("renders persisted and captured titles as literal text", async () => {
-  const literal = { ...saved, id: crypto.randomUUID(), title: "<script>alert(1)</script>" };
-  vi.mocked(tasksApi.list).mockResolvedValue([saved, literal]);
-  const { input, user } = await start();
-  expect(screen.getByText(literal.title).tagName).toBe("P");
-  expect(document.querySelector("main script")).toBeNull();
-  await user.type(input, literal.title + "{Enter}");
-  await screen.findByText("Task saved on this device.");
+it("renders hostile titles and notes literally", async () => {
+  records[0] = { ...saved, title: "<script>alert(1)</script>", notes: "<img src=x onerror=alert(1)>" };
+  const { user } = await startLiteral();
+  await user.click(screen.getByRole("button", { name: records[0].title }));
+  expect(await screen.findByLabelText("Notes (plain text)")).toHaveValue(records[0].notes);
+  expect(document.querySelector("main script, main img")).toBeNull();
 });
-it("guards dirty and pending closes, updates settled dialog and makes clean close direct", async () => {
+async function startLiteral() {
+  render(<App />); await screen.findByText(records[0].title);
+  return { user: userEvent.setup() };
+}
+it("does not permit mutations before close handling is registered and fails open on close failure", async () => {
+  let ready!: (stop: () => void) => void; const stop = vi.fn();
+  vi.mocked(windowApi.onClose).mockImplementation(cb => { closeRequest = cb; return new Promise(done => { ready = done; }); });
+  render(<App />); await screen.findByText(saved.title);
+  expect(screen.getByRole("button", { name: "Add to Inbox" })).toBeDisabled();
+  await act(async () => ready(stop));
+  expect(screen.getByRole("button", { name: "Add to Inbox" })).toBeEnabled();
+  vi.mocked(windowApi.close).mockRejectedValueOnce(new Error("Native destroy failure"));
+  await act(async () => closeRequest());
+  await screen.findByText(/couldn't prepare or close its window safely/i);
+  expect(stop).toHaveBeenCalledTimes(1);
+  expect(screen.getByRole("button", { name: "Add to Inbox" })).toBeDisabled();
+});
+it("guards dirty, pending and uncertain closes, Escape chooses keep, clean close is direct", async () => {
   const { input, user } = await start();
-  act(() => closeRequest());
-  expect(windowApi.close).toHaveBeenCalledTimes(1);
-  await user.type(input, "Draft");
-  act(() => closeRequest());
-  expect(screen.getByRole("dialog")).toHaveTextContent("Discard this draft?");
-  expect(screen.getByRole("button", { name: "Keep editing" })).toHaveFocus();
-  fireEvent(screen.getByRole("dialog"), new Event("cancel", { bubbles: true, cancelable: true }));
-  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-  expect(input).toHaveFocus();
-  let resolve!: (response: CreateResponse) => void;
-  vi.mocked(tasksApi.create).mockImplementation(() => new Promise(done => { resolve = done; }));
-  fireEvent.submit(input.closest("form")!);
-  act(() => closeRequest());
-  expect(screen.getByRole("dialog")).toHaveTextContent("A save is still in progress.");
-  const request = vi.mocked(tasksApi.create).mock.calls[0][0];
-  await act(async () => resolve({ task: { ...saved, id: request.captureId, title: request.title }, replayed: false }));
-  expect(screen.getByRole("dialog")).toHaveTextContent("Your task is saved.");
+  await act(async () => closeRequest()); expect(windowApi.close).toHaveBeenCalledTimes(1);
+  await user.type(input, "Draft"); await act(async () => closeRequest());
+  expect(screen.getByRole("dialog")).toHaveTextContent("Save your changes before closing?");
   expect(screen.getByRole("button", { name: "Keep open" })).toHaveFocus();
-  expect(windowApi.close).toHaveBeenCalledTimes(1);
-  await user.click(screen.getByRole("button", { name: "Close now" }));
-  expect(windowApi.close).toHaveBeenCalledTimes(2);
+  await act(async () => { fireEvent(screen.getByRole("dialog"), new Event("cancel", { bubbles: true, cancelable: true })); });
+  expect(input).toHaveFocus();
+  vi.mocked(m2Api.mutate).mockRejectedValueOnce(failure("SAVE_UNCONFIRMED", "unknown"));
+  await act(async () => { fireEvent.submit(input.closest("form")!); }); await screen.findByText("We couldn't confirm this change.");
+  await act(async () => closeRequest()); expect(screen.getByRole("dialog")).toHaveTextContent("This change hasn't been confirmed.");
+  await user.click(screen.getByRole("button", { name: "Keep open" }));
+  expect(input).toHaveValue("Draft"); expect(input).toHaveAttribute("readonly");
 });
-it("ignores a late result after the operation's component is gone", async () => {
-  let resolve!: (tasks: Task[]) => void;
-  vi.mocked(tasksApi.list).mockImplementation(() => new Promise(done => { resolve = done; }));
-  const view = render(<App />);
-  view.unmount();
-  await act(async () => resolve([saved]));
+it("ignores a late result after unmount", async () => {
+  let done!: (p: Page) => void;
+  vi.mocked(m2Api.query).mockImplementation(() => new Promise(resolve => { done = resolve; }));
+  const view = render(<App />); view.unmount();
+  await act(async () => done(page()));
   expect(screen.queryByText(saved.title)).not.toBeInTheDocument();
 });
-it("keeps uncertain-close wording and disables new capture until the result is settled", async () => {
-  const { input, user } = await start();
-  vi.mocked(tasksApi.create).mockRejectedValueOnce(failure("SAVE_UNCONFIRMED", "unknown"));
-  await user.type(input, "Unknown{Enter}");
-  await screen.findByText("We couldn't confirm the save.");
-  act(() => closeRequest());
-  expect(screen.getByRole("dialog")).toHaveTextContent("This save hasn't been confirmed.");
-  expect(screen.getByRole("button", { name: "Keep open" })).toHaveFocus();
-  await user.click(screen.getByRole("button", { name: "Keep open" }));
-  expect(input).toHaveValue("Unknown");
-  expect(input).toHaveAttribute("readonly");
+it("guards dirty editor navigation with discard and Save-and-continue failure", async () => {
+  const { user } = await start(); const title = await open(user);
+  await user.clear(title); await user.type(title, "Edited");
+  await user.click(screen.getByRole("button", { name: /^All tasks/ }));
+  expect(screen.getByRole("dialog")).toHaveTextContent("Save your changes before leaving?");
+  expect(screen.getByRole("button", { name: "Keep editing" })).toHaveFocus();
+  vi.mocked(m2Api.mutate).mockRejectedValueOnce(failure("DISK_FULL", "notCommitted"));
+  await user.click(screen.getByRole("button", { name: "Save and continue" }));
+  await screen.findByText("This action couldn't finish. Your draft is still here.");
+  expect(title).toHaveValue("Edited"); expect(screen.getByRole("heading", { name: "Inbox" })).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: /^All tasks/ }));
+  await user.click(screen.getByRole("button", { name: "Discard changes" }));
+  await screen.findByRole("heading", { name: "All tasks" });
+  expect(screen.queryByLabelText("Title")).not.toBeInTheDocument();
 });
-it("does not permit capture before close handling is registered", async () => {
-  let resolve!: (stop: () => void) => void;
-  vi.mocked(windowApi.onClose).mockImplementation(() => new Promise(done => { resolve = done; }));
-  await start();
-  expect(screen.getByRole("button", { name: "Add task" })).toBeDisabled();
-  await act(async () => resolve(() => {}));
-  expect(screen.getByRole("button", { name: "Add task" })).toBeEnabled();
+it("retains an edit on stale revision and requires review before fresh reapply", async () => {
+  const { user } = await start(); const title = await open(user);
+  await user.clear(title); await user.type(title, "My draft");
+  records[0] = { ...records[0], title: "Changed elsewhere", revision: 2 }; generation++;
+  vi.mocked(m2Api.mutate).mockRejectedValueOnce(failure("REVISION_CONFLICT", "notCommitted"));
+  await user.click(screen.getByRole("button", { name: "Save changes" }));
+  await screen.findByRole("button", { name: "Review and reapply draft" });
+  expect(title).toHaveValue("My draft");
+  expect(screen.getByRole("button", { name: "Save changes" })).toBeDisabled();
+  await user.click(screen.getByRole("button", { name: "Review and reapply draft" }));
+  await user.click(screen.getByRole("button", { name: "Use current revision for reviewed draft" }));
+  await user.click(screen.getByRole("button", { name: "Save changes" }));
+  await waitFor(() => expect(m2Api.mutate).toHaveBeenCalledTimes(2));
+  const second = vi.mocked(m2Api.mutate).mock.calls[1][0];
+  expect(second.command === "update_task" && second.request.version.revision).toBe(2);
+  expect(second.request.context.operationId).not.toBe(vi.mocked(m2Api.mutate).mock.calls[0][0].request.context.operationId);
 });
-it("detaches close interception if native close fails so the window is not trapped", async () => {
-  const unlisten = vi.fn();
-  vi.mocked(windowApi.onClose).mockImplementation(async callback => {
-    closeRequest = callback;
-    return unlisten;
-  });
-  vi.mocked(windowApi.close).mockRejectedValueOnce(new Error("Destroy failed"));
-  await start();
-  act(() => closeRequest());
-  await screen.findByText(/couldn't prepare or close its window safely/i);
-  expect(unlisten).toHaveBeenCalledTimes(1);
-  expect(screen.getByRole("button", { name: "Add task" })).toBeDisabled();
+it("requires composite completion consent, and checklist removal stays staged", async () => {
+  records[0].subtasks = [{ id: crypto.randomUUID(), title: "First child", completed: false }];
+  const { user } = await start();
+  await user.click(screen.getByRole("button", { name: "Complete Already saved" }));
+  expect(screen.getByRole("dialog")).toHaveTextContent("Complete task and 1 remaining subtasks?");
+  await user.click(screen.getByRole("button", { name: "Cancel" }));
+  expect(m2Api.mutate).not.toHaveBeenCalled();
+  await open(user);
+  await user.click(screen.getByRole("button", { name: "Remove checklist item" }));
+  expect(records[0].subtasks).toHaveLength(1);
+  await user.click(screen.getByRole("button", { name: "Cancel" }));
+  await user.click(screen.getByRole("button", { name: "Discard changes" }));
+  expect(m2Api.mutate).not.toHaveBeenCalled();
 });
-it("distinguishes error and warning banners, S10/S11 headings, and refresh-failure capture", async () => {
-  vi.mocked(tasksApi.list).mockRejectedValueOnce({
-    ...failure("SCHEMA_TOO_NEW", "notApplicable"),
-    details: { foundSchemaVersion: 2, supportedSchemaVersion: 1 },
-  });
-  const first = render(<App />);
-  const newerHeading = await screen.findByRole("heading", { name: "This data needs a newer version of Cue." });
-  expect(newerHeading.closest("section")).not.toHaveClass("warning");
-  expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
-  first.unmount();
-
-  const { input, user } = await start();
-  vi.mocked(tasksApi.create).mockRejectedValueOnce(failure("DISK_FULL", "notCommitted"));
-  await user.type(input, "Needs space{Enter}");
-  const writeHeading = await screen.findByRole("heading", { name: "Couldn't save this task. Your draft is still here." });
-  expect(writeHeading.closest("section")).not.toHaveClass("warning");
-
-  vi.mocked(tasksApi.list).mockRejectedValueOnce(failure("DATABASE_BUSY", "notApplicable"));
-  await user.click(screen.getByRole("button", { name: "Refresh" }));
-  const refreshHeading = await screen.findByRole("heading", { name: "Couldn't refresh your Inbox. Showing the last successful load." });
-  expect(refreshHeading.closest("section")).toHaveClass("warning");
-  expect(screen.getByRole("button", { name: "Retry save" })).toBeEnabled();
+it("validates notes and date before sending an aggregate", async () => {
+  const { user } = await start(); await open(user);
+  fireEvent.change(screen.getByLabelText("Notes (plain text)"), { target: { value: "x".repeat(10001) } });
+  await user.click(screen.getByRole("button", { name: "Save changes" }));
+  await screen.findByText("Use 10,000 characters or fewer in notes.");
+  expect(m2Api.mutate).not.toHaveBeenCalled();
+  fireEvent.change(screen.getByLabelText("Notes (plain text)"), { target: { value: "line\r\nnext" } });
+  fireEvent.change(screen.getByLabelText("Deadline (YYYY-MM-DD, date only)"), { target: { value: "2026-02-30" } });
+  await user.click(screen.getByRole("button", { name: "Save changes" }));
+  await screen.findByText("Enter a real calendar date in YYYY-MM-DD format.");
+  expect(m2Api.mutate).not.toHaveBeenCalled();
 });
-it("recovers from CAPTURE_ID_CONFLICT with a fresh capture ID after refresh", async () => {
-  const { input, user } = await start();
-  vi.mocked(tasksApi.create).mockRejectedValueOnce(failure("CAPTURE_ID_CONFLICT", "notCommitted"));
-  await user.type(input, "Same title{Enter}");
-  await screen.findByText("This capture conflicts with an existing task.");
-  expect(input).toHaveValue("Same title");
-  expect(screen.getByRole("button", { name: "Add task" })).toBeEnabled();
-  await user.click(screen.getByRole("button", { name: "Refresh" }));
-  await screen.findByText("Your Inbox is up to date.");
-  await user.click(screen.getByRole("button", { name: "Add task" }));
-  await screen.findByText("Same title");
-  const calls = vi.mocked(tasksApi.create).mock.calls;
-  expect(calls).toHaveLength(2);
-  expect(calls[1][0].captureId).not.toBe(calls[0][0].captureId);
-});
-it("keeps a replayed task in its original position and restores focus when canceling close after button submit", async () => {
-  const older: Task = { ...saved, id: "00000000-0000-4000-8000-000000000002", title: "Older" };
-  vi.mocked(tasksApi.list).mockResolvedValue([saved, older]);
-  const { input, user } = await start();
-  let resolve!: (response: CreateResponse) => void;
-  vi.mocked(tasksApi.create).mockImplementationOnce(() => new Promise(done => { resolve = done; }));
-  await user.type(input, "Older");
-  const submitButton = screen.getByRole("button", { name: "Add task" });
-  await user.click(submitButton);
-  act(() => closeRequest());
-  expect(screen.getByRole("dialog")).toHaveTextContent("A save is still in progress.");
-  await user.click(screen.getByRole("button", { name: "Stay open" }));
-  expect(input).toHaveFocus();
-  await act(async () => resolve({ task: older, replayed: true }));
-  const items = screen.getAllByRole("listitem").map(item => item.getAttribute("data-task-id"));
-  expect(items).toEqual([saved.id, older.id]);
+it("loads complete pages without duplicating or mixing a changed generation", async () => {
+  const second = { ...saved, id: crypto.randomUUID(), title: "Next page", captureOrder: 2 };
+  vi.mocked(m2Api.query).mockResolvedValueOnce({ ...page(), total: 2, nextCursor: "cursor" })
+    .mockResolvedValueOnce({ ...page([second]), total: 2 });
+  const { user } = await start();
+  await user.click(screen.getByRole("button", { name: "Load 1 more (1 remaining)" }));
+  await screen.findByText("Next page"); expect(screen.getAllByText(saved.title)).toHaveLength(1);
 });

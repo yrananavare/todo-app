@@ -1,0 +1,125 @@
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, expect, it, vi } from "vitest";
+import { Backup } from "./Backup";
+import { m2Api, type ImportPreview, type Selection } from "../lib/m2";
+vi.mock("../lib/m2", async original => ({ ...await original<typeof import("../lib/m2")>(),
+  m2Api: { choose: vi.fn(), chooseRecovery: vi.fn(), preview: vi.fn(), cancel: vi.fn(), export: vi.fn(), recoveries: vi.fn() } }));
+const id = "11111111-1111-4111-8111-111111111111";
+const counts = { tasks: 0, projects: 0, tags: 0, archived: 0, trashed: 0 };
+const selection: Selection = { status: "selected", token: id, digest: "a".repeat(64), fileName: "Empty.cue.json", exportedAt: "2026-12-06T12:00:00.000Z", counts };
+const preview: ImportPreview = { planId: id, epoch: id, generation: 1, mode: "merge", applicable: true, conflicts: [],
+  counts: { added: 0, updated: 0, unchanged: 0, keptLocal: 0, removed: 2,
+    groupChanges: { projects: { added: 0, updated: 0, removed: 0 }, tags: { added: 0, updated: 0, removed: 0 } } },
+  before: { ...counts, tasks: 2 }, after: counts, lifecycle: { archived: 0, trashed: 0, restored: 0, completed: 0 } };
+beforeEach(() => {
+  vi.resetAllMocks();
+  vi.mocked(m2Api.choose).mockResolvedValue(selection);
+  vi.mocked(m2Api.preview).mockImplementation(async (_token, mode) => ({ ...preview, mode }));
+  vi.mocked(m2Api.recoveries).mockResolvedValue([]);
+  vi.mocked(m2Api.cancel).mockResolvedValue({ cancelled: true });
+});
+const mount = (generation = 1) => {
+  const onMutation = vi.fn(), onBusy = vi.fn(), onDirty = vi.fn();
+  const view = render(<Backup frozen={false} generation={generation} onMutation={onMutation} onBusy={onBusy} onDirty={onDirty} />);
+  return { ...view, onMutation, onBusy, onDirty, user: userEvent.setup() };
+};
+it("offers read-only migration preview without displaying fictitious operation metadata", async () => {
+  vi.mocked(m2Api.recoveries).mockResolvedValue([{ id, reason: "migration", operationId: null, requestEpoch: null,
+    sourceGeneration: null, timestamp: "2026-12-06T12:00:00.000Z", digest: "a".repeat(64), counts,
+    path: "C:\\isolated\\backups\\pre-migration\\snapshot.sqlite3", outcome: "preserved" }]);
+  vi.mocked(m2Api.chooseRecovery).mockResolvedValue(selection);
+  const p = mount();
+  await screen.findByText(/Preview converts the verified SQLite snapshot/);
+  expect(screen.queryByText(/Operation null|generation null/)).not.toBeInTheDocument();
+  await p.user.click(screen.getByRole("button", { name: "Preview this recovery copy" }));
+  await screen.findByText("Empty.cue.json");
+  expect(m2Api.chooseRecovery).toHaveBeenCalledWith(id);
+  expect(p.onMutation).not.toHaveBeenCalled();
+});
+it("selection, preview, cancellation and export cancellation never mutate", async () => {
+  const p = mount();
+  await p.user.click(screen.getByRole("button", { name: "Choose backup" }));
+  await screen.findByText("Empty.cue.json");
+  expect(p.onMutation).not.toHaveBeenCalled(); expect(p.onDirty).toHaveBeenCalledWith(true);
+  await p.user.click(screen.getByRole("button", { name: "Cancel import" }));
+  await screen.findByText("Import cancelled. Nothing was changed.");
+  expect(m2Api.cancel).toHaveBeenCalledWith(id); expect(p.onMutation).not.toHaveBeenCalled();
+  vi.mocked(m2Api.export).mockResolvedValue({ status: "cancelled" });
+  await p.user.click(screen.getByRole("button", { name: "Export all data" }));
+  await screen.findByText("Export cancelled. No backup was saved.");
+});
+it("empty replace requires exact typed confirmation and creates a guarded apply intent", async () => {
+  const p = mount();
+  await p.user.click(screen.getByRole("button", { name: "Choose backup" }));
+  await screen.findByText("Empty.cue.json");
+  await p.user.selectOptions(screen.getByLabelText("Restore mode"), "replace");
+  await screen.findByText("This backup contains no tasks. Your task collection will become empty.");
+  const apply = screen.getByRole("button", { name: "Create recovery copy and replace" });
+  expect(apply).toBeDisabled();
+  await p.user.type(screen.getByLabelText("Type REPLACE to confirm this exact preview"), "replace");
+  expect(apply).toBeDisabled();
+  fireEvent.change(screen.getByLabelText("Type REPLACE to confirm this exact preview"), { target: { value: "REPLACE" } });
+  await p.user.click(apply);
+  expect(p.onMutation).toHaveBeenCalledWith(expect.objectContaining({ command: "apply_import",
+    request: expect.objectContaining({ planId: id, expectedGeneration: 1, confirmation: "REPLACE" }) }), expect.any(Function));
+});
+it("unresolved conflicts have no preselected choice and block Apply", async () => {
+  vi.mocked(m2Api.preview).mockResolvedValue({ ...preview, applicable: false,
+    conflicts: [{ kind: "task", id, name: "Conflict", reason: "This choice will restore a deleted task", local: {}, incoming: {}, localId: id }] });
+  const p = mount();
+  await p.user.click(screen.getByRole("button", { name: "Choose backup" }));
+  await screen.findByText("Conflict");
+  expect(screen.getByRole("radio", { name: "Keep local" })).not.toBeChecked();
+  expect(screen.getByRole("radio", { name: "Use backup" })).not.toBeChecked();
+  expect(screen.getByRole("button", { name: "Create recovery copy and merge" })).toBeDisabled();
+  await p.user.click(screen.getByRole("radio", { name: "Use backup" }));
+  await waitFor(() => expect(m2Api.preview).toHaveBeenLastCalledWith(id, "merge", [{ kind: "task", id, choice: "backup" }]));
+  expect(p.onMutation).not.toHaveBeenCalled();
+});
+it("an intervening generation prevents applying a previous preview", async () => {
+  const p = mount(2);
+  await p.user.click(screen.getByRole("button", { name: "Choose backup" }));
+  await screen.findByText("Your data changed. Review a fresh preview.");
+  expect(screen.getByRole("button", { name: "Create recovery copy and merge" })).toBeDisabled();
+  expect(p.onMutation).not.toHaveBeenCalled();
+});
+it("a failed preview retains the selected token and offers retry or cancellation", async () => {
+  vi.mocked(m2Api.preview).mockRejectedValueOnce({ code: "DATABASE_BUSY", diagnosticId: id, writeOutcome: "notApplicable" });
+  const p = mount();
+  await p.user.click(screen.getByRole("button", { name: "Choose backup" }));
+  await screen.findByRole("button", { name: "Retry preview" });
+  expect(screen.getByRole("button", { name: "Cancel import" })).toBeEnabled();
+  expect(p.onMutation).not.toHaveBeenCalled();
+  await p.user.click(screen.getByRole("button", { name: "Retry preview" }));
+  await screen.findByRole("button", { name: "Create recovery copy and merge" });
+  expect(m2Api.preview).toHaveBeenLastCalledWith(id, "merge", []);
+  await p.user.click(screen.getByRole("button", { name: "Cancel import" }));
+  expect(m2Api.cancel).toHaveBeenCalledWith(id);
+});
+it("does not claim an empty recovery catalogue when its read fails", async () => {
+  vi.mocked(m2Api.recoveries).mockRejectedValueOnce({ code: "DATABASE_BUSY", diagnosticId: id, writeOutcome: "notApplicable" });
+  const p = mount(); await screen.findByRole("alert");
+  expect(screen.queryByText("No recovery copies yet.")).not.toBeInTheDocument();
+  await p.user.click(screen.getByRole("button", { name: "Refresh recovery copies" }));
+  await screen.findByText("No recovery copies yet.");
+});
+it("retains an invalid group-resolution draft so it can be corrected without applying an old plan", async () => {
+  vi.mocked(m2Api.preview).mockResolvedValueOnce({ ...preview, applicable: false,
+    conflicts: [{ kind: "project", id, name: "Collision", reason: "Name already exists", local: {}, incoming: {}, localId: id }] })
+    .mockRejectedValueOnce({ code: "NAME_INVALID", diagnosticId: id, writeOutcome: "notApplicable" });
+  const p = mount();
+  await p.user.click(screen.getByRole("button", { name: "Choose backup" }));
+  const name = await screen.findByLabelText("Rename incoming group");
+  await p.user.type(name, "Invalid name");
+  await p.user.click(screen.getByRole("button", { name: "Use explicit new name" }));
+  await screen.findByRole("button", { name: "Retry preview" });
+  expect(name).toHaveValue("Invalid name");
+  expect(name).toBeEnabled();
+  expect(screen.queryByRole("button", { name: "Create recovery copy and merge" })).not.toBeInTheDocument();
+  await p.user.clear(name); await p.user.type(name, "Corrected name");
+  await p.user.click(screen.getByRole("button", { name: "Use explicit new name" }));
+  await screen.findByRole("button", { name: "Create recovery copy and merge" });
+  expect(m2Api.preview).toHaveBeenLastCalledWith(id, "merge", [{ kind: "project", id, choice: "rename", name: "Corrected name" }]);
+  expect(m2Api.choose).toHaveBeenCalledTimes(1); expect(p.onMutation).not.toHaveBeenCalled();
+});
