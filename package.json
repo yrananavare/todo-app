@@ -10,7 +10,7 @@
     "test": "vitest run",
     "native:dev": "tauri dev --config src-tauri/tauri.dev.conf.json",
     "native:build": "tauri build --no-bundle",
-    "native:test-build": "tauri build --no-bundle --config src-tauri/tauri.test.conf.json",
+    "native:test-build": "node scripts/build-acceptance.mjs",
     "test:rust": "cargo test --manifest-path src-tauri/Cargo.toml",
     "preview": "vite preview",
     "tauri": "tauri"

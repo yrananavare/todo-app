@@ -1,0 +1,48 @@
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { spawn, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync } from "node:fs";
+
+vi.mock("node:child_process", async importOriginal => {
+  const original = await importOriginal();
+  const methods = { spawn: vi.fn(), spawnSync: vi.fn() };
+  return { ...original, ...methods, default: { ...original.default, ...methods } };
+});
+vi.mock("node:fs", async importOriginal => {
+  const original = await importOriginal();
+  const methods = { existsSync: vi.fn(), mkdirSync: vi.fn(), readFileSync: vi.fn(), writeFileSync: vi.fn() };
+  return { ...original, ...methods, default: { ...original.default, ...methods } };
+});
+
+const argv = process.argv;
+beforeEach(() => {
+  vi.resetModules();
+  vi.resetAllMocks();
+  process.argv = [argv[0], "native-acceptance.mjs", "cue.exe", "evidence"];
+});
+afterEach(() => { process.argv = argv; });
+
+it.each(["Cue", "Cue (Development)", ""])("refuses product %j before launching or preparing data", async product => {
+  vi.mocked(spawnSync).mockReturnValue({ status: 0, stdout: product, stderr: "" });
+  await expect(import("./native-acceptance.mjs")).rejects.toThrow("Refusing to launch a non-acceptance executable");
+  expect(spawnSync).toHaveBeenCalledTimes(1);
+  expect(spawn).not.toHaveBeenCalled();
+  expect(existsSync).not.toHaveBeenCalled();
+  expect(mkdirSync).not.toHaveBeenCalled();
+});
+
+it("fails closed when executable identity cannot be inspected", async () => {
+  vi.mocked(spawnSync).mockReturnValue({ status: 1, stdout: "", stderr: "Identity unavailable" });
+  await expect(import("./native-acceptance.mjs")).rejects.toThrow("Couldn't verify the native build identity: Identity unavailable");
+  expect(spawnSync).toHaveBeenCalledTimes(1);
+  expect(spawn).not.toHaveBeenCalled();
+  expect(mkdirSync).not.toHaveBeenCalled();
+});
+
+it("retains the existing-data guard after verifying an acceptance build", async () => {
+  vi.mocked(spawnSync).mockReturnValue({ status: 0, stdout: "Cue (Acceptance)\r\n", stderr: "" });
+  vi.mocked(existsSync).mockReturnValue(true);
+  await expect(import("./native-acceptance.mjs")).rejects.toThrow("Refusing to use existing acceptance data");
+  expect(spawnSync).toHaveBeenCalledTimes(1);
+  expect(spawn).not.toHaveBeenCalled();
+  expect(mkdirSync).not.toHaveBeenCalled();
+});

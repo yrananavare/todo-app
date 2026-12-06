@@ -110,7 +110,45 @@ coexistence without modifying existing user data, then complete keyboard/Narrato
 200% text zoom, minimum-window, and actual system theme/forced-color checks.
 Do not mark these requirements passed based on CSS inspection or emulation.
 
-The only safety refinement to the design baseline is explicit capture-button
-gating until native close handling has registered. This prevents a capture from
-being accepted before its close guard is ready. A regression test covers it.
+Capture is gated until native close handling has registered, preventing a capture
+from being accepted before its close guard is ready. A regression test covers it.
 No later-milestone feature or production fault-injection command was added.
+
+## Review corrections - 6 December 2026
+
+- Schema inspection now matches the literal reserved `sqlite_` prefix. File-backed
+  regressions reject a v0 `sqlitex_history` table and a v1 `sqlitex_rewrite` trigger
+  on both read and create, with the entire database file unchanged.
+- UUID validation requires the RFC variant as well as version 4 and canonical
+  text. Non-RFC captures fail before writing; an already-invalid persisted ID
+  blocks the snapshot with `DATABASE_INVALID_DATA`, rather than reaching the
+  frontend as an apparently valid record.
+- Capture focus runs after the successful snapshot render enables the input.
+  Empty/populated startup and initial-read retry are covered, including React
+  StrictMode. Successful saves do not move focus out of an open close dialog.
+- `native:test-build` uses its own `target\acceptance` directory and embeds
+  `Cue (Acceptance)` in Windows product metadata. The harness checks that marker
+  before launching any app, fails closed if inspection fails, and verifies the
+  native title and acceptance database before capturing. Regressions prove
+  normal/development/unmarked builds are refused without launching or preparing
+  data, and that existing acceptance data is still protected.
+
+Verification after these corrections: `npm.cmd test` passed 34 tests in 4 files;
+the file-backed Rust suite passed 15 tests. TypeScript, rustfmt, strict all-target
+Clippy, and both optimized native builds passed. The acceptance build left
+the normal executable's SHA256 unchanged. Supplying the real normal-use binary
+to the harness was rejected before app launch or evidence-directory creation.
+The normal-use executable was then rebuilt with the fixes without launching it
+or opening its database.
+
+Native run 8 compared all 1,105 previously saved records with the historical
+snapshot. Fresh run 9 confirmed initial input focus, rejected the non-RFC capture
+ID, and repeated capture, native close/restart, lock recovery, and layout checks.
+Run 10 reopened all 1,105 run-9 records with exact metadata and order preserved.
+Evidence remains in this session's `native-run-8`, `native-run-9`, and
+`native-run-10` artifact directories. Run 9 measured a 62.7 ms 1,000-task render
+and 70.1 ms capture p95 on ARM64; these are not substituted for the x64 baseline.
+
+Use the current README's `target\acceptance\release\cue.exe` commands for new
+native runs; the earlier run 6/7 paths above are historical evidence. These
+corrections do not waive the outstanding manual Windows and x64 acceptance gate.

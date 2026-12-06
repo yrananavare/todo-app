@@ -98,6 +98,23 @@ fn invalid_titles_and_extra_request_fields_never_write() {
 }
 
 #[test]
+fn non_rfc_capture_ids_are_rejected_without_changing_saved_tasks() {
+    let (_temp, mut store) = fixture();
+    let saved = store.create(request("existing")).unwrap().task;
+    for variant in ['0', '7', 'c', 'd', 'e', 'f'] {
+        let error = store
+            .create(CreateTaskRequest {
+                capture_id: format!("00000000-0000-4000-{variant}000-000000000001"),
+                title: "invalid capture".into(),
+            })
+            .unwrap_err();
+        assert_eq!(error.code, "CAPTURE_ID_INVALID");
+        assert_eq!(error.write_outcome, WriteOutcome::NotCommitted);
+    }
+    assert_eq!(store.list().unwrap(), vec![saved]);
+}
+
+#[test]
 fn complete_list_uses_insertion_sequence_with_tied_and_backward_clocks() {
     let (_temp, mut store) = fixture();
     let mut expected = Vec::new();
@@ -172,18 +189,53 @@ fn unsupported_unknown_and_corrupt_files_are_preserved() {
 }
 
 #[test]
+fn sqlite_lookalike_objects_are_rejected_without_modifying_the_database() {
+    for version in [0, 1] {
+        let (_temp, mut store) = fixture();
+        std::fs::create_dir_all(store.path.parent().unwrap()).unwrap();
+        let conn = Connection::open(&store.path).unwrap();
+        if version == 0 {
+            conn.execute_batch(
+                "CREATE TABLE sqlitex_history(value TEXT);
+                 INSERT INTO sqlitex_history VALUES ('preserve me')",
+            )
+            .unwrap();
+        } else {
+            migrations::initialize(&conn).unwrap();
+            conn.execute_batch(
+                "CREATE TRIGGER sqlitex_rewrite AFTER INSERT ON tasks
+                 BEGIN UPDATE tasks SET title = 'unexpected replacement' WHERE id = new.id; END",
+            )
+            .unwrap();
+        }
+        drop(conn);
+        let before = std::fs::read(&store.path).unwrap();
+        assert_eq!(store.list().unwrap_err().code, "SCHEMA_UNRECOGNIZED");
+        let error = store.create(request("must not be inserted")).unwrap_err();
+        assert_eq!(error.code, "SCHEMA_UNRECOGNIZED");
+        assert_eq!(error.write_outcome, WriteOutcome::NotCommitted);
+        assert!(store.connection.is_none());
+        assert_eq!(std::fs::read(&store.path).unwrap(), before);
+    }
+}
+
+#[test]
 fn invalid_stored_rows_block_the_entire_snapshot() {
-    let (_temp, mut store) = fixture();
-    store.create(request("valid")).unwrap();
-    let path = store.path.clone();
-    drop(store);
-    let conn = Connection::open(&path).unwrap();
-    conn.execute("UPDATE tasks SET title = 'a' || char(10) || 'b'", [])
-        .unwrap();
-    drop(conn);
-    let mut reopened = Storage::new(path);
-    assert_eq!(reopened.list().unwrap_err().code, "DATABASE_INVALID_DATA");
-    assert!(reopened.connection.is_none());
+    for invalid_row in [
+        "UPDATE tasks SET title = 'a' || char(10) || 'b'",
+        "UPDATE tasks SET id = '00000000-0000-4000-0000-000000000001'",
+    ] {
+        let (_temp, mut store) = fixture();
+        store.create(request("valid")).unwrap();
+        let path = store.path.clone();
+        drop(store);
+        let conn = Connection::open(&path).unwrap();
+        conn.execute(invalid_row, []).unwrap();
+        drop(conn);
+        let mut reopened = Storage::new(path);
+        assert_eq!(reopened.list().unwrap_err().code, "DATABASE_INVALID_DATA");
+        assert!(reopened.connection.is_none());
+    }
 }
 
 #[test]

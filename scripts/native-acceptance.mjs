@@ -9,9 +9,21 @@ import { cpus, totalmem, release } from "node:os";
 const [executableArg, outputArg, mode, previousArg] = process.argv.slice(2);
 if (!executableArg || !outputArg) throw new Error("Usage: node scripts\\native-acceptance.mjs <acceptance exe> <evidence directory>");
 if (mode !== undefined && (mode !== "--reopen" || !previousArg)) throw new Error("Reopen mode requires --reopen <previous evidence JSON>");
+const executable = resolve(executableArg);
+const identity = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
+  "$ErrorActionPreference = 'Stop'; (Get-Item -LiteralPath $env:CUE_ACCEPTANCE_EXECUTABLE).VersionInfo.ProductName",
+], {
+  env: { ...process.env, CUE_ACCEPTANCE_EXECUTABLE: executable },
+  encoding: "utf8",
+  timeout: 15000,
+});
+if (identity.error) throw identity.error;
+if (identity.status !== 0) throw new Error(`Couldn't verify the native build identity: ${identity.stderr.trim()}`);
+if (identity.stdout.trim() !== "Cue (Acceptance)") {
+  throw new Error("Refusing to launch a non-acceptance executable. Build it with npm.cmd run native:test-build first.");
+}
 const previous = mode === "--reopen" ? JSON.parse(readFileSync(resolve(previousArg), "utf8")) : null;
 if (previous && !Array.isArray(previous.finalRecords)) throw new Error("Previous evidence must contain the complete final snapshot");
-const executable = resolve(executableArg);
 const output = resolve(outputArg);
 const root = join(process.env.LOCALAPPDATA, "local.cue.desktop.acceptance");
 const port = 9431;
@@ -151,6 +163,8 @@ try {
   catch (error) { if (error.message === "Inspection port is already in use") throw error; }
   app = launch(resolve("."));
   session = await attach();
+  assert.equal(nativeWindow("$p.MainWindowTitle"), "Cue (Acceptance)", "The running window must have the acceptance identity");
+  evidence.checks.acceptanceBuildVerifiedBeforeCapture = true;
   if (previous) {
     await waitFor(`document.querySelectorAll('[data-task-id]').length === ${previous.finalRecords.length}`);
     assert.deepEqual((await list()).tasks, previous.finalRecords);
@@ -159,7 +173,10 @@ try {
     evidence.recordCount = previous.finalRecords.length;
     await closeClean();
   } else {
-  await waitFor(`document.querySelector('.empty') && !document.querySelector('#task-title').disabled`);
+  await waitFor(`document.querySelector('.empty') && !document.querySelector('#task-title').disabled && !document.querySelector('button[type=submit]').disabled`);
+  assert.equal(existsSync(join(root, "data", "cue.sqlite3")), true, "The acceptance database must exist before any captures");
+  assert.equal(await session.evaluate(`document.activeElement.id`), "task-title", "Capture must receive initial focus");
+  evidence.checks.nativeInitialCaptureFocus = true;
   evidence.checks.freshEmptyNativeInbox = true;
   await capture("Native restart 📝 é مرحبا  <script>literal</script>", true);
   await capture("Native second capture");
@@ -206,15 +223,17 @@ try {
     const errors=[];
     for(const [command,args] of [
       ['create_task',{request:{captureId:crypto.randomUUID(),title:'bad fields',revision:999}}],
+      ['create_task',{request:{captureId:'00000000-0000-4000-0000-000000000001',title:'Invalid UUID variant'}}],
       ['plugin:window|set_title',{label:'main',title:'Unauthorized'}],
       ['execute_sql',{sql:'DELETE FROM tasks'}]
     ]) { try { await window.__TAURI_INTERNALS__.invoke(command,args); errors.push(false); } catch { errors.push(true); } }
     return errors;
   })()`);
-  assert.deepEqual(unauthorized, [true, true, true]);
+  assert.deepEqual(unauthorized, [true, true, true, true]);
   evidence.checks.nativeUnexpectedFieldsAndUnpermittedCommandsRejected = true;
+  evidence.checks.nativeNonRfcCaptureIdRejected = true;
 
-  const lockExecutable = join(executable, "..", "..", "debug", "examples", "lock-database.exe");
+  const lockExecutable = resolve(import.meta.dirname, "..", "src-tauri", "target", "debug", "examples", "lock-database.exe");
   if (!existsSync(lockExecutable)) throw new Error("Build the lock-database example before native acceptance");
   locker = spawn(lockExecutable, [join(root, "data", "cue.sqlite3")], { stdio: ["ignore", "pipe", "pipe"] });
   await once(locker.stdout, "data");

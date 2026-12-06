@@ -1,7 +1,7 @@
 use crate::error::AppError;
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
-use uuid::{Uuid, Version};
+use uuid::{Uuid, Variant, Version};
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -50,7 +50,10 @@ pub fn validate_title(raw: &str) -> Result<String, AppError> {
 pub fn validate_id(raw: &str) -> Result<String, AppError> {
     let id =
         Uuid::parse_str(raw).map_err(|_| AppError::field("CAPTURE_ID_INVALID", "captureId"))?;
-    if id.get_version() != Some(Version::Random) || id.to_string() != raw {
+    if id.get_variant() != Variant::RFC4122
+        || id.get_version() != Some(Version::Random)
+        || id.to_string() != raw
+    {
         return Err(AppError::field("CAPTURE_ID_INVALID", "captureId"));
     }
     Ok(id.to_string())

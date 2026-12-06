@@ -25,7 +25,7 @@ pub fn initialize(conn: &Connection) -> Result<(), AppError> {
     if version == 0 {
         let count: i64 = conn
             .query_row(
-                "SELECT count(*) FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%'",
+                "SELECT count(*) FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*'",
                 [],
                 |row| row.get(0),
             )
@@ -61,7 +61,7 @@ pub fn initialize(conn: &Connection) -> Result<(), AppError> {
     let compact = |value: &str| value.split_whitespace().collect::<String>().to_lowercase();
     let count: i64 = conn
         .query_row(
-            "SELECT count(*) FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%'",
+            "SELECT count(*) FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*'",
             [],
             |row| row.get(0),
         )

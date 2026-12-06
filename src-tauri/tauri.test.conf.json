@@ -1,4 +1,5 @@
 {
+  "productName": "Cue (Acceptance)",
   "identifier": "local.cue.desktop.acceptance",
   "app": {
     "windows": [{

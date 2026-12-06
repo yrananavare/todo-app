@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { StrictMode } from "react";
 import { beforeEach, expect, it, vi } from "vitest";
 import App from "./App";
 import { tasksApi, type AppError, type CreateResponse, type Task } from "./lib/tasks";
@@ -42,6 +43,17 @@ it("never presents loading or an initial failure as empty", async () => {
   vi.mocked(tasksApi.list).mockResolvedValue([]);
   await userEvent.click(screen.getByRole("button", { name: "Retry" }));
   await screen.findByText("A clear place to start.");
+  expect(screen.getByLabelText("Task title")).toHaveFocus();
+});
+it.each([
+  { state: "empty", tasks: [] },
+  { state: "populated", tasks: [saved] },
+])("focuses capture after the $state Inbox enables its input", async ({ tasks }) => {
+  vi.mocked(tasksApi.list).mockResolvedValue(tasks);
+  render(<StrictMode><App /></StrictMode>);
+  const input = screen.getByLabelText("Task title");
+  await waitFor(() => expect(input).toBeEnabled());
+  expect(input).toHaveFocus();
 });
 it("captures with Enter and button, permits deliberate duplicate titles and returns focus", async () => {
   const { input, user } = await start();
@@ -153,6 +165,7 @@ it("guards dirty and pending closes, updates settled dialog and makes clean clos
   const request = vi.mocked(tasksApi.create).mock.calls[0][0];
   await act(async () => resolve({ task: { ...saved, id: request.captureId, title: request.title }, replayed: false }));
   expect(screen.getByRole("dialog")).toHaveTextContent("Your task is saved.");
+  expect(screen.getByRole("button", { name: "Keep open" })).toHaveFocus();
   expect(windowApi.close).toHaveBeenCalledTimes(1);
   await user.click(screen.getByRole("button", { name: "Close now" }));
   expect(windowApi.close).toHaveBeenCalledTimes(2);

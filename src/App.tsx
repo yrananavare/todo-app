@@ -57,7 +57,6 @@ export default function App() {
       const tasks = await tasksApi.list();
       if (!mounted.current || token !== operation.current) return;
       update({ tasks, ready: true, busy: null, error: null, status: "Your Inbox is up to date." });
-      focusCapture();
     } catch (error: unknown) {
       if (!mounted.current || token !== operation.current) return;
       update({ busy: null, ready: false, error: safeError(error, false), errorOperation: "read" });
@@ -91,6 +90,9 @@ export default function App() {
       document.removeEventListener("keydown", keyboard);
     };
   }, []);
+  useEffect(() => {
+    if (model.tasks !== null && !current.current.closeDialog) input.current?.focus();
+  }, [model.tasks]);
 
   const submit = async () => {
     const state = current.current;
@@ -118,7 +120,6 @@ export default function App() {
         ? rows.map(task => task.id === response.task.id ? response.task : task)
         : [response.task, ...rows];
       update({ tasks, ready: true, draft: "", attempt: null, busy: null, error: null, status: "Task saved on this device." });
-      focusCapture();
     } catch (value: unknown) {
       if (!mounted.current || token !== operation.current) return;
       const error = safeError(value, true);

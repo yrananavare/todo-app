@@ -64,9 +64,12 @@ npm.cmd run native:build
 if ($LASTEXITCODE -eq 0) { & .\src-tauri\target\release\cue.exe }
 ```
 
-Both release configurations write `src-tauri\target\release\cue.exe`; the **last
-build determines its identity**. Rebuild normal-use after acceptance work. Use
-`native:dev`, not raw `tauri dev`, to keep development data separate.
+Normal-use builds write `src-tauri\target\release\cue.exe`; acceptance builds use
+the separate `src-tauri\target\acceptance\release\cue.exe`, so they do not replace
+the normal app. Use `native:dev`, not raw `tauri dev`, to keep development data separate.
+The acceptance build is marked `Cue (Acceptance)` in its Windows product metadata;
+the harness rejects normal-use, development, and older unmarked binaries before
+launching them.
 This executable is not a signed installer or a verified public distribution.
 Capture/listing in the bundled native executable needs no running Vite server.
 
@@ -171,13 +174,16 @@ The harness uses a disposable acceptance identity, real WebView2/CDP, PID-specif
 Windows close requests, and an external SQLite lock helper. It never exposes
 test commands in the app or fills the user's disk. It refuses existing acceptance
 data for a fresh run: preserve that directory before starting another run.
+Before starting any app it verifies the compiled Windows product metadata;
+before capturing it also checks the native window title and the newly initialized
+acceptance database. Identity inspection failures stop the run without launching.
 
 ```powershell
 npm.cmd run native:test-build
 cargo build --manifest-path src-tauri\Cargo.toml --example lock-database
-node scripts\native-acceptance.mjs src-tauri\target\release\cue.exe C:\CueEvidence\run-1
+node scripts\native-acceptance.mjs src-tauri\target\acceptance\release\cue.exe C:\CueEvidence\run-1
 # After another acceptance build, verify all prior metadata without new captures:
-node scripts\native-acceptance.mjs src-tauri\target\release\cue.exe C:\CueEvidence\run-2 --reopen C:\CueEvidence\run-1\native-acceptance.json
+node scripts\native-acceptance.mjs src-tauri\target\acceptance\release\cue.exe C:\CueEvidence\run-2 --reopen C:\CueEvidence\run-1\native-acceptance.json
 ```
 
 Choose an unused evidence directory and an unused acceptance data root. Do not
