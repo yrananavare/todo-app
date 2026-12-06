@@ -4,9 +4,10 @@ type Props = {
   kind: "draft" | "saving" | "uncertain" | "saved";
   onCancel: () => void;
   onConfirm: () => void;
+  onReturnFocus?: () => void;
 };
 
-export function CloseGuard({ kind, onCancel, onConfirm }: Props) {
+export function CloseGuard({ kind, onCancel, onConfirm, onReturnFocus }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
   const keep = useRef<HTMLButtonElement>(null);
   useEffect(() => {
@@ -15,7 +16,14 @@ export function CloseGuard({ kind, onCancel, onConfirm }: Props) {
     keep.current?.focus();
     return () => {
       dialog.current?.close();
-      if (previous instanceof HTMLElement && previous.isConnected) previous.focus();
+      const disabled = previous instanceof HTMLButtonElement || previous instanceof HTMLInputElement
+        ? previous.disabled
+        : false;
+      if (previous instanceof HTMLElement && previous.isConnected && previous !== document.body && !disabled) {
+        previous.focus();
+      } else {
+        onReturnFocus?.();
+      }
     };
   }, []);
   const copy = {
@@ -30,7 +38,7 @@ export function CloseGuard({ kind, onCancel, onConfirm }: Props) {
     <p id="close-body">{copy[1]}</p>
     <div className="dialog-actions">
       <button ref={keep} className="primary" onClick={onCancel}>{copy[2]}</button>
-      <button onClick={onConfirm}>{copy[3]}</button>
+      <button className={kind === "saved" ? undefined : "danger"} onClick={onConfirm}>{copy[3]}</button>
     </div>
   </dialog>;
 }

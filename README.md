@@ -95,10 +95,18 @@ returns focus. Duplicate titles are allowed. Each capture receives one UUID v4
 that retries reuse; the same ID/title returns the original record, while a
 changed title under the same ID conflicts without overwriting it.
 
-Known failures keep the draft editable and offer a manual retry. An uncertain
-save keeps the exact draft selectable but read-only and retries the same capture.
+Known failures keep the draft editable and offer a manual retry. A
+`CAPTURE_ID_CONFLICT` preserves the draft and clears the conflicting capture ID
+so you can refresh the Inbox and submit it as a new capture. Recoverable refresh
+failures warn that the visible list is stale while preserving your draft and
+capture availability; structural database errors disable writes. An uncertain
+save keeps the exact draft selectable but read-only and retries the same capture,
+preserving any specific underlying error code alongside `writeOutcome: "unknown"`.
 A failed retry does not erase earlier uncertainty. Closing dirty, pending, or
 uncertain state requires confirmation; closing a clean Inbox does not save again.
+Close interception is active only while the UI listener is attached (and detaches
+if closing fails), so startup or window errors fail open rather than trapping
+the window.
 Drafts exist only in memory and can be lost on process/OS crash or confirmed
 discard. After closing an uncertain save, reopen and inspect the Inbox before
 capturing that task again: the memory-only capture ID is no longer available.
@@ -143,9 +151,14 @@ successful commit. Durability also depends on filesystem/device guarantees.
 
 Cue does not encrypt SQLite, synchronize data, or make automatic backups. Other
 processes with access to your user profile can read the database. Protect the
-Windows account/device and keep backups appropriately private. Task content is
-not stored in localStorage, sent to AI, or included in Cue diagnostic logs.
-Diagnostics use stable codes/IDs and allowlisted path/schema metadata only.
+Windows account/device and keep backups appropriately private. Task content is not stored in localStorage, sent to AI, or included in Cue
+diagnostic logs. Diagnostics use stable codes/IDs, write outcomes, schema
+versions, and timings only. In addition to stderr output, native runs append
+allowlisted failure lines to `%LOCALAPPDATA%\<identity>\logs\diagnostics.log`
+(rotated at 256 KiB into `diagnostics.log.prev`, omitting task titles, SQL,
+launch arguments, and user directory paths; unwritable log paths never fail a
+task operation). The expandable in-app Technical details panel displays the
+resolved local database path on-device for recovery.
 
 For a consistent backup, close Cue completely and ensure no same-identity writer
 is running. Copy the **entire `data` directory**, retaining any SQLite journal,

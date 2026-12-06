@@ -90,7 +90,7 @@ Windows 11 x64/SSD baseline. No x64 result is inferred.
 | T03 | File-backed exact Unicode restart, literal React text, malformed-surrogate rejection, native literal content | R04, R14, R15, R16 |
 | T04 | Synchronous UI submission guard, same-ID replay/conflict, deliberate duplicates; native duplicates | R05, R09 |
 | T05 | 1,001 file-backed records with tied/backward timestamps, read/reopen insertion order; full-list UI/native rendering | R06 |
-| T06 | Native close/restart from another cwd preserves metadata; rebuilt same-identity verification recorded separately; runtime dev/normal coexistence still unverified | R07, R10 |
+| T06 | Native close/restart from another cwd preserves metadata; rebuilt same-identity verification passed; `native:dev` confirmed isolated `local.cue.desktop.dev` data while leaving `local.cue.desktop` untouched; concurrent dev/normal coexistence still unverified | R07, R10 |
 | T07 | Disposable busy/read-only/page-limit full-disk faults; UI initial/refresh/write preservation; native busy/retry/painting | R08, R09, R18 |
 | T08 | File-backed v0/v1, atomic migration failure, newer/unknown/corrupt/wrong-schema preservation, invalid-row blocking | R02, R11 |
 | T09 | Lost acknowledgement with file-backed reopen/replay; UI late-result suppression, uncertainty retained through failed retry, canonical settlement and uncertain-close copy; typed adapter envelopes | R05, R07, R09, R20 |
@@ -152,3 +152,61 @@ and 70.1 ms capture p95 on ARM64; these are not substituted for the x64 baseline
 Use the current README's `target\acceptance\release\cue.exe` commands for new
 native runs; the earlier run 6/7 paths above are historical evidence. These
 corrections do not waive the outstanding manual Windows and x64 acceptance gate.
+
+## Design baseline resolutions and implementation fixes - 6 December 2026
+
+The coordinator-owned design baseline artifacts outside this worktree remain
+unchanged. The following engineering resolutions address ambiguities identified
+during post-build review:
+
+1. **Fail-open native close guard (R20, S01):** Removed unconditional Rust
+   `api.prevent_close()`. The frontend uses Tauri's `getCurrentWindow().onCloseRequested`,
+   so Tauri intercepts close only while the JS listener is attached. If `destroy()`
+   rejects, the app detaches the listener, displays the diagnostic error, and
+   fails open so the window is never trapped.
+2. **Three-identity build and acceptance model (Sec. 1, Sec. 2, D01, T14):**
+   Development runs use `npm.cmd run native:dev` (`local.cue.desktop.dev`),
+   normal use builds `target\release\cue.exe` (`local.cue.desktop`), and
+   optimized acceptance builds `target\acceptance\release\cue.exe`
+   (`local.cue.desktop.acceptance`, verified by Windows product metadata).
+3. **Diagnostic logging sink on Windows GUI builds (Sec. 10, R18):** Rust
+   diagnostics now emit allowlisted `timestamp`, `operation`, `code`,
+   `writeOutcome`, `diagnosticId`, schema versions, and `durationMs` to stderr
+   and to a 256 KiB bounded `%LOCALAPPDATA%\<identity>\logs\diagnostics.log`
+   file (single `.prev` rotation, non-fatal on I/O errors), excluding titles,
+   SQL, launch arguments, and file paths.
+4. **Clarified error, conflict, and refresh transitions (S06, S07, S09–S11, Sec. 9–10):**
+   - `AppError::sql` maps unmatched engine errors to recoverable `INTERNAL_ERROR`
+     instead of hard-stop `DATABASE_INVALID_DATA`, reserving `DATABASE_INVALID_DATA`
+     for row/column decoding, type mismatches, and constraint violations.
+   - `rollback_error` preserves specific underlying error codes alongside
+     `writeOutcome: "unknown"` (falling back to `SAVE_UNCONFIRMED` only for
+     generic internal errors).
+   - `CAPTURE_ID_CONFLICT` preserves the draft and clears the conflicting capture
+     ID (and successful Refresh clears non-unresolved attempts) so users can
+     inspect and submit a new capture without editing the title away and back.
+   - Recoverable refresh failures show the amber warning banner and keep capture
+     enabled; write failures and S10/S11 structural failures use red error
+     styling with state-specific headings; `SAVE_UNCONFIRMED` restores exact
+     Section 9 copy without exposing internal engine names.
+   - Startup `list()` avoids a duplicate full-table read; S01 initial load
+     exposes `aria-busy="true"` with one always-mounted polite status region;
+     startup no longer displays a premature `"Your Inbox is up to date."`
+     banner; `#field-error` mounts an inner alert span for reliable announcements;
+     `CloseGuard` restores focus to `#task-title` when the prior focused control
+     was disabled or `document.body`.
+
+Verification for this pass: `npm.cmd run native:dev` booted `Cue (Development)`
+with zero CSP errors, focused `#task-title`, wrote only to
+`local.cue.desktop.dev`, left `local.cue.desktop` byte-identical, captured a
+task, and exited cleanly on `WM_CLOSE`. `npm.cmd test` passed 38 tests in 4
+files; `cargo test --manifest-path src-tauri\Cargo.toml --locked --offline --quiet`
+passed 21 tests (including `commands.rs` authorization/panic/poisoning and
+`error.rs` diagnostic/rotation tests); TypeScript, rustfmt, strict all-target
+Clippy, `native:test-build`, and `native:build` all passed. Native run 11
+verified fail-open `onCloseRequested` close guards, initial focus, lock
+recovery, layout/contrast, and `%LOCALAPPDATA%\local.cue.desktop.acceptance\logs\diagnostics.log`
+privacy/timing (`62.6 ms` 1,000-task render, `47.4 ms` capture p95 on ARM64);
+run 12 reopened all 1,105 records verbatim. Evidence remains in session
+artifacts `native-dev-smoke`, `native-run-11`, and `native-run-12`. Normal-use
+`target\release\cue.exe` was rebuilt without launching or opening its database.

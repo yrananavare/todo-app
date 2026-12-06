@@ -41,11 +41,13 @@ pub fn initialize(conn: &Connection) -> Result<(), AppError> {
                 return Err(AppError::new("MIGRATION_FAILED"));
             }
             let mapped = AppError::sql(error);
-            return Err(if mapped.code == "DATABASE_INVALID_DATA" {
-                AppError::new("MIGRATION_FAILED")
-            } else {
-                mapped
-            });
+            return Err(
+                if mapped.code == "DATABASE_INVALID_DATA" || mapped.code == "INTERNAL_ERROR" {
+                    AppError::new("MIGRATION_FAILED")
+                } else {
+                    mapped
+                },
+            );
         }
     } else if version != 1 {
         return Err(AppError::new("SCHEMA_UNRECOGNIZED"));

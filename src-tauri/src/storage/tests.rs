@@ -352,6 +352,18 @@ fn commit_busy_is_explicitly_rolled_back() {
 }
 
 #[test]
+fn rollback_error_preserves_specific_cause_on_unknown_commit_outcome() {
+    let (_temp, mut store) = fixture();
+    let conn = store.ensure_open().unwrap();
+    let io_error = rollback_error(conn, AppError::new("DATABASE_UNAVAILABLE"), true);
+    assert_eq!(io_error.write_outcome, WriteOutcome::Unknown);
+    assert_eq!(io_error.code, "DATABASE_UNAVAILABLE");
+    let generic = rollback_error(conn, AppError::new("INTERNAL_ERROR"), true);
+    assert_eq!(generic.write_outcome, WriteOutcome::Unknown);
+    assert_eq!(generic.code, "SAVE_UNCONFIRMED");
+}
+
+#[test]
 fn subprocess_crash_worker() {
     let Ok(path) = std::env::var("CUE_CRASH_TEST_DB") else {
         return;

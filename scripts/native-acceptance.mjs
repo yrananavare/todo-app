@@ -333,6 +333,12 @@ try {
   evidence.finalRecords = (await list()).tasks;
   assert.equal(evidence.externalRequests.length, 0);
   evidence.checks.noExternalHttpRequestsDuringNativeCoverage = true;
+  const diagnosticLogPath = join(root, "logs", "diagnostics.log");
+  assert.equal(existsSync(diagnosticLogPath), true, "Diagnostic log file must record native failures");
+  const diagnosticLog = readFileSync(diagnosticLogPath, "utf8");
+  assert.match(diagnosticLog, /operation=create_task code=DATABASE_BUSY writeOutcome=notCommitted diagnosticId=[0-9a-f-]+ durationMs=\d+/);
+  assert.doesNotMatch(diagnosticLog, /Native locked capture|Invalid UUID variant|cue\.sqlite3/);
+  evidence.checks.diagnosticLogPrivacyAndTimingVerified = true;
   await closeClean();
   }
   evidence.finishedAt = new Date().toISOString();

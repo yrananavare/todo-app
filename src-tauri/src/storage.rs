@@ -19,25 +19,30 @@ impl Storage {
         }
     }
 
+    fn open_connection(&self) -> Result<Connection, AppError> {
+        let parent = self
+            .path
+            .parent()
+            .ok_or_else(|| AppError::new("DATABASE_UNAVAILABLE"))?;
+        std::fs::create_dir_all(parent).map_err(|_| AppError::new("DATABASE_UNAVAILABLE"))?;
+        let mut flags = OpenFlags::SQLITE_OPEN_READ_WRITE;
+        if !self
+            .path
+            .try_exists()
+            .map_err(|_| AppError::new("DATABASE_UNAVAILABLE"))?
+        {
+            flags |= OpenFlags::SQLITE_OPEN_CREATE;
+        }
+        let conn = Connection::open_with_flags(&self.path, flags).map_err(AppError::sql)?;
+        conn.busy_timeout(std::time::Duration::from_millis(3000))
+            .map_err(AppError::sql)?;
+        migrations::initialize(&conn)?;
+        Ok(conn)
+    }
+
     fn ensure_open(&mut self) -> Result<&mut Connection, AppError> {
         if self.connection.is_none() {
-            let parent = self
-                .path
-                .parent()
-                .ok_or_else(|| AppError::new("DATABASE_UNAVAILABLE"))?;
-            std::fs::create_dir_all(parent).map_err(|_| AppError::new("DATABASE_UNAVAILABLE"))?;
-            let mut flags = OpenFlags::SQLITE_OPEN_READ_WRITE;
-            if !self
-                .path
-                .try_exists()
-                .map_err(|_| AppError::new("DATABASE_UNAVAILABLE"))?
-            {
-                flags |= OpenFlags::SQLITE_OPEN_CREATE;
-            }
-            let conn = Connection::open_with_flags(&self.path, flags).map_err(AppError::sql)?;
-            conn.busy_timeout(std::time::Duration::from_millis(3000))
-                .map_err(AppError::sql)?;
-            migrations::initialize(&conn)?;
+            let conn = self.open_connection()?;
             read_all(&conn)?;
             self.connection = Some(conn);
         }
@@ -57,7 +62,15 @@ impl Storage {
     }
 
     pub fn list(&mut self) -> Result<Vec<Task>, AppError> {
-        let result = self.ensure_open().and_then(|conn| read_all(conn));
+        let result = if let Some(conn) = self.connection.as_ref() {
+            read_all(conn)
+        } else {
+            self.open_connection().and_then(|conn| {
+                let tasks = read_all(&conn)?;
+                self.connection = Some(conn);
+                Ok(tasks)
+            })
+        };
         if let Err(error) = result {
             self.connection = None;
             return Err(self.decorate(error));
@@ -178,7 +191,7 @@ fn rollback_error(conn: &Connection, mut error: AppError, commit_attempted: bool
     } else {
         error.write_outcome = WriteOutcome::Unknown;
     }
-    if error.write_outcome == WriteOutcome::Unknown {
+    if error.write_outcome == WriteOutcome::Unknown && error.code == "INTERNAL_ERROR" {
         error.code = "SAVE_UNCONFIRMED";
     }
     error

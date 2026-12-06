@@ -29,6 +29,8 @@ button {
 }
 button:disabled { opacity: .6; cursor: not-allowed; }
 button.primary { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
+button.danger { color: var(--error); border-color: var(--error); }
+button.danger:hover:not(:disabled) { background: var(--error-surface); filter: none; }
 button:hover:not(:disabled) { filter: brightness(.95); }
 :focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
 h1, h2, h3, p { margin: 0; }
@@ -63,6 +65,7 @@ h1, h2, h3, p { margin: 0; }
 .empty { padding: 48px 20px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); text-align: center; }
 .empty h3 { font-size: 18px; font-weight: 600; }
 .empty p { color: var(--muted); font-size: 14px; margin-top: 8px; }
+.loading { padding: 48px 20px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); text-align: center; color: var(--muted); font-size: 14px; }
 .notice { padding: 16px; border: 1px solid currentColor; border-radius: 10px; margin-bottom: 20px; color: var(--error); background: var(--error-surface); overflow-wrap: anywhere; }
 .notice.warning { color: var(--warning); background: var(--warning-surface); }
 .notice h2 { font-size: 16px; font-weight: 650; }

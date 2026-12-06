@@ -26,7 +26,7 @@ export const messages = {
   DATABASE_CORRUPT: "Cue couldn't safely open this data.",
   DATABASE_INVALID_DATA: "Cue found a task it couldn't safely read.",
   MIGRATION_FAILED: "Cue couldn't prepare its local data.",
-  SAVE_UNCONFIRMED: "SQLite couldn't confirm whether this capture was committed.",
+  SAVE_UNCONFIRMED: "We couldn't confirm the save.",
   INTERNAL_ERROR: "Something prevented Cue from completing this action.",
   TRANSPORT_ERROR: "Cue couldn't confirm the result of this action.",
 } as const;

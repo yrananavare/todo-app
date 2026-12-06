@@ -35,15 +35,21 @@ const start = async () => {
   return { input: screen.getByLabelText("Task title"), user: userEvent.setup() };
 };
 it("never presents loading or an initial failure as empty", async () => {
-  vi.mocked(tasksApi.list).mockRejectedValue(failure("DATABASE_UNAVAILABLE", "notApplicable"));
+  let rejectLoad!: (error: AppError) => void;
+  vi.mocked(tasksApi.list).mockImplementationOnce(() => new Promise((_, reject) => { rejectLoad = reject; }));
   render(<App />);
+  const region = screen.getByRole("region", { name: "Captured tasks" });
+  expect(region).toHaveAttribute("aria-busy", "true");
+  expect(screen.getByRole("status")).toHaveTextContent("Opening your Inbox...");
   expect(screen.queryByText("A clear place to start.")).not.toBeInTheDocument();
+  await act(async () => rejectLoad(failure("DATABASE_UNAVAILABLE", "notApplicable")));
   await screen.findByText("Your Inbox couldn't be opened.");
   expect(screen.queryByText("Captured tasks")).not.toBeInTheDocument();
   vi.mocked(tasksApi.list).mockResolvedValue([]);
   await userEvent.click(screen.getByRole("button", { name: "Retry" }));
   await screen.findByText("A clear place to start.");
   expect(screen.getByLabelText("Task title")).toHaveFocus();
+  expect(screen.getByRole("status")).toHaveTextContent("");
 });
 it.each([
   { state: "empty", tasks: [] },
@@ -54,6 +60,7 @@ it.each([
   const input = screen.getByLabelText("Task title");
   await waitFor(() => expect(input).toBeEnabled());
   expect(input).toHaveFocus();
+  expect(screen.getByRole("status")).toHaveTextContent("");
 });
 it("captures with Enter and button, permits deliberate duplicate titles and returns focus", async () => {
   const { input, user } = await start();
@@ -197,4 +204,72 @@ it("does not permit capture before close handling is registered", async () => {
   expect(screen.getByRole("button", { name: "Add task" })).toBeDisabled();
   await act(async () => resolve(() => {}));
   expect(screen.getByRole("button", { name: "Add task" })).toBeEnabled();
+});
+it("detaches close interception if native close fails so the window is not trapped", async () => {
+  const unlisten = vi.fn();
+  vi.mocked(windowApi.onClose).mockImplementation(async callback => {
+    closeRequest = callback;
+    return unlisten;
+  });
+  vi.mocked(windowApi.close).mockRejectedValueOnce(new Error("Destroy failed"));
+  await start();
+  act(() => closeRequest());
+  await screen.findByText(/couldn't prepare or close its window safely/i);
+  expect(unlisten).toHaveBeenCalledTimes(1);
+  expect(screen.getByRole("button", { name: "Add task" })).toBeDisabled();
+});
+it("distinguishes error and warning banners, S10/S11 headings, and refresh-failure capture", async () => {
+  vi.mocked(tasksApi.list).mockRejectedValueOnce({
+    ...failure("SCHEMA_TOO_NEW", "notApplicable"),
+    details: { foundSchemaVersion: 2, supportedSchemaVersion: 1 },
+  });
+  const first = render(<App />);
+  const newerHeading = await screen.findByRole("heading", { name: "This data needs a newer version of Cue." });
+  expect(newerHeading.closest("section")).not.toHaveClass("warning");
+  expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+  first.unmount();
+
+  const { input, user } = await start();
+  vi.mocked(tasksApi.create).mockRejectedValueOnce(failure("DISK_FULL", "notCommitted"));
+  await user.type(input, "Needs space{Enter}");
+  const writeHeading = await screen.findByRole("heading", { name: "Couldn't save this task. Your draft is still here." });
+  expect(writeHeading.closest("section")).not.toHaveClass("warning");
+
+  vi.mocked(tasksApi.list).mockRejectedValueOnce(failure("DATABASE_BUSY", "notApplicable"));
+  await user.click(screen.getByRole("button", { name: "Refresh" }));
+  const refreshHeading = await screen.findByRole("heading", { name: "Couldn't refresh your Inbox. Showing the last successful load." });
+  expect(refreshHeading.closest("section")).toHaveClass("warning");
+  expect(screen.getByRole("button", { name: "Retry save" })).toBeEnabled();
+});
+it("recovers from CAPTURE_ID_CONFLICT with a fresh capture ID after refresh", async () => {
+  const { input, user } = await start();
+  vi.mocked(tasksApi.create).mockRejectedValueOnce(failure("CAPTURE_ID_CONFLICT", "notCommitted"));
+  await user.type(input, "Same title{Enter}");
+  await screen.findByText("This capture conflicts with an existing task.");
+  expect(input).toHaveValue("Same title");
+  expect(screen.getByRole("button", { name: "Add task" })).toBeEnabled();
+  await user.click(screen.getByRole("button", { name: "Refresh" }));
+  await screen.findByText("Your Inbox is up to date.");
+  await user.click(screen.getByRole("button", { name: "Add task" }));
+  await screen.findByText("Same title");
+  const calls = vi.mocked(tasksApi.create).mock.calls;
+  expect(calls).toHaveLength(2);
+  expect(calls[1][0].captureId).not.toBe(calls[0][0].captureId);
+});
+it("keeps a replayed task in its original position and restores focus when canceling close after button submit", async () => {
+  const older: Task = { ...saved, id: "00000000-0000-4000-8000-000000000002", title: "Older" };
+  vi.mocked(tasksApi.list).mockResolvedValue([saved, older]);
+  const { input, user } = await start();
+  let resolve!: (response: CreateResponse) => void;
+  vi.mocked(tasksApi.create).mockImplementationOnce(() => new Promise(done => { resolve = done; }));
+  await user.type(input, "Older");
+  const submitButton = screen.getByRole("button", { name: "Add task" });
+  await user.click(submitButton);
+  act(() => closeRequest());
+  expect(screen.getByRole("dialog")).toHaveTextContent("A save is still in progress.");
+  await user.click(screen.getByRole("button", { name: "Stay open" }));
+  expect(input).toHaveFocus();
+  await act(async () => resolve({ task: older, replayed: true }));
+  const items = screen.getAllByRole("listitem").map(item => item.getAttribute("data-task-id"));
+  expect(items).toEqual([saved.id, older.id]);
 });

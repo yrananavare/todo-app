@@ -5,7 +5,7 @@ mod storage;
 mod task;
 
 use std::sync::{Arc, Mutex};
-use tauri::{Emitter, Manager, WindowEvent};
+use tauri::Manager;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -23,18 +23,11 @@ pub fn run() {
         }))
         .setup(|app| {
             let root = app.path().app_local_data_dir()?;
+            error::set_diagnostic_log_path(root.join("logs").join("diagnostics.log"));
             app.manage(Arc::new(Mutex::new(storage::Storage::new(
                 root.join("data").join("cue.sqlite3"),
             ))));
             Ok(())
-        })
-        .on_window_event(|window, event| {
-            if let WindowEvent::CloseRequested { api, .. } = event {
-                api.prevent_close();
-                if window.emit("cue-close-requested", ()).is_err() {
-                    error::AppError::new("INTERNAL_ERROR").report("close_request");
-                }
-            }
         })
         .invoke_handler(tauri::generate_handler![
             commands::list_tasks,
