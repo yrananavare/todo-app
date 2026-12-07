@@ -1,0 +1,8 @@
+# Store text as LF in the repository and check it out as LF on every platform,
+# including Windows, so editors, tools and diffs agree.
+* text=auto eol=lf
+
+# Binary assets must never go through line-ending conversion.
+*.png binary
+*.ico binary
+*.icns binary

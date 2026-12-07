@@ -11,12 +11,38 @@ node_modules
 dist
 dist-ssr
 *.local
+*.tsbuildinfo
 
-# Editor directories and files
+# Test output
+/coverage/
+
+# Environment files, credentials and signing material. AI provider keys and code
+# signing arrive in later milestones; never commit them.
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.pfx
+*.p12
+
+# Cue user data. Databases, recovery copies and backup exports hold personal task
+# content, so keep them out of Git even if an evidence directory is chosen inside
+# the checkout.
+*.sqlite3
+*.sqlite3-journal
+*.sqlite3-wal
+*.sqlite3-shm
+*.cue.json
+
+# Editor and OS files
 .vscode/*
 !.vscode/extensions.json
 .idea
+.vs
 .DS_Store
+Thumbs.db
+desktop.ini
 *.suo
 *.ntvs*
 *.njsproj
