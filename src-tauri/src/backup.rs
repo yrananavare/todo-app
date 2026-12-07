@@ -1718,6 +1718,9 @@ impl Storage {
         })();
         if result.is_err() {
             self.invalidate();
+        } else {
+            // The committed import replaced or merged arbitrary data; the next read decodes it afresh.
+            self.cache = None;
         }
         if !result
             .as_ref()

@@ -158,15 +158,19 @@ export function Planner(p: M3Props & { date: string; initialTaskId?: string | nu
     JSON.stringify(draft.entries) !== JSON.stringify(base.plan.entries));
   const ref = useRef({ base, draft, sources, details, budget, busy, frozen: p.frozen, dirty }); ref.current = { base, draft, sources, details, budget, busy: busy || initialBusy, frozen: p.frozen, dirty };
   const install = async (snap: PlanningSnapshot, preserve = false) => {
-    const loaded: Record<string, TaskSummary> = {};
-    for (const section of ["ready", "waiting", "completed", "unavailable"] as const) {
+    // The four sections are independent reads of one generation, so request them together.
+    const sections = await Promise.all((["ready", "waiting", "completed", "unavailable"] as const).map(async section => {
+      const tasks: TaskSummary[] = [];
       let cursor: string | null = null;
       do {
         const page = await m3Api.overview(snap.plan.date, section, "", emptyFilters, cursor);
         if (page.epoch !== snap.epoch || page.generation !== snap.generation || page.localDate !== snap.localDate) throw { code: "STALE_QUERY", diagnosticId: crypto.randomUUID(), writeOutcome: "notApplicable" };
-        page.tasks.forEach(t => { loaded[t.id] = t; }); cursor = page.nextCursor;
+        tasks.push(...page.tasks); cursor = page.nextCursor;
       } while (cursor);
-    }
+      return tasks;
+    }));
+    const loaded: Record<string, TaskSummary> = {};
+    sections.flat().forEach(t => { loaded[t.id] = t; });
     if (preserve) {
       setDetails(old => ({ ...old, ...loaded })); setLatest(snap); return;
     }
@@ -217,7 +221,11 @@ export function Planner(p: M3Props & { date: string; initialTaskId?: string | nu
         const fresh = await m3Api.day(state.base.plan.date); setNativeDate(fresh.localDate);
         if (fresh.generation !== state.base.generation || fresh.epoch !== state.base.epoch) {
           if (!ref.current.dirty) void load();
-          else setLatest(fresh);
+          else {
+            setLatest(fresh);
+            // The conflict panel sits above the draft and takes no focus, so the always-present live region announces it.
+            setStatus("The plan changed while you were editing. Your draft is unchanged and Save is blocked until you compare the current plan.");
+          }
         }
       } catch (e) { setError(messages[safeError(e, false).code]); }
     };
@@ -255,7 +263,9 @@ export function Planner(p: M3Props & { date: string; initialTaskId?: string | nu
   }, [base, draft, budget, sources, p.frozen, latest]);
   const save = () => {
     const s = ref.current;
-    if (!s.base || !s.draft || s.frozen || s.busy || latest) return;
+    if (!s.base || !s.draft || s.frozen || s.busy) return;
+    // Save stays blocked while a newer plan exists; the explicit keystroke lands on the comparison instead of failing silently.
+    if (latest) { document.getElementById("plan-conflict-heading")?.focus(); return; }
     if (!validBudget) { setValidation({ field: "plan-budget", message: messages.CAPACITY_INVALID }); document.getElementById("plan-budget")?.focus(); return; }
     const c = change(); if (!c) { setError(messages.PLAN_SOURCE_REQUIRED); return; }
     const sourceDates = [...new Set(c.moves.map(m => m.fromDate))];
@@ -398,7 +408,7 @@ export function Planner(p: M3Props & { date: string; initialTaskId?: string | nu
     {base && base.plan.date < (nativeDate || base.localDate) && <p>Past plan — changes edit recorded intentions, not a time log.</p>}
     {base && <PlanningSummary snapshot={base} />}
     {error && <div className="notice warning" role="alert"><p>{error} Your choices are still here.</p><button disabled={disabled} onClick={() => dirty ? void reconcile() : void load()}>Review fresh plan</button></div>}
-    {latest && <section className="notice warning" aria-label="Plan conflict"><h3>The plan changed while you were editing.</h3>
+    {latest && <section className="notice warning" aria-label="Plan conflict"><h3 id="plan-conflict-heading" tabIndex={-1}>The plan changed while you were editing.</h3>
       <p>Compare the current target and source plans, task eligibility, and your draft. There is no force overwrite.</p>
       <details open><summary>Current saved plan</summary><PlanList plan={latest.plan} titles={titles} />
         {draft && <PlanDifferences from={latest.plan} to={proposedTarget(draft)} titles={titles} label="Your draft would change the current saved plan by" />}</details>

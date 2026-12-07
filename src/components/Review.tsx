@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { validDate } from "../lib/m2";
+import { validDate, type Ack } from "../lib/m2";
 import { dailySteps, m3Api, weeklySteps, type Candidate, type PlanChange, type PlanningSnapshot, type ReviewAction, type ReviewKind, type ReviewPage } from "../lib/m3";
 import { messages, safeError, type AppError } from "../lib/tasks";
 import { Planner, PlanningSummary, TaskFacts, type M3Props } from "./Planning";
@@ -42,6 +42,13 @@ export function Review(p: M3Props & { kind: ReviewKind; date: string; onClarify:
     } catch (e) { if (token === serial.current) { setError(safeError(e, false)); setBusy(false); } }
   };
   useEffect(() => { void load(); return () => { serial.current++; }; }, [p.kind, p.generation, p.date, submitted]);
+  // A committed change advances the shared generation, and the effect above reloads for it; reload here only when
+  // the acknowledgement does not prove a newer generation (a replayed receipt changes nothing), so one change never
+  // costs two identical re-reads.
+  const reloadAfter = (ack?: Ack) => {
+    const newer = typeof ack?.committedGeneration === "number" && ack.committedGeneration > (ref.current.page?.generation ?? 0);
+    if (!newer || ack?.replayed) void load();
+  };
   useEffect(() => { if (composing) return; const t = window.setTimeout(() => setSubmitted(query), 150); return () => window.clearTimeout(t); }, [query, composing]);
   const disabled = p.frozen || busy;
   const followDirty = Object.entries(follow).some(([id, value]) => {
@@ -82,15 +89,15 @@ export function Review(p: M3Props & { kind: ReviewKind; date: string; onClarify:
     const old = snapshot.reviewRuns.find(r => r.kind === p.kind && r.state === "open");
     const commit = () => p.onMutation({ command: "start_review", request: { context: { operationId: crypto.randomUUID(), requestEpoch: snapshot.epoch },
       expectedGeneration: snapshot.generation, kind: p.kind, anchorOn: p.date, priorRun: old ? { runId: old.id, expectedRevision: old.revision } : null,
-      confirmRestart: !!old } }, () => void load());
+      confirmRestart: !!old } }, reloadAfter);
     if (old) p.confirm("Start a fresh review?", "The current run is abandoned. Earlier acknowledged task actions are not undone.", "Start fresh review", commit);
     else commit();
   };
-  const reviewed = (c: Candidate, extra?: () => void) => () => {
+  const reviewed = (c: Candidate, extra?: () => void) => (ack?: Ack) => {
     extra?.();
     afterAction.current = { index: ref.current.page?.candidates.findIndex(x => x.entityKind === c.entityKind && x.entityId === c.entityId) ?? -1,
       title: c.task?.title ?? c.project?.name ?? "item", from: ref.current.page };
-    void load();
+    reloadAfter(ack);
   };
   const act = (candidate: Candidate, action: ReviewAction, done = reviewed(candidate), source: { epoch: string; generation: number } | null = null, basis: ReviewPage | null = page): boolean => {
     if (!basis || p.frozen || (busy && !source)) return false;
@@ -121,7 +128,7 @@ export function Review(p: M3Props & { kind: ReviewKind; date: string; onClarify:
       }
     } catch (e) { return messages[safeError(e, false).code]; }
     if (!fresh || !basis) return messages.REVIEW_CANDIDATE_CHANGED;
-    const saved = act(fresh, { kind: "plan", change }, () => { setPlanner(null); p.onDirty(false); setMessage("Plan saved and review candidate acknowledged."); void load(); }, source, basis);
+    const saved = act(fresh, { kind: "plan", change }, ack => { setPlanner(null); p.onDirty(false); setMessage("Plan saved and review candidate acknowledged."); reloadAfter(ack); }, source, basis);
     return saved ? null : refreshing;
   };
   const defer = (c: Candidate) => {
@@ -135,7 +142,7 @@ export function Review(p: M3Props & { kind: ReviewKind; date: string; onClarify:
     const commit = () => p.onMutation({ command: "finish_review", request: { context: { operationId: crypto.randomUUID(), requestEpoch: page.epoch },
       expectedGeneration: page.generation, runId: page.run.id, expectedRevision: page.run.revision, confirmRemaining: page.remainingEntities > 0 } }, ack => {
         if (ack.effect.kind === "review") setMessage(`Review finished with ${ack.effect.remainingEntities} distinct items still left. Earlier acknowledged changes remain saved; skipped work was not changed.`);
-        void load();
+        reloadAfter(ack);
       });
     if (page.remainingEntities) p.confirm(`Finish with ${page.remainingEntities} items left to review?`, "This is a distinct count of entities with remaining categories, including skipped steps. No skipped task is changed or acknowledged.", "Finish with remaining items", commit);
     else commit();
@@ -162,7 +169,7 @@ export function Review(p: M3Props & { kind: ReviewKind; date: string; onClarify:
           p.onMutation({ command: "advance_review", request: {
             context: { operationId: crypto.randomUUID(), requestEpoch: page.epoch }, expectedGeneration: page.generation, runId: page.run.id,
             expectedRevision: page.run.revision, step,
-          } }, () => { setQuery(""); setSubmitted(""); void load(); });
+          } }, ack => { setQuery(""); setSubmitted(""); reloadAfter(ack); });
         }}>
         {step + 1}. {label} ({page.steps[step].remaining} remaining / {page.steps[step].total} total)</button>)}</nav>
       <h3 id="review-step-heading" tabIndex={-1}>{steps[page.step]}</h3>

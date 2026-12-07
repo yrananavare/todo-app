@@ -388,6 +388,22 @@ pub struct Dataset {
 }
 impl Dataset {
     pub fn validate(&self) -> Result<(), AppError> {
+        self.validate_with(None)
+    }
+    /// Validates a dataset derived from `before`, which already passed `validate`. A task identical to its predecessor
+    /// at the same position would yield the same per-task result, so it is not re-checked; everything that involves
+    /// more than one record (ids, order keys, references, plans, reviews) is still checked in full.
+    pub fn validate_against(&self, before: &Dataset) -> Result<(), AppError> {
+        let result = self.validate_with(Some(before));
+        #[cfg(test)]
+        assert_eq!(
+            result.is_ok(),
+            self.validate().is_ok(),
+            "incremental and full validation must agree"
+        );
+        result
+    }
+    fn validate_with(&self, before: Option<&Dataset>) -> Result<(), AppError> {
         for (entities, tag) in [(&self.projects, false), (&self.tags, true)] {
             let mut ids = HashSet::new();
             let mut keys = HashSet::new();
@@ -402,8 +418,10 @@ impl Dataset {
         let tags: HashSet<_> = self.tags.iter().map(|e| &e.id).collect();
         let mut ids = HashSet::new();
         let mut orders = HashSet::new();
-        for t in &self.tasks {
-            t.validate()?;
+        for (index, t) in self.tasks.iter().enumerate() {
+            if !before.is_some_and(|b| b.tasks.get(index) == Some(t)) {
+                t.validate()?;
+            }
             if !ids.insert(&t.id)
                 || !orders.insert(t.capture_order)
                 || t.project_id

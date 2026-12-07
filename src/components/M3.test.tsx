@@ -250,6 +250,22 @@ it("finds a review-embedded candidate on a later review page before saving the p
   expect(p.onMutation).toHaveBeenCalledWith(expect.objectContaining({ request: expect.objectContaining({ expectedEntityRevision: 3, signature: "c".repeat(64) }) }), expect.any(Function));
   expect(m3Api.review).toHaveBeenLastCalledWith(taskId, 0, "", "next-page");
 });
+it("reloads the review once per acknowledged change: the shared generation reloads it, a replay reloads explicitly", async () => {
+  vi.mocked(m3Api.day).mockResolvedValue({ ...snap, reviewRuns: [reviewRun] });
+  vi.mocked(m3Api.review).mockResolvedValue(reviewPage([reviewCandidate(taskId, "Only candidate")]));
+  let acknowledge!: (ack: Ack) => void;
+  const p = { ...props(), onMutation: vi.fn((_intent, done: (ack: Ack) => void) => { acknowledge = done; }) };
+  const view = render(<Review {...p} kind="weekly" date={date} onClarify={vi.fn()} onCapture={vi.fn()} onPause={vi.fn()} />);
+  await userEvent.click((await screen.findAllByRole("button", { name: "Keep / acknowledge" }))[0]);
+  const loaded = vi.mocked(m3Api.review).mock.calls.length;
+  await act(async () => acknowledge({ committedGeneration: 2, replayed: false } as Ack));
+  await act(async () => { await Promise.resolve(); });
+  expect(m3Api.review).toHaveBeenCalledTimes(loaded);
+  view.rerender(<Review {...p} generation={2} kind="weekly" date={date} onClarify={vi.fn()} onCapture={vi.fn()} onPause={vi.fn()} />);
+  await waitFor(() => expect(m3Api.review).toHaveBeenCalledTimes(loaded + 1));
+  await act(async () => acknowledge({ committedGeneration: 2, replayed: true } as Ack));
+  await waitFor(() => expect(m3Api.review).toHaveBeenCalledTimes(loaded + 2));
+});
 it("announces a review action and moves focus to the next candidate", async () => {
   const other = "33333333-3333-4333-8333-333333333333";
   vi.mocked(m3Api.day).mockResolvedValue({ ...snap, reviewRuns: [reviewRun] });

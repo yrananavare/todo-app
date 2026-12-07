@@ -23,14 +23,27 @@ pub(crate) fn recovery_root(path: &std::path::Path) -> Result<PathBuf, AppError>
     .to_path_buf())
 }
 
+/// A fully decoded and validated dataset for the retained connection. It is reused only while the dataset
+/// epoch, generation and SQLite's per-connection `data_version` are all unchanged, so an external commit or
+/// any dropped connection always falls back to a complete canonical re-read.
+pub(crate) struct DatasetCache {
+    pub(crate) epoch: String,
+    pub(crate) generation: i64,
+    pub(crate) data_version: i64,
+    pub(crate) data: std::sync::Arc<crate::model::Dataset>,
+}
+
 pub struct Storage {
     pub(crate) path: PathBuf,
     connection: Option<Connection>,
+    pub(crate) cache: Option<DatasetCache>,
     pub(crate) cursors: std::collections::HashMap<String, crate::query::Cursor>,
     pub(crate) imports: crate::backup::ImportState,
     pub(crate) unresolved_intent: Option<(String, String)>,
     #[cfg(test)]
     pub(crate) snapshot_reads: usize,
+    #[cfg(test)]
+    pub(crate) dataset_reads: usize,
 }
 
 impl Storage {
@@ -47,6 +60,7 @@ impl Storage {
     }
     pub(crate) fn invalidate(&mut self) {
         self.connection = None;
+        self.cache = None;
     }
 }
 
@@ -55,11 +69,14 @@ impl Storage {
         Self {
             path,
             connection: None,
+            cache: None,
             cursors: std::collections::HashMap::new(),
             imports: crate::backup::ImportState::default(),
             unresolved_intent: None,
             #[cfg(test)]
             snapshot_reads: 0,
+            #[cfg(test)]
+            dataset_reads: 0,
         }
     }
 
@@ -88,6 +105,7 @@ impl Storage {
         if self.connection.is_none() {
             let conn = self.open_connection()?;
             read_all(&conn)?;
+            self.cache = None;
             self.connection = Some(conn);
         }
         self.connection
@@ -113,12 +131,13 @@ impl Storage {
         } else {
             self.open_connection().and_then(|conn| {
                 let tasks = read_all(&conn)?;
+                self.cache = None;
                 self.connection = Some(conn);
                 Ok(tasks)
             })
         };
         if let Err(error) = result {
-            self.connection = None;
+            self.invalidate();
             return Err(self.decorate(error));
         }
         result
@@ -158,7 +177,7 @@ impl Storage {
                     error.write_outcome = WriteOutcome::NotCommitted;
                 }
                 // Reopen and validate on every failure; never retain a possibly unsafe connection.
-                self.connection = None;
+                self.invalidate();
                 Err(self.decorate(error))
             }
         }
@@ -264,6 +283,73 @@ fn rollback_error(conn: &Connection, mut error: AppError, commit_attempted: bool
         error.code = "SAVE_UNCONFIRMED";
     }
     error
+}
+
+#[cfg(test)]
+impl Storage {
+    /// Test-only access for fixtures that write behind the product write paths. It discards the cached dataset
+    /// first, because only the product write paths keep that cache coherent.
+    pub(crate) fn backdoor(&mut self) -> &mut Connection {
+        self.cache = None;
+        self.ensure_open().expect("test connection")
+    }
+}
+
+#[cfg(test)]
+pub(crate) static VERIFY_CACHE: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(true);
+
+/// Test builds prove after every cached commit that the retained dataset equals a fresh canonical read.
+#[cfg(test)]
+pub(crate) fn verify_cache(store: &mut Storage) {
+    if !VERIFY_CACHE.load(std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    let Some(cache) = store.cache.as_ref() else {
+        return;
+    };
+    let (epoch, generation, data) = (cache.epoch.clone(), cache.generation, cache.data.clone());
+    let conn = store
+        .ensure_open()
+        .expect("connection for cache verification");
+    assert_eq!(
+        crate::database::meta(conn).expect("dataset meta"),
+        (epoch, generation)
+    );
+    let fresh = crate::database::read_dataset(conn).expect("fresh read");
+    if fresh != *data {
+        let first = |name: &str, same: bool| {
+            if !same {
+                panic!("cached dataset differs from a fresh read in {name}")
+            }
+        };
+        first("projects", fresh.projects == data.projects);
+        first("tags", fresh.tags == data.tags);
+        if let Some((a, b)) = fresh.tasks.iter().zip(&data.tasks).find(|(a, b)| a != b) {
+            panic!("cached task differs from a fresh read:\nfresh {a:#?}\ncached {b:#?}");
+        }
+        first("task count", fresh.tasks.len() == data.tasks.len());
+        if let Some((a, b)) = fresh
+            .day_plans
+            .iter()
+            .zip(&data.day_plans)
+            .find(|(a, b)| a != b)
+        {
+            panic!("cached day plan differs from a fresh read:\nfresh {a:#?}\ncached {b:#?}");
+        }
+        first(
+            "day plan count",
+            fresh.day_plans.len() == data.day_plans.len(),
+        );
+        first("day plans", fresh.day_plans == data.day_plans);
+        first(
+            "planning settings",
+            fresh.planning_settings == data.planning_settings,
+        );
+        first("review runs", fresh.reviews.runs == data.reviews.runs);
+        first("review marks", fresh.reviews.marks == data.reviews.marks);
+        panic!("the cached dataset must equal a fresh canonical read after every commit");
+    }
 }
 
 #[cfg(test)]

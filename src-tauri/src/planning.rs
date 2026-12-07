@@ -268,14 +268,20 @@ pub fn change_plan(data: &mut Dataset, c: &PlanChange) -> Result<Effect, AppErro
                 changed,
             });
         } else {
-            data.day_plans.push(DayPlan {
-                date: vector.date.clone(),
-                budget_minutes: vector.budget_minutes,
-                entries: vector.entries.clone(),
-                created_at: now.clone(),
-                updated_at: now.clone(),
-                revision: 1,
-            });
+            // Plans stay in date order, exactly as a fresh database read returns them, because the committed
+            // dataset is retained and reused by the next command.
+            let at = data.day_plans.partition_point(|p| p.date < vector.date);
+            data.day_plans.insert(
+                at,
+                DayPlan {
+                    date: vector.date.clone(),
+                    budget_minutes: vector.budget_minutes,
+                    entries: vector.entries.clone(),
+                    created_at: now.clone(),
+                    updated_at: now.clone(),
+                    revision: 1,
+                },
+            );
             effects.push(PlanRevision {
                 date: vector.date.clone(),
                 revision: 1,
@@ -715,12 +721,12 @@ impl Storage {
     pub fn preview_day_plan(&mut self, r: PreviewPlanRequest) -> Result<DraftPreview, AppError> {
         check_date(&r.date)?;
         validate_id(&r.request_epoch)?;
-        let (mut data, epoch, generation) = self.snapshot()?;
+        let (before, epoch, generation) = self.snapshot_shared()?;
         if epoch != r.request_epoch {
             return Err(AppError::new("STALE_DATASET"));
         }
         check_generation(r.expected_generation, generation)?;
-        let before = data.clone();
+        let mut data = (*before).clone();
         change_plan(&mut data, &r.change)?;
         let plan = data
             .day_plans
@@ -740,7 +746,7 @@ impl Storage {
     pub fn get_day_plan(&mut self, r: DateRequest) -> Result<PlanningSnapshot, AppError> {
         check_date(&r.date)?;
         let today = today()?;
-        let (data, epoch, generation) = self.snapshot()?;
+        let (data, epoch, generation) = self.snapshot_shared()?;
         let mut result = snapshot(&data, epoch, generation, &r.date, &today);
         result.migration_disclosure = self.has_legacy_recovery();
         Ok(result)
@@ -755,7 +761,7 @@ impl Storage {
         let cursor = r.cursor.take();
         let hash = database::fingerprint("get_planning_overview", &r)?;
         let date = today()?;
-        let (data, epoch, generation) = self.snapshot()?;
+        let (data, epoch, generation) = self.snapshot_shared()?;
         let mut snap = snapshot(&data, epoch.clone(), generation, &r.date, &date);
         snap.migration_disclosure = self.has_legacy_recovery();
         let index = plan_index(&data);
@@ -1029,6 +1035,18 @@ pub fn read(conn: &Connection, data: &mut Dataset) -> Result<(), AppError> {
     })).map_err(AppError::sql)?;
     Ok(())
 }
+// Rows that change position are parked above every real position (inside the table's CHECK range) while a plan is
+// rewritten, so UNIQUE(plan_on, position) never sees two rows at one position mid-update.
+const PARKED_POSITION: i64 = 1 << 52;
+fn entry_positions(plan: &DayPlan) -> HashMap<&str, (usize, bool)> {
+    plan.entries
+        .iter()
+        .enumerate()
+        .map(|(i, e)| (e.task_id.as_str(), (i, e.focus)))
+        .collect()
+}
+// First write step: delete rows that leave a plan and park rows that change position. Rows that stay put, including
+// every row of a budget-only edit, are never touched, which keeps a typical save to a handful of changed pages.
 pub fn clear_changed_entries(
     conn: &Connection,
     before: &Dataset,
@@ -1040,9 +1058,30 @@ pub fn clear_changed_entries(
         .map(|p| (p.date.as_str(), p))
         .collect();
     for p in &before.day_plans {
-        if after_plans.get(p.date.as_str()).copied() != Some(p) {
+        let Some(next) = after_plans.get(p.date.as_str()).copied() else {
             conn.execute("DELETE FROM plan_entries WHERE plan_on=?1", [&p.date])
                 .map_err(AppError::sql)?;
+            continue;
+        };
+        if next.entries == p.entries {
+            continue;
+        }
+        let target = entry_positions(next);
+        for (position, e) in p.entries.iter().enumerate() {
+            match target.get(e.task_id.as_str()) {
+                None => {
+                    conn.execute("DELETE FROM plan_entries WHERE task_id=?1", [&e.task_id])
+                        .map_err(AppError::sql)?;
+                }
+                Some(&(new_position, _)) if new_position != position => {
+                    conn.execute(
+                        "UPDATE plan_entries SET position=?2 WHERE task_id=?1",
+                        params![e.task_id, PARKED_POSITION + position as i64],
+                    )
+                    .map_err(AppError::sql)?;
+                }
+                Some(_) => {}
+            }
         }
     }
     Ok(())
@@ -1061,17 +1100,36 @@ pub fn write(conn: &Connection, before: &Dataset, after: &Dataset) -> Result<(),
         .map(|p| (p.date.as_str(), p))
         .collect();
     for p in &after.day_plans {
-        if before_plans.get(p.date.as_str()).is_some_and(|v| *v == p) {
+        let previous = before_plans.get(p.date.as_str()).copied();
+        if previous.is_some_and(|v| v == p) {
             continue;
         }
         conn.execute("INSERT INTO day_plans VALUES(?1,?2,?3,?4,?5) ON CONFLICT(date) DO UPDATE SET budget_minutes=excluded.budget_minutes,created_at=excluded.created_at,updated_at=excluded.updated_at,revision=excluded.revision",
             params![p.date,p.budget_minutes,p.created_at,p.updated_at,p.revision]).map_err(AppError::sql)?;
+        if previous.is_some_and(|v| v.entries == p.entries) {
+            continue;
+        }
+        let old = previous.map(entry_positions).unwrap_or_default();
         for (position, e) in p.entries.iter().enumerate() {
-            conn.execute(
-                "INSERT INTO plan_entries VALUES(?1,?2,?3,?4)",
-                params![e.task_id, p.date, position as i64, e.focus],
-            )
-            .map_err(AppError::sql)?;
+            match old.get(e.task_id.as_str()) {
+                None => {
+                    conn.execute(
+                        "INSERT INTO plan_entries VALUES(?1,?2,?3,?4)",
+                        params![e.task_id, p.date, position as i64, e.focus],
+                    )
+                    .map_err(AppError::sql)?;
+                }
+                Some(&(old_position, old_focus))
+                    if old_position != position || old_focus != e.focus =>
+                {
+                    conn.execute(
+                        "UPDATE plan_entries SET position=?2, focus=?3 WHERE task_id=?1",
+                        params![e.task_id, position as i64, e.focus],
+                    )
+                    .map_err(AppError::sql)?;
+                }
+                Some(_) => {}
+            }
         }
     }
     let s = &after.planning_settings;

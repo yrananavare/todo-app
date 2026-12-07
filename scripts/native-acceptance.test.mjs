@@ -111,3 +111,28 @@ it.each([null, {}, { identity: "local.cue.desktop.acceptance.m2" }])(
     expect(mkdirSync).not.toHaveBeenCalled();
   },
 );
+
+it.each([[[]], [["bogus"]], [["measure", "measure"]]])(
+  "M3 harness rejects missing, unknown or duplicate extension phases %j before any inspection",
+  async phases => {
+    process.argv.push("--extend", "previous.json", ...(phases.length ? [phases.join(",")] : []));
+    await expect(import("./native-m3-acceptance.mjs")).rejects.toThrow("Usage: node scripts\\native-m3-acceptance.mjs");
+    expect(spawnSync).not.toHaveBeenCalled();
+    expect(spawn).not.toHaveBeenCalled();
+    expect(existsSync).not.toHaveBeenCalled();
+    expect(mkdirSync).not.toHaveBeenCalled();
+  },
+);
+
+it.each([null, {}, { identity: "local.cue.desktop.acceptance.m2" }])(
+  "M3 harness rejects malformed/wrong-identity extension evidence %j without preparing data",
+  async previous => {
+    process.argv.push("--extend", "previous.json", "measure");
+    vi.mocked(spawnSync).mockReturnValue({ status: 0, stdout: "Cue (Acceptance M3)", stderr: "" });
+    vi.mocked(readFileSync).mockReturnValue(JSON.stringify(previous));
+    await expect(import("./native-m3-acceptance.mjs")).rejects.toThrow("Extend requires successful evidence");
+    expect(existsSync).not.toHaveBeenCalled();
+    expect(spawn).not.toHaveBeenCalled();
+    expect(mkdirSync).not.toHaveBeenCalled();
+  },
+);

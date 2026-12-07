@@ -46,7 +46,7 @@ fn edit(s: &mut Storage, t: &TaskDetail, task: EditableTask) -> UpdateRequest {
 fn seed(s: &mut Storage, data: Dataset) {
     data.validate().unwrap();
     let before = s.snapshot().unwrap().0;
-    let conn = s.ensure_open().unwrap();
+    let conn = s.backdoor();
     database::transaction(conn, || database::write_diff(conn, &before, &data)).unwrap();
 }
 fn task(n: usize) -> TaskDetail {
@@ -691,9 +691,271 @@ fn progress_age_clamps_extreme_portable_timestamps_without_panicking() {
 }
 
 #[test]
+fn plan_saves_write_only_changed_entry_rows() {
+    let (_dir, mut s) = fixture();
+    let (a, b, c) = (
+        capture(&mut s, "A"),
+        capture(&mut s, "B"),
+        capture(&mut s, "C"),
+    );
+    let date = "2026-12-08";
+    let rows = |s: &mut Storage| -> Vec<(String, i64, i64, i64)> {
+        let conn = s.backdoor();
+        let mut statement = conn
+            .prepare("SELECT task_id,rowid,position,focus FROM plan_entries WHERE plan_on=?1 ORDER BY position")
+            .unwrap();
+        statement
+            .query_map([date], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    };
+    let request = save(
+        &mut s,
+        date,
+        vec![entry(&a, false), entry(&b, true)],
+        Some(60),
+    );
+    s.save_day_plan(request).unwrap();
+    let created = rows(&mut s);
+    assert_eq!(created.len(), 2);
+
+    let request = save(
+        &mut s,
+        date,
+        vec![entry(&a, false), entry(&b, true)],
+        Some(90),
+    );
+    s.save_day_plan(request).unwrap();
+    let plan = s
+        .get_day_plan(DateRequest { date: date.into() })
+        .unwrap()
+        .plan;
+    assert_eq!((plan.budget_minutes, plan.revision), (Some(90), Some(2)));
+    assert_eq!(
+        rows(&mut s),
+        created,
+        "a budget-only save must not rewrite the unchanged entries"
+    );
+
+    let request = save(
+        &mut s,
+        date,
+        vec![entry(&b, true), entry(&a, false)],
+        Some(90),
+    );
+    s.save_day_plan(request).unwrap();
+    let swapped = rows(&mut s);
+    assert_eq!(
+        swapped
+            .iter()
+            .map(|r| (r.0.as_str(), r.2, r.3))
+            .collect::<Vec<_>>(),
+        vec![(b.id.as_str(), 0, 1), (a.id.as_str(), 1, 0)]
+    );
+    assert!(
+        swapped
+            .iter()
+            .all(|r| created.iter().any(|o| o.0 == r.0 && o.1 == r.1)),
+        "a reorder moves the existing rows instead of recreating them"
+    );
+
+    let request = save(
+        &mut s,
+        date,
+        vec![entry(&b, true), entry(&c, false), entry(&a, true)],
+        Some(90),
+    );
+    s.save_day_plan(request).unwrap();
+    let inserted = rows(&mut s);
+    assert_eq!(inserted.len(), 3);
+    assert_eq!(
+        inserted[0].1, swapped[0].1,
+        "an untouched leading row is left alone"
+    );
+
+    let request = save(&mut s, date, vec![entry(&b, true)], Some(90));
+    s.save_day_plan(request).unwrap();
+    assert_eq!(rows(&mut s).len(), 1);
+    let plan = s
+        .get_day_plan(DateRequest { date: date.into() })
+        .unwrap()
+        .plan;
+    assert_eq!(
+        plan.entries
+            .iter()
+            .map(|e| e.task_id.as_str())
+            .collect::<Vec<_>>(),
+        vec![b.id.as_str()]
+    );
+}
+
+#[test]
+fn plans_created_out_of_date_order_stay_date_ordered_in_the_retained_dataset() {
+    // storage::verify_cache compares the retained dataset with a fresh read after every commit, and a fresh read
+    // returns plans ordered by date, so every creation order has to land in that order.
+    let dates = ["2026-12-08", "2026-12-09", "2026-12-10"];
+    for order in [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ] {
+        let (_dir, mut s) = fixture();
+        for index in order {
+            let task = capture(&mut s, &format!("Task {index}"));
+            let request = save(&mut s, dates[index], vec![entry(&task, false)], Some(60));
+            s.save_day_plan(request).unwrap();
+        }
+        let stored: Vec<String> = s
+            .backdoor()
+            .prepare("SELECT date FROM day_plans ORDER BY date")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(stored, dates, "creation order {order:?}");
+    }
+}
+
+#[test]
+fn randomized_plan_edits_keep_stored_rows_identical_to_the_dataset() {
+    use std::collections::BTreeMap;
+    // Every commit already proves the cached dataset equals a fresh database read (storage::verify_cache), so this
+    // only has to drive many valid edits and compare the service's view with an independent model.
+    let (_dir, mut s) = fixture();
+    let tasks: Vec<TaskDetail> = (0..14)
+        .map(|n| capture(&mut s, &format!("Task {n}")))
+        .collect();
+    let dates = ["2026-12-08", "2026-12-09", "2026-12-10"];
+    let mut model: BTreeMap<String, Vec<PlanEntry>> =
+        dates.iter().map(|d| (d.to_string(), vec![])).collect();
+    let mut seed: u64 = 0x9e37_79b9_7f4a_7c15;
+    let mut next = move |bound: usize| -> usize {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed % bound as u64) as usize
+    };
+    let mut kinds = [0usize; 6];
+    for step in 0..400usize {
+        let planned: HashSet<String> = model
+            .values()
+            .flatten()
+            .map(|e| e.task_id.clone())
+            .collect();
+        let free: Vec<&TaskDetail> = tasks.iter().filter(|t| !planned.contains(&t.id)).collect();
+        let date = dates[next(3)];
+        let mut entries = model[date].clone();
+        let budget = Some((step % 600) as i64);
+        let kind = next(6);
+        match kind {
+            0 if entries.len() >= 2 => {
+                let (i, j) = (next(entries.len()), next(entries.len()));
+                entries.swap(i, j);
+            }
+            1 if !free.is_empty() => {
+                let task = free[next(free.len())];
+                let at = next(entries.len() + 1);
+                entries.insert(at, entry(task, next(2) == 0));
+            }
+            2 if !entries.is_empty() => {
+                entries.remove(next(entries.len()));
+            }
+            3 if !entries.is_empty() => {
+                let i = next(entries.len());
+                entries[i].focus = !entries[i].focus;
+            }
+            4 => {}
+            5 => {
+                let sources: Vec<&str> = dates
+                    .iter()
+                    .copied()
+                    .filter(|d| !model[*d].is_empty())
+                    .collect();
+                if sources.is_empty() {
+                    continue;
+                }
+                let from = sources[next(sources.len())];
+                let others: Vec<&str> = dates.iter().copied().filter(|d| *d != from).collect();
+                let to = others[next(others.len())];
+                let mut source_entries = model[from].clone();
+                let moved = source_entries.remove(next(source_entries.len()));
+                let mut target_entries = model[to].clone();
+                target_entries.insert(next(target_entries.len() + 1), moved.clone());
+                let from_snapshot = s.get_day_plan(DateRequest { date: from.into() }).unwrap();
+                let to_snapshot = s.get_day_plan(DateRequest { date: to.into() }).unwrap();
+                s.save_day_plan(SavePlanRequest {
+                    operation_id: id(),
+                    request_epoch: to_snapshot.epoch.clone(),
+                    expected_generation: to_snapshot.generation,
+                    guards: vec![
+                        PlanGuard {
+                            date: to.into(),
+                            expected_revision: to_snapshot.plan.revision,
+                        },
+                        PlanGuard {
+                            date: from.into(),
+                            expected_revision: from_snapshot.plan.revision,
+                        },
+                    ],
+                    plans: vec![
+                        PlanVector {
+                            date: to.into(),
+                            entries: target_entries.clone(),
+                            budget_minutes: to_snapshot.plan.budget_minutes,
+                        },
+                        PlanVector {
+                            date: from.into(),
+                            entries: source_entries.clone(),
+                            budget_minutes: from_snapshot.plan.budget_minutes,
+                        },
+                    ],
+                    moves: vec![ReviewedMove {
+                        task_id: moved.task_id.clone(),
+                        from_date: from.into(),
+                        to_date: to.into(),
+                    }],
+                    activations: vec![],
+                })
+                .unwrap();
+                model.insert(to.into(), target_entries);
+                model.insert(from.into(), source_entries);
+                kinds[kind] += 1;
+                continue;
+            }
+            _ => continue,
+        }
+        let request = save(&mut s, date, entries.clone(), budget);
+        s.save_day_plan(request).unwrap();
+        model.insert(date.into(), entries);
+        kinds[kind] += 1;
+        for d in dates {
+            assert_eq!(
+                s.get_day_plan(DateRequest { date: d.into() })
+                    .unwrap()
+                    .plan
+                    .entries,
+                model[d],
+                "step {step}, date {d}"
+            );
+        }
+    }
+    assert!(
+        kinds.iter().all(|n| *n > 10),
+        "every edit kind must be exercised: {kinds:?}"
+    );
+}
+
+#[test]
 #[ignore = "bounded optimized M3 profiling; run explicitly with --release --ignored"]
 fn profile_m3_hot_paths_at_10k() {
-    use std::{collections::BTreeMap, hint::black_box, time::Instant};
+    use std::{collections::BTreeMap, hint::black_box, sync::atomic::Ordering, time::Instant};
+    // The per-commit cache equality proof would be timed here; the functional tests keep it on.
+    crate::storage::VERIFY_CACHE.store(false, Ordering::Relaxed);
     let (_dir, mut s) = fixture();
     let today_date = Local::now().date_naive();
     let stale = Local::now()
@@ -867,6 +1129,90 @@ fn profile_m3_hot_paths_at_10k() {
         "M3_PROFILE step={step} {}",
         serde_json::Value::Object(result)
     );
+    crate::storage::VERIFY_CACHE.store(true, Ordering::Relaxed);
+}
+
+#[test]
+fn dataset_cache_follows_commits_and_falls_back_for_foreign_writes_failures_and_imports() {
+    let (_dir, mut s) = fixture();
+    s.dataset_reads = 0;
+    let t = capture(&mut s, "Cached capture");
+    assert_eq!(
+        s.dataset_reads, 0,
+        "a commit installs its own validated result, so no read decodes the database again"
+    );
+    let cached = s.snapshot().unwrap().0;
+    assert_eq!(s.dataset_reads, 0);
+    assert!(
+        cached == database::read_dataset(s.backdoor()).unwrap(),
+        "the cache equals a fresh canonical read"
+    );
+
+    // Another connection's commit changes SQLite's data_version although the generation did not change.
+    let foreign = Connection::open(&s.path).unwrap();
+    foreign
+        .execute(
+            "UPDATE tasks SET title='Foreign title' WHERE id=?1",
+            [&t.id],
+        )
+        .unwrap();
+    let reads = s.dataset_reads;
+    assert_eq!(
+        s.detail(t.id.clone()).unwrap().task.task.title,
+        "Foreign title"
+    );
+    assert_eq!(s.dataset_reads, reads + 1);
+    s.detail(t.id.clone()).unwrap();
+    assert_eq!(
+        s.dataset_reads,
+        reads + 1,
+        "unchanged data is served from the cache"
+    );
+
+    // A replayed receipt changes nothing, so it keeps the cache.
+    let request = CreateRequest {
+        operation_id: id(),
+        request_epoch: s.catalog().unwrap().epoch,
+        title: "Replayed".into(),
+    };
+    s.create_v2(request.clone()).unwrap();
+    let reads = s.dataset_reads;
+    assert!(s.create_v2(request).unwrap().replayed);
+    assert!(s.cache.is_some());
+    assert_eq!(s.dataset_reads, reads);
+
+    // Any failed write drops the connection and the cache.
+    let wrong_epoch = CreateRequest {
+        operation_id: id(),
+        request_epoch: id(),
+        title: "Wrong epoch".into(),
+    };
+    assert_eq!(s.create_v2(wrong_epoch).unwrap_err().code, "STALE_DATASET");
+    assert!(s.cache.is_none());
+    let reads = s.dataset_reads;
+    let after_failure = s.snapshot().unwrap().0;
+    assert_eq!(s.dataset_reads, reads + 1);
+    assert!(after_failure == database::read_dataset(s.backdoor()).unwrap());
+
+    // A committed restore discards the cache instead of predicting the merged graph.
+    let mut incoming = s.snapshot().unwrap().0;
+    incoming.tasks[0].notes = "Restored notes".into();
+    let (_, p) = preview(
+        &mut s,
+        incoming,
+        Mode::Merge,
+        Resolutions {
+            tasks: vec![TaskResolution {
+                id: t.id.clone(),
+                choice: Choice::UseBackup,
+            }],
+            ..Default::default()
+        },
+    );
+    assert!(p.can_apply);
+    s.apply(apply(&p)).unwrap();
+    assert!(s.cache.is_none());
+    assert_eq!(s.detail(t.id).unwrap().task.task.notes, "Restored notes");
 }
 
 #[test]

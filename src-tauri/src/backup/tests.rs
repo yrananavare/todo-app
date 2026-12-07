@@ -299,7 +299,7 @@ fn profile_native_10k_hot_paths() {
         }
         data.tasks.push(t);
     }
-    let conn = s.ensure_open().unwrap();
+    let conn = s.backdoor();
     database::transaction(conn, || {
         database::write_diff(conn, &Dataset::default(), &data)
     })
@@ -590,7 +590,7 @@ fn native_due_windows_and_upcoming_ignore_incompatible_sorts() {
             }
             data.tasks.push(t);
         }
-        let conn = s.ensure_open().unwrap();
+        let conn = s.backdoor();
         database::transaction(conn, || {
             database::write_diff(conn, &Dataset::default(), &data)
         })
@@ -671,7 +671,7 @@ fn taxonomy_conflicts_expose_original_records_and_linked_task_impact() {
                 }
                 before.tasks.push(t);
             }
-            let conn = s.ensure_open().unwrap();
+            let conn = s.backdoor();
             database::transaction(conn, || {
                 database::write_diff(conn, &Dataset::default(), &before)
             })
@@ -937,7 +937,7 @@ fn positive_counter_exhaustion_is_atomic_but_unchanged_saves_are_allowed() {
         let (_tmp, mut s) = fixture();
         let (_, t) = capture(&mut s, "boundary");
         let mut before = s.snapshot().unwrap().0;
-        let conn = s.ensure_open().unwrap();
+        let conn = s.backdoor();
         if kind == "generation" {
             conn.execute("UPDATE dataset_meta SET generation=?1", [MAX_SAFE])
                 .unwrap();
@@ -1051,7 +1051,7 @@ fn every_sort_reaches_all_1001_records_exactly_once_and_midnight_expires_cursors
         };
         data.tasks.push(t);
     }
-    let conn = s.ensure_open().unwrap();
+    let conn = s.backdoor();
     database::transaction(conn, || {
         database::write_diff(conn, &Dataset::default(), &data)
     })
@@ -1403,7 +1403,7 @@ fn literal_unicode_search_views_filters_and_stable_pages() {
         );
         data.tasks.push(t);
     }
-    let conn = s.ensure_open().unwrap();
+    let conn = s.backdoor();
     database::transaction(conn, || {
         database::write_diff(conn, &Dataset::default(), &data)
     })

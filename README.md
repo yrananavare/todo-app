@@ -335,8 +335,26 @@ npm.cmd run native:m3-test-build
 node scripts\native-m3-acceptance.mjs src-tauri\target\acceptance-m3\release\cue.exe C:\CueEvidence\m3-run-1
 # Verify the same dataset after a rebuild without changing prior evidence:
 node scripts\native-m3-acceptance.mjs src-tauri\target\acceptance-m3\release\cue.exe C:\CueEvidence\m3-reopen-1 --reopen C:\CueEvidence\m3-run-1\native-m3-acceptance.json
+# Continue from that profile with the ARM64 closure phases (no new fixture is created):
+node scripts\native-m3-acceptance.mjs src-tauri\target\acceptance-m3\release\cue.exe C:\CueEvidence\m3-arm64-1 --extend C:\CueEvidence\m3-run-1\native-m3-acceptance.json lock,keyboard,daily,weekly
 ```
 
+`--extend <prior evidence JSON> <phase[,phase...]>` first proves that the profile
+still holds exactly the prior run's complete graph, then runs the named phases
+from [native-m3-arm64.mjs](scripts/native-m3-arm64.mjs): `measure` (trusted-input
+latency series, 100 samples after five warm-ups), `lock` (external SQLite write
+lock and denied journal creation while the packaged window saves or reads,
+checking painting, 100-ms pending feedback, one-commit retry), `keyboard`
+(Tab/Shift+Tab/Enter/Space/Escape/Ctrl+S journeys through planner, settings and
+review), `daily` and `weekly` (review journeys through the real UI, including
+restart and resume) and `replace-v1` (v1 Replace through the UI, then restoring
+the 10,000-task graph). Phases create only synthetic tasks and retire them, and
+inject faults from outside the app (a lock held by the harness; an ACL denial
+restored from the exactly captured descriptor), so no production fault API
+exists. Each phase mutates the profile, so restore the preserved profile before
+repeating a phase or chain it through the previous run's evidence file.
+`CUE_M3_SAMPLES`, `CUE_M3_WARMUPS` and `CUE_M3_ONLY=<series,...>` shorten a run
+while debugging; the evidence is then not a complete phase.
 Choose an unused evidence directory and an unused acceptance data root. Do not
 point the harness at a normal-use executable. It enables loopback inspection
 port 9433 only in the launched M3 test process, blocks external HTTP(S) during

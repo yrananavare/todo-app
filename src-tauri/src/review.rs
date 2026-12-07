@@ -881,7 +881,7 @@ impl Storage {
         let cursor = r.cursor.take();
         let hash = database::fingerprint("get_review", &r)?;
         let date = today()?;
-        let (data, epoch, generation) = self.snapshot()?;
+        let (data, epoch, generation) = self.snapshot_shared()?;
         let run = data
             .reviews
             .runs
@@ -951,7 +951,7 @@ impl Storage {
             epoch,
             generation,
             local_date: date,
-            settings: data.planning_settings,
+            settings: data.planning_settings.clone(),
             run,
             step: r.step,
             counts,

@@ -613,6 +613,12 @@ pub fn meta(conn: &Connection) -> Result<(String, i64), AppError> {
     }
     Ok((epoch, generation))
 }
+/// SQLite's per-connection change counter: it differs whenever another connection committed in the interim and
+/// is unchanged by this connection's own commits.
+pub fn data_version(conn: &Connection) -> Result<i64, AppError> {
+    conn.query_row("PRAGMA data_version", [], |r| r.get(0))
+        .map_err(AppError::sql)
+}
 fn validate_control(conn: &Connection) -> Result<(), AppError> {
     meta(conn)?;
     capture_high_water(conn)?;
@@ -811,8 +817,21 @@ fn read_dataset_version(conn: &Connection, version: i64) -> Result<Dataset, AppE
 }
 pub fn write_diff(conn: &Connection, before: &Dataset, after: &Dataset) -> Result<(), AppError> {
     crate::planning::clear_changed_entries(conn, before, after)?;
-    let tasks: BTreeMap<_, _> = after.tasks.iter().map(|t| (&t.id, t)).collect();
-    for old in &before.tasks {
+    // Tasks normally keep their position across a change, so only the positions that differ need id lookups.
+    let common = before.tasks.len().min(after.tasks.len());
+    let differs = |i: usize| before.tasks[i] != after.tasks[i];
+    let changed_before: Vec<&TaskDetail> = (0..common)
+        .filter(|&i| differs(i))
+        .map(|i| &before.tasks[i])
+        .chain(&before.tasks[common..])
+        .collect();
+    let changed_after: Vec<&TaskDetail> = (0..common)
+        .filter(|&i| differs(i))
+        .map(|i| &after.tasks[i])
+        .chain(&after.tasks[common..])
+        .collect();
+    let tasks: BTreeMap<_, _> = changed_after.iter().map(|t| (&t.id, *t)).collect();
+    for &old in &changed_before {
         if tasks.get(&old.id).is_none_or(|t| *t != old) {
             conn.execute("DELETE FROM task_tags WHERE task_id=?1", [&old.id])
                 .map_err(AppError::sql)?;
@@ -868,8 +887,8 @@ pub fn write_diff(conn: &Connection, before: &Dataset, after: &Dataset) -> Resul
                 params![e.id,e.name,name_key(&e.name),e.created_at,e.updated_at,e.revision]).map_err(AppError::sql)?;
         }
     }
-    let old: BTreeMap<_, _> = before.tasks.iter().map(|t| (&t.id, t)).collect();
-    for t in &after.tasks {
+    let old: BTreeMap<_, _> = changed_before.iter().map(|t| (&t.id, *t)).collect();
+    for &t in &changed_after {
         if old.get(&t.id).is_some_and(|v| *v == t) {
             continue;
         }
