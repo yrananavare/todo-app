@@ -1,11 +1,13 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { useState } from "react";
 import { beforeEach, expect, it, vi } from "vitest";
+import { Modal } from "./Modal";
 import { Planner, Today, type M3Props } from "./Planning";
 import { PlanningSettings } from "./PlanningSettings";
 import { Review } from "./Review";
 import { capacityText, m3Api, type PlanningSnapshot, type ReviewPage } from "../lib/m3";
-import { m2Api, type Page, type TaskSummary } from "../lib/m2";
+import { m2Api, type Ack, type Page, type TaskSummary } from "../lib/m2";
 import { planningFixture, taskM3 } from "../test/m3Fixtures";
 
 vi.mock("../lib/m2", async original => ({ ...await original<typeof import("../lib/m2")>(), m2Api: { query: vi.fn(), detail: vi.fn() } }));
@@ -82,7 +84,7 @@ it("an explicit Someday plan action stages activation but commits only with Save
     activations: [{ taskId, expectedTaskRevision: 1 }], plans: [{ date, budgetMinutes: null, entries: [{ taskId, focus: false }] }],
   }) }), expect.any(Function));
 });
-it("does not truncate a 101-entry plan when only the first 100 summaries are shown", async () => {
+const largePlan = () => {
   const rows = Array.from({ length: 101 }, (_, n) => ({ ...row, id: `00000000-0000-4000-8000-${(n + 1).toString().padStart(12, "0")}`, title: `Entry ${n + 1}`, captureOrder: n + 1 }));
   const full = { ...snap, plan: { ...snap.plan, entries: rows.map(t => ({ taskId: t.id, focus: false })), revision: 1, createdAt: now, updatedAt: now },
     capacity: { ...snap.capacity, entryCount: 101, knownMinutes: 4545 } };
@@ -91,6 +93,10 @@ it("does not truncate a 101-entry plan when only the first 100 summaries are sho
     tasks: section === "ready" ? cursor ? rows.slice(100) : rows.slice(0, 100) : [], total: section === "ready" ? 101 : 0,
     nextCursor: section === "ready" && !cursor ? taskId : null }));
   vi.mocked(m2Api.query).mockResolvedValue({ ...page, tasks: [], total: 0 });
+  return rows;
+};
+it("does not truncate a 101-entry plan when only the first 100 summaries are shown", async () => {
+  const rows = largePlan();
   const p = props(); render(<Planner {...p} date={date} onCancel={vi.fn()} />);
   await screen.findByText("Chosen work — complete ordered vector (101)");
   expect(screen.queryByText("Entry 101")).not.toBeInTheDocument();
@@ -102,6 +108,15 @@ it("does not truncate a 101-entry plan when only the first 100 summaries are sho
   expect(request.request.plans[0].entries[100].taskId).toBe(rows[100].id);
   await userEvent.click(screen.getByRole("button", { name: "Show next 1 chosen tasks" }));
   await screen.findByText("Entry 101");
+});
+it("keeps the moved row visible and focused when it crosses the 100-row display window", async () => {
+  largePlan();
+  render(<Planner {...props()} date={date} onCancel={vi.fn()} />);
+  await screen.findByText("Chosen work — complete ordered vector (101)");
+  await userEvent.click(screen.getByRole("button", { name: "Move down: Entry 100, position 100" }));
+  expect(screen.getByRole("status")).toHaveTextContent("Moved “Entry 100” to position 101 of 101. Not saved.");
+  expect(screen.getByText("Entry 101")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Move up: Entry 100, position 101" })).toHaveFocus();
 });
 it("Today attention stays separate and empty plans never auto-select deadlines", async () => {
   vi.mocked(m3Api.overview).mockImplementation(async (_date, section) => ({ ...snap, section,
@@ -145,7 +160,7 @@ it("frozen planner drafts block edits and mutations while preserving selectable 
   await waitFor(() => expect(screen.getByRole("button", { name: "Save plan" })).toBeEnabled());
   view.rerender(<Planner {...p} frozen date={date} onCancel={vi.fn()} />);
   expect(screen.getByRole("button", { name: "Save plan" })).toBeDisabled();
-  expect(screen.getByRole("button", { name: "Cancel plan" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Close planner" })).toBeDisabled();
   fireEvent.keyDown(document, { key: "s", ctrlKey: true }); expect(p.onMutation).not.toHaveBeenCalled();
 });
 it("auto-reloads a clean planner on background generation change and blocks focusing unavailable entries", async () => {
@@ -181,4 +196,148 @@ it("validates review follow-up dates client-side and links missing-next-action p
   await screen.findByText("Enter a real calendar date in YYYY-MM-DD format.");
   expect(p.onMutation).not.toHaveBeenCalled();
   expect(input).toHaveAttribute("aria-invalid", "true");
+});
+const reviewRun = { id: taskId, kind: "weekly" as const, anchorOn: date, step: 0, state: "open" as const, requestEpoch: epoch, startedAt: now, updatedAt: now, closedAt: null, revision: 1 };
+const reviewCandidate = (id: string, title: string, revision = 1, signature = "a".repeat(64)): ReviewPage["candidates"][number] => ({
+  entityKind: "task", entityId: id, revision, signature, task: { ...row, id, title, revision }, project: null,
+  reasons: [{ kind: "inbox", label: "Active Inbox task", date: null, ageDays: null, threshold: null, clockWarning: false }], changedSinceReviewed: false });
+const reviewPage = (candidates: ReviewPage["candidates"]): ReviewPage => {
+  const counts = { total: candidates.length, reviewed: 0, remaining: candidates.length };
+  const zero = { total: 0, reviewed: 0, remaining: 0 };
+  return { epoch, generation: 1, localDate: date, settings: snap.settings, run: reviewRun, step: 0, counts, acknowledgedEntities: 0,
+    planning: snap, steps: [counts, zero, zero, zero, zero, zero], remainingEntities: candidates.length, noLongerAvailable: 0,
+    total: candidates.length, nextCursor: null, candidates };
+};
+it("saves a review-embedded plan against the candidate's current revision and reports a changed review or vanished candidate", async () => {
+  const { subtaskCount: _, completedSubtaskCount: _completed, ...fields } = row;
+  vi.mocked(m2Api.detail).mockResolvedValue({ epoch, generation: 1, task: { ...fields, notes: "", subtasks: [] }, catalog: { epoch, generation: 1, projects: [], tags: [] } });
+  vi.mocked(m3Api.day).mockResolvedValue({ ...snap, reviewRuns: [reviewRun] });
+  vi.mocked(m3Api.review).mockResolvedValue(reviewPage([reviewCandidate(taskId, "Known effort")]));
+  const p = props(); render(<Review {...p} kind="weekly" date={date} onClarify={vi.fn()} onCapture={vi.fn()} onPause={vi.fn()} />);
+  await userEvent.click(await screen.findByRole("button", { name: "Plan deliberately" }));
+  await screen.findByText(/Chosen work — complete ordered vector \(1\)/);
+  vi.mocked(m3Api.review).mockResolvedValue({ ...reviewPage([reviewCandidate(taskId, "Known effort")]), generation: 2 });
+  await userEvent.click(screen.getByRole("button", { name: "Save plan" }));
+  await screen.findByText(/A plan changed while you were editing/);
+  vi.mocked(m3Api.review).mockResolvedValue({ ...reviewPage([reviewCandidate(taskId, "Known effort")]), step: 1, run: { ...reviewRun, step: 1 } });
+  await userEvent.click(screen.getByRole("button", { name: "Save plan" }));
+  await screen.findByText(/The review changed/);
+  expect(p.onMutation).not.toHaveBeenCalled();
+  vi.mocked(m3Api.review).mockResolvedValue(reviewPage([reviewCandidate(taskId, "Known effort", 2, "b".repeat(64))]));
+  await userEvent.click(screen.getByRole("button", { name: "Save plan" }));
+  await waitFor(() => expect(p.onMutation).toHaveBeenCalledTimes(1));
+  expect(p.onMutation).toHaveBeenCalledWith(expect.objectContaining({ command: "apply_review_action", request: expect.objectContaining({
+    entityId: taskId, expectedEntityRevision: 2, signature: "b".repeat(64), expectedGeneration: 1, action: expect.objectContaining({ kind: "plan" }) }) }), expect.any(Function));
+  vi.mocked(m3Api.review).mockResolvedValue(reviewPage([]));
+  await userEvent.click(screen.getByRole("button", { name: "Save plan" }));
+  await screen.findByText(/This item changed since review/);
+  expect(p.onMutation).toHaveBeenCalledTimes(1);
+  expect(screen.getByText(/Chosen work — complete ordered vector \(1\)/)).toBeInTheDocument();
+});
+it("finds a review-embedded candidate on a later review page before saving the plan", async () => {
+  const { subtaskCount: _, completedSubtaskCount: _completed, ...fields } = row;
+  vi.mocked(m2Api.detail).mockResolvedValue({ epoch, generation: 1, task: { ...fields, notes: "", subtasks: [] }, catalog: { epoch, generation: 1, projects: [], tags: [] } });
+  vi.mocked(m3Api.day).mockResolvedValue({ ...snap, reviewRuns: [reviewRun] });
+  vi.mocked(m3Api.review).mockResolvedValue(reviewPage([reviewCandidate(taskId, "Known effort")]));
+  const p = props(); render(<Review {...p} kind="weekly" date={date} onClarify={vi.fn()} onCapture={vi.fn()} onPause={vi.fn()} />);
+  await userEvent.click(await screen.findByRole("button", { name: "Plan deliberately" }));
+  await screen.findByText(/Chosen work — complete ordered vector \(1\)/);
+  vi.mocked(m3Api.review).mockReset()
+    .mockResolvedValueOnce({ ...reviewPage([]), nextCursor: "next-page" })
+    .mockResolvedValueOnce(reviewPage([reviewCandidate(taskId, "Known effort", 3, "c".repeat(64))]));
+  await userEvent.click(screen.getByRole("button", { name: "Save plan" }));
+  await waitFor(() => expect(p.onMutation).toHaveBeenCalledTimes(1));
+  expect(p.onMutation).toHaveBeenCalledWith(expect.objectContaining({ request: expect.objectContaining({ expectedEntityRevision: 3, signature: "c".repeat(64) }) }), expect.any(Function));
+  expect(m3Api.review).toHaveBeenLastCalledWith(taskId, 0, "", "next-page");
+});
+it("announces a review action and moves focus to the next candidate", async () => {
+  const other = "33333333-3333-4333-8333-333333333333";
+  vi.mocked(m3Api.day).mockResolvedValue({ ...snap, reviewRuns: [reviewRun] });
+  vi.mocked(m3Api.review).mockResolvedValueOnce(reviewPage([reviewCandidate(taskId, "First candidate"), reviewCandidate(other, "Second candidate")]))
+    .mockResolvedValue(reviewPage([reviewCandidate(other, "Second candidate")]));
+  const p = { ...props(), onMutation: vi.fn((_intent, done: (ack: Ack) => void) => done({} as Ack)) };
+  render(<Review {...p} kind="weekly" date={date} onClarify={vi.fn()} onCapture={vi.fn()} onPause={vi.fn()} />);
+  await userEvent.click((await screen.findAllByRole("button", { name: "Keep / acknowledge" }))[0]);
+  await waitFor(() => expect(screen.getByRole("heading", { name: "Second candidate" })).toHaveFocus());
+  expect(screen.getByRole("status")).toHaveTextContent("Reviewed “First candidate”. 1 remaining in this step.");
+});
+it("keeps focus on the moved item and announces reorder and removal in the draft plan", async () => {
+  const second: TaskSummary = { ...row, id: "33333333-3333-4333-8333-333333333333", title: "Second task", captureOrder: 2 };
+  const full: PlanningSnapshot = { ...snap, plan: { date, entries: [{ taskId, focus: false }, { taskId: second.id, focus: false }], budgetMinutes: null, revision: 1, createdAt: now, updatedAt: now },
+    capacity: { ...snap.capacity, entryCount: 2, knownMinutes: 90 } };
+  vi.mocked(m3Api.day).mockResolvedValue(full);
+  vi.mocked(m3Api.overview).mockImplementation(async (_date, section) => ({ ...full, section, tasks: section === "ready" ? [row, second] : [], total: section === "ready" ? 2 : 0, nextCursor: null }));
+  vi.mocked(m2Api.query).mockResolvedValue({ ...page, tasks: [], total: 0 });
+  render(<Planner {...props()} date={date} onCancel={vi.fn()} />);
+  const user = userEvent.setup();
+  await screen.findByText("Chosen work — complete ordered vector (2)");
+  await user.click(screen.getByRole("button", { name: /Move down: Known effort/ }));
+  expect(screen.getByRole("status")).toHaveTextContent("Moved “Known effort” to position 2 of 2. Not saved.");
+  expect(screen.getByRole("button", { name: /Move up: Known effort, position 2/ })).toHaveFocus();
+  await user.click(screen.getByRole("button", { name: /Remove from plan: Second task/ }));
+  expect(screen.getByRole("status")).toHaveTextContent("Removed “Second task” from the draft plan; 1 chosen. Not saved.");
+  expect(screen.getByRole("checkbox", { name: "Focus pick" })).toHaveFocus();
+});
+it("keeps the Already chosen picker button focusable and announces an added task without duplicating it", async () => {
+  render(<Planner {...props()} date={date} onCancel={vi.fn()} />);
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: "Add to plan" }));
+  const chosen = screen.getByRole("button", { name: "Already chosen" });
+  expect(chosen).toHaveAttribute("aria-disabled", "true");
+  expect(chosen).not.toBeDisabled();
+  expect(screen.getByRole("status")).toHaveTextContent("Added “Known effort” to the draft plan at position 1. Not saved.");
+  await user.click(chosen);
+  expect(screen.getByText("Chosen work — complete ordered vector (1)")).toBeInTheDocument();
+  expect(screen.getAllByText("Known effort").length).toBeGreaterThan(0);
+  expect(chosen).toHaveFocus();
+});
+it("returns focus to the picker button after a confirmed move once the busy planner re-enables it", async () => {
+  const source = { ...snap, plan: { date: "2026-12-06", entries: [{ taskId, focus: true }], budgetMinutes: 90, revision: 3, createdAt: now, updatedAt: now } };
+  vi.mocked(m2Api.query).mockResolvedValue({ ...page, tasks: [{ ...row, plannedOn: "2026-12-06", planRevision: 3 }] });
+  let release!: () => void;
+  vi.mocked(m3Api.day).mockImplementation(async d => {
+    if (d === date) return snap;
+    await new Promise<void>(resolve => { release = resolve; });
+    return source;
+  });
+  const base = props();
+  const Harness = () => {
+    const [dialog, setDialog] = useState<{ title: string; action: string; commit: () => void } | null>(null);
+    return <main><h1 tabIndex={-1}>Plan</h1>
+      <Planner {...base} date={date} onCancel={vi.fn()} confirm={(title, _body, action, commit) => setDialog({ title, action, commit: () => { setDialog(null); commit(); } })} />
+      {dialog && <Modal title={dialog.title} onCancel={() => setDialog(null)}><button data-safe-focus onClick={dialog.commit}>{dialog.action}</button></Modal>}</main>;
+  };
+  render(<Harness />);
+  const user = userEvent.setup();
+  const invoker = await screen.findByRole("button", { name: "Move from 2026-12-06" });
+  await user.click(invoker);
+  await user.click(await screen.findByRole("button", { name: "Move into draft" }));
+  expect(invoker).toBeDisabled();
+  expect(document.body).toHaveFocus();
+  await act(async () => release());
+  await waitFor(() => expect(invoker).toHaveFocus());
+  expect(screen.getByRole("status")).toHaveTextContent("Added “Known effort” to the draft plan at position 1. Not saved.");
+});
+it("shows a changed plan by task title and difference instead of raw JSON", async () => {
+  const p = props(); const view = render(<Planner {...p} date={date} onCancel={vi.fn()} />);
+  await userEvent.click(await screen.findByRole("button", { name: "Add to plan" }));
+  vi.mocked(m3Api.day).mockResolvedValue({ ...snap, generation: 2, plan: { date, entries: [{ taskId, focus: true }], budgetMinutes: 30, revision: 1, createdAt: now, updatedAt: now } });
+  view.rerender(<Planner {...p} generation={2} date={date} onCancel={vi.fn()} />);
+  const conflict = await screen.findByRole("region", { name: "Plan conflict" });
+  expect(within(conflict).getAllByText("Known effort").length).toBeGreaterThan(0);
+  expect(within(conflict).getByText("Capacity: 30 min → no capacity set")).toBeInTheDocument();
+  expect(within(conflict).getByText("No longer a focus pick: Known effort")).toBeInTheDocument();
+  expect(conflict.textContent).not.toMatch(/"taskId"|"entries"|[0-9a-f]{8}-[0-9a-f]{4}-/);
+});
+it("associates a settings validation error with the invalid field", async () => {
+  const p = props(); render(<PlanningSettings {...p} settings={snap.settings} epoch={epoch} onCancel={vi.fn()} />);
+  const input = screen.getByLabelText(/Focus target/);
+  fireEvent.change(input, { target: { value: "100" } });
+  await userEvent.click(screen.getByRole("button", { name: "Save planning settings" }));
+  expect(input).toHaveAttribute("aria-invalid", "true");
+  expect(input).toHaveAccessibleDescription(/Enter focus 1–99/);
+  expect(input).toHaveFocus();
+  fireEvent.change(input, { target: { value: "4" } });
+  expect(input).toHaveAttribute("aria-invalid", "false");
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 });

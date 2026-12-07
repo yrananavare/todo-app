@@ -1,4 +1,5 @@
 import { useEffect, useRef, type ReactNode } from "react";
+import { focusHeading, returnFocusTo, usable } from "../lib/focus";
 
 export function Modal({ title, children, onCancel }: { title: string; children: ReactNode; onCancel: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
@@ -9,8 +10,10 @@ export function Modal({ title, children, onCancel }: { title: string; children: 
     element?.querySelector<HTMLElement>("[data-safe-focus]")?.focus();
     return () => {
       element?.close();
-      if (previous instanceof HTMLElement && previous.isConnected && !previous.matches(":disabled")) previous.focus();
-      else document.querySelector<HTMLElement>("#task-title, h1")?.focus();
+      const invoker = previous instanceof HTMLElement && previous !== document.body && !previous.closest("[hidden]") ? previous : null;
+      if (usable(invoker)) invoker.focus();
+      else if (invoker) returnFocusTo(invoker);
+      else focusHeading();
     };
   }, []);
   return <dialog ref={dialog} aria-labelledby="modal-title" onCancel={event => { event.preventDefault(); onCancel(); }}>

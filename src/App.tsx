@@ -12,6 +12,7 @@ import {
   type Ack, type Catalog, type Context, type Detail, type EditableTask, type Group,
   type Mutation, type Page, type Query, type TaskDetail, type TaskSummary, type View,
 } from "./lib/m2";
+import { focusHeading, restoreFocus, trackFocus } from "./lib/focus";
 import { messages, safeError, type AppError } from "./lib/tasks";
 import { normalizeTitle, titleError } from "./lib/title";
 import { windowApi } from "./lib/window";
@@ -555,6 +556,18 @@ export default function App() {
   }, [model.busy, model.dialog, model.status]);
   const frozen = !!model.busy || !!acknowledged.current || !!model.pending?.unknown || !model.windowReady || !!model.windowError ||
     (!!model.error && hardStops.has(model.error.code));
+  useEffect(() => trackFocus(), []);
+  const wasFrozen = useRef(frozen);
+  useEffect(() => {
+    if (wasFrozen.current && !frozen && !model.dialog) restoreFocus();
+    wasFrozen.current = frozen;
+  }, [frozen]);
+  const shownScreen = useRef(model.screen);
+  useEffect(() => {
+    if (shownScreen.current === model.screen) return;
+    shownScreen.current = model.screen;
+    if (!document.activeElement || document.activeElement === document.body) focusHeading();
+  }, [model.screen]);
   const searchDisabled = (frozen && model.busy !== "load") || !!acknowledged.current || !!model.pending?.unknown ||
     !model.windowReady || !!model.windowError || (!!model.error && hardStops.has(model.error.code));
   const editorDirty = !!model.draft && !!model.detail && (

@@ -10,7 +10,7 @@ use crate::{
 use chrono::{DateTime, Local, NaiveDate};
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
 pub const TABLES: &[(&str, &str)] = &[
@@ -543,34 +543,43 @@ fn task_signature(
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
-fn candidates(
-    data: &Dataset,
+struct Entry<'a> {
+    kind: EntityKind,
+    id: String,
+    revision: i64,
+    task: Option<&'a TaskDetail>,
+    plan: Option<(&'a DayPlan, usize)>,
+    project: Option<NamedEntity>,
+    reasons: Vec<Reason>,
+}
+type PlanIndex<'a> = HashMap<&'a str, (&'a DayPlan, usize)>;
+// Candidate membership without signatures, summaries or ordering, so stats passes stay cheap at 10,000 tasks.
+fn entries<'a>(
+    data: &'a Dataset,
     run: &ReviewRun,
     step: usize,
     today: &str,
-) -> Result<Vec<Candidate>, AppError> {
+    index: &PlanIndex<'a>,
+) -> Result<Vec<Entry<'a>>, AppError> {
     let mut out = Vec::new();
-    let index = plan_index(data);
     if run.kind == ReviewKind::Weekly && step == 3 {
         for p in catalog(data)
             .projects
             .into_iter()
             .filter(|p| p.actionable_tasks == 0)
         {
-            let sig = signature(data, run, step, &EntityKind::Project, &p.id, today)?;
-            out.push(Candidate {
-                entity_kind: EntityKind::Project,
-                entity_id: p.id.clone(),
+            out.push(Entry {
+                kind: EntityKind::Project,
+                id: p.id.clone(),
                 revision: p.revision,
-                signature: hex(&sig),
                 task: None,
+                plan: None,
                 project: Some(p),
                 reasons: vec![reason(
                     "missing_next_action",
                     "No live actionable next action",
                     None,
                 )],
-                changed_since_reviewed: false,
             });
         }
     } else {
@@ -580,28 +589,63 @@ fn candidates(
             if reasons.is_empty() {
                 continue;
             }
-            let sig = task_signature(t, p, &reasons)?;
-            out.push(Candidate {
-                entity_kind: EntityKind::Task,
-                entity_id: t.id.clone(),
+            out.push(Entry {
+                kind: EntityKind::Task,
+                id: t.id.clone(),
                 revision: t.revision,
-                signature: hex(&sig),
-                task: Some(TaskSummary::with_plan(t, p.map(|(p, _)| p))),
+                task: Some(t),
+                plan: p,
                 project: None,
                 reasons,
-                changed_since_reviewed: false,
             });
         }
     }
+    Ok(out)
+}
+fn entry_signature(
+    data: &Dataset,
+    run: &ReviewRun,
+    step: usize,
+    e: &Entry,
+    today: &str,
+) -> Result<Vec<u8>, AppError> {
+    match e.task {
+        Some(t) => task_signature(t, e.plan, &e.reasons),
+        None => signature(data, run, step, &EntityKind::Project, &e.id, today),
+    }
+}
+fn materialize(
+    data: &Dataset,
+    run: &ReviewRun,
+    step: usize,
+    e: Entry,
+    changed: bool,
+    today: &str,
+) -> Result<Candidate, AppError> {
+    let sig = entry_signature(data, run, step, &e, today)?;
+    Ok(Candidate {
+        entity_kind: e.kind,
+        entity_id: e.id,
+        revision: e.revision,
+        signature: hex(&sig),
+        task: e
+            .task
+            .map(|t| TaskSummary::with_plan(t, e.plan.map(|(p, _)| p))),
+        project: e.project,
+        reasons: e.reasons,
+        changed_since_reviewed: changed,
+    })
+}
+fn sort_entries(list: &mut [(Entry, bool)], run: &ReviewRun, step: usize, index: &PlanIndex) {
     let position = |id: &str| index.get(id).map(|(_, pos)| *pos).unwrap_or(usize::MAX);
-    fn primary_date(c: &Candidate) -> Option<&str> {
-        c.reasons
+    fn primary_date<'e>(e: &'e Entry) -> Option<&'e str> {
+        e.reasons
             .iter()
             .filter(|r| r.kind != "clock")
             .filter_map(|r| r.date.as_deref())
             .min()
     }
-    out.sort_by(|a, b| {
+    list.sort_by(|(a, _), (b, _)| {
         let primary = match (&run.kind, step) {
             (ReviewKind::Weekly, 3) => {
                 let an = a
@@ -622,10 +666,10 @@ fn candidates(
                 ad.is_none()
                     .cmp(&bd.is_none())
                     .then(ad.cmp(&bd))
-                    .then(position(&a.entity_id).cmp(&position(&b.entity_id)))
+                    .then(position(&a.id).cmp(&position(&b.id)))
             }
             (ReviewKind::Daily, 2) | (ReviewKind::Weekly, 5) => {
-                position(&a.entity_id).cmp(&position(&b.entity_id))
+                position(&a.id).cmp(&position(&b.id))
             }
             _ => {
                 let ad = primary_date(a);
@@ -636,13 +680,11 @@ fn candidates(
         primary
             .then_with(|| {
                 b.task
-                    .as_ref()
                     .map(|t| t.capture_order)
-                    .cmp(&a.task.as_ref().map(|t| t.capture_order))
+                    .cmp(&a.task.map(|t| t.capture_order))
             })
-            .then(a.entity_id.cmp(&b.entity_id))
+            .then(a.id.cmp(&b.id))
     });
-    Ok(out)
 }
 #[derive(Clone, Debug, Serialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -659,20 +701,21 @@ fn remaining(
     let stats = review_stats(data, run, today, None)?;
     Ok((stats.steps, stats.remaining_entities))
 }
-struct QueueSnapshot {
+struct QueueSnapshot<'a> {
     steps: Vec<ReviewCounts>,
     remaining_entities: usize,
-    candidates: Vec<Candidate>,
+    candidates: Vec<(Entry<'a>, bool)>,
 }
-fn review_stats(
-    data: &Dataset,
+fn review_stats<'a>(
+    data: &'a Dataset,
     run: &ReviewRun,
     today: &str,
     selected: Option<usize>,
-) -> Result<QueueSnapshot, AppError> {
+) -> Result<QueueSnapshot<'a>, AppError> {
     let mut steps = Vec::new();
-    let mut remaining = BTreeSet::new();
+    let mut remaining = HashSet::new();
     let mut selected_candidates = Vec::new();
+    let index = plan_index(data);
     let marks: HashMap<_, _> = data
         .reviews
         .marks
@@ -685,32 +728,37 @@ fn review_stats(
                     m.entity_kind == EntityKind::Task,
                     m.entity_id.as_str(),
                 ),
-                hex(&m.signature),
+                m.signature.as_slice(),
             )
         })
         .collect();
     for step in 0..run.kind.steps() {
-        let list = candidates(data, run, step, today)?;
+        let list = entries(data, run, step, today, &index)?;
         let mut counts = ReviewCounts {
             total: list.len(),
             ..Default::default()
         };
-        for mut c in list {
-            let mark = marks.get(&(
-                step,
-                c.entity_kind == EntityKind::Task,
-                c.entity_id.as_str(),
-            ));
-            if mark.is_some_and(|sig| *sig == c.signature) {
+        let mut open = Vec::new();
+        for e in list {
+            let is_task = e.kind == EntityKind::Task;
+            let mark = marks.get(&(step, is_task, e.id.as_str())).copied();
+            let reviewed = match mark {
+                Some(sig) => entry_signature(data, run, step, &e, today)? == sig,
+                None => false,
+            };
+            if reviewed {
                 counts.reviewed += 1;
             } else {
                 counts.remaining += 1;
-                remaining.insert((c.entity_kind == EntityKind::Task, c.entity_id.clone()));
+                remaining.insert((is_task, e.id.clone()));
                 if selected == Some(step) {
-                    c.changed_since_reviewed = mark.is_some();
-                    selected_candidates.push(c);
+                    open.push((e, mark.is_some()));
                 }
             }
+        }
+        if selected == Some(step) {
+            sort_entries(&mut open, run, step, &index);
+            selected_candidates = open;
         }
         steps.push(counts);
     }
@@ -851,10 +899,10 @@ impl Storage {
         let mut list = Vec::new();
         let tasks: HashMap<_, _> = data.tasks.iter().map(|t| (t.id.as_str(), t)).collect();
         let projects: HashSet<_> = data.projects.iter().map(|p| p.id.as_str()).collect();
-        for c in stats.candidates {
+        for (c, changed) in stats.candidates {
             let matches = if key.is_empty() {
                 true
-            } else if let Some(t) = tasks.get(c.entity_id.as_str()) {
+            } else if let Some(t) = c.task {
                 name_key(&t.title).contains(&key) || name_key(&t.notes).contains(&key)
             } else {
                 c.project
@@ -862,7 +910,7 @@ impl Storage {
                     .is_some_and(|p| name_key(&p.name).contains(&key))
             };
             if matches {
-                list.push(c);
+                list.push((c, changed));
             }
         }
         let no_longer_available = data
@@ -881,7 +929,12 @@ impl Storage {
             .len();
         let offset = self.page_offset(cursor, &hash, &epoch, generation, &date)?;
         let total = list.len();
-        let candidates = list.into_iter().skip(offset).take(100).collect();
+        let candidates = list
+            .into_iter()
+            .skip(offset)
+            .take(100)
+            .map(|(e, changed)| materialize(&data, &run, r.step, e, changed, &date))
+            .collect::<Result<Vec<_>, _>>()?;
         let next_cursor =
             self.next_page(total, offset, hash, epoch.clone(), generation, date.clone());
         let mut planning = snapshot(&data, epoch.clone(), generation, &run.anchor_on, &date);
@@ -978,12 +1031,20 @@ impl Storage {
                 if run.step != r.step {
                     return Err(AppError::new("REVIEW_CONFLICT"));
                 }
-                let candidate = candidates(data, &run, r.step, &date)?
-                    .into_iter()
-                    .find(|c| c.entity_kind == r.entity_kind && c.entity_id == r.entity_id)
-                    .ok_or_else(|| AppError::new("REVIEW_CANDIDATE_CHANGED"))?;
-                if candidate.signature != r.signature
-                    || candidate.revision != r.expected_entity_revision
+                let (current_signature, current_revision) = {
+                    let index = plan_index(data);
+                    let list = entries(data, &run, r.step, &date, &index)?;
+                    let entry = list
+                        .iter()
+                        .find(|e| e.kind == r.entity_kind && e.id == r.entity_id)
+                        .ok_or_else(|| AppError::new("REVIEW_CANDIDATE_CHANGED"))?;
+                    (
+                        hex(&entry_signature(data, &run, r.step, entry, &date)?),
+                        entry.revision,
+                    )
+                };
+                if current_signature != r.signature
+                    || current_revision != r.expected_entity_revision
                 {
                     return Err(AppError::new("REVIEW_CANDIDATE_CHANGED"));
                 }

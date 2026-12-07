@@ -1,9 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import { validDate } from "../lib/m2";
-import { dailySteps, m3Api, weeklySteps, type Candidate, type PlanningSnapshot, type ReviewAction, type ReviewKind, type ReviewPage } from "../lib/m3";
+import { dailySteps, m3Api, weeklySteps, type Candidate, type PlanChange, type PlanningSnapshot, type ReviewAction, type ReviewKind, type ReviewPage } from "../lib/m3";
 import { messages, safeError, type AppError } from "../lib/tasks";
 import { Planner, PlanningSummary, TaskFacts, type M3Props } from "./Planning";
 export type ReviewEditing = { candidate: Candidate; page: ReviewPage };
+const localTime = (iso: string) => {
+  const time = new Date(iso);
+  return Number.isNaN(time.getTime()) ? iso : time.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+};
 export function Review(p: M3Props & { kind: ReviewKind; date: string; onClarify: (value: ReviewEditing) => void; onCapture: () => void; onPause: () => void; onOpenProject?: (projectId: string) => void }) {
   const [snapshot, setSnapshot] = useState<PlanningSnapshot | null>(null);
   const [page, setPage] = useState<ReviewPage | null>(null);
@@ -17,6 +21,8 @@ export function Review(p: M3Props & { kind: ReviewKind; date: string; onClarify:
   const [followError, setFollowError] = useState<Record<string, string>>({});
   const [message, setMessage] = useState("");
   const serial = useRef(0);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const afterAction = useRef<{ index: number; title: string; from: ReviewPage | null } | null>(null);
   const ref = useRef({ page, submitted }); ref.current = { page, submitted };
   const steps = p.kind === "daily" ? dailySteps : weeklySteps;
   const load = async (append = false) => {
@@ -43,6 +49,19 @@ export function Review(p: M3Props & { kind: ReviewKind; date: string; onClarify:
     return !!task && value !== (task.followUpOn ?? "");
   });
   useEffect(() => { if (!planner) p.onDirty(followDirty); }, [followDirty, planner]);
+  const hadPlanner = useRef(false);
+  useEffect(() => {
+    if (hadPlanner.current && !planner) heading.current?.focus();
+    hadPlanner.current = !!planner;
+  }, [planner]);
+  useEffect(() => {
+    const target = afterAction.current;
+    if (!target || !page || busy || page === target.from) return;
+    afterAction.current = null;
+    const next = page.candidates[Math.min(target.index, page.candidates.length - 1)];
+    setMessage(`Reviewed “${target.title}”. ${page.counts.remaining} remaining in this step.`);
+    document.getElementById(next ? `review-item-${next.entityKind}-${next.entityId}` : "review-step-heading")?.focus();
+  }, [page, busy]);
   useEffect(() => {
     const update = (timerOnly: boolean) => {
       if (p.frozen || busy || planner || followDirty || p.active === false || document.visibilityState !== "visible") return;
@@ -67,14 +86,43 @@ export function Review(p: M3Props & { kind: ReviewKind; date: string; onClarify:
     if (old) p.confirm("Start a fresh review?", "The current run is abandoned. Earlier acknowledged task actions are not undone.", "Start fresh review", commit);
     else commit();
   };
-  const act = (candidate: Candidate, action: ReviewAction, done = () => void load(), source: { epoch: string; generation: number } | null = null) => {
-    if (!page || disabled) return;
-    if (followDirty && !(action.kind === "defer" && action.choice === "follow_up")) return;
+  const reviewed = (c: Candidate, extra?: () => void) => () => {
+    extra?.();
+    afterAction.current = { index: ref.current.page?.candidates.findIndex(x => x.entityKind === c.entityKind && x.entityId === c.entityId) ?? -1,
+      title: c.task?.title ?? c.project?.name ?? "item", from: ref.current.page };
+    void load();
+  };
+  const act = (candidate: Candidate, action: ReviewAction, done = reviewed(candidate), source: { epoch: string; generation: number } | null = null, basis: ReviewPage | null = page): boolean => {
+    if (!basis || p.frozen || (busy && !source)) return false;
+    if (followDirty && !(action.kind === "defer" && action.choice === "follow_up")) return false;
     p.onMutation({ command: "apply_review_action", request: {
-      context: { operationId: crypto.randomUUID(), requestEpoch: source?.epoch ?? page.epoch }, expectedGeneration: source?.generation ?? page.generation,
-      runId: page.run.id, expectedRevision: page.run.revision, step: page.step,
+      context: { operationId: crypto.randomUUID(), requestEpoch: source?.epoch ?? basis.epoch }, expectedGeneration: source?.generation ?? basis.generation,
+      runId: basis.run.id, expectedRevision: basis.run.revision, step: basis.step,
       entityKind: candidate.entityKind, entityId: candidate.entityId, expectedEntityRevision: candidate.revision, signature: candidate.signature, action,
     } }, done);
+    return true;
+  };
+  const refreshing = "The review is still refreshing. Your plan draft is unchanged; choose Save plan again.";
+  // The planner can edit the candidate (for example its estimate), so act on its current revision and signature at the planner's own generation.
+  const submitPlanned = async (candidate: Candidate, change: PlanChange, source: PlanningSnapshot): Promise<string | null> => {
+    if (!page || p.frozen) return refreshing;
+    const { run, step } = page;
+    let basis: ReviewPage | null = null;
+    let fresh: Candidate | undefined;
+    try {
+      let next = await m3Api.review(run.id, step, "", null);
+      for (;;) {
+        if (next.epoch !== source.epoch || next.generation !== source.generation) return messages.PLAN_CONFLICT;
+        if (next.run.state !== "open" || next.run.step !== step) return messages.REVIEW_CONFLICT;
+        basis = next;
+        fresh = next.candidates.find(c => c.entityKind === candidate.entityKind && c.entityId === candidate.entityId);
+        if (fresh || !next.nextCursor) break;
+        next = await m3Api.review(run.id, step, "", next.nextCursor);
+      }
+    } catch (e) { return messages[safeError(e, false).code]; }
+    if (!fresh || !basis) return messages.REVIEW_CANDIDATE_CHANGED;
+    const saved = act(fresh, { kind: "plan", change }, () => { setPlanner(null); p.onDirty(false); setMessage("Plan saved and review candidate acknowledged."); void load(); }, source, basis);
+    return saved ? null : refreshing;
   };
   const defer = (c: Candidate) => {
     const t = c.task; if (!t) return;
@@ -93,9 +141,9 @@ export function Review(p: M3Props & { kind: ReviewKind; date: string; onClarify:
     else commit();
   };
   if (planner && page) return <Planner {...p} date={page.run.anchorOn} initialTaskId={planner.candidate?.entityId} onCancel={() => { setPlanner(null); p.onDirty(false); void load(); }}
-    submitPlan={planner.candidate ? (change, source) => act(planner.candidate!, { kind: "plan", change }, () => { setPlanner(null); p.onDirty(false); setMessage("Plan saved and review candidate acknowledged."); void load(); }, source) : undefined} />;
+    submitPlan={planner.candidate ? (change, source) => submitPlanned(planner.candidate!, change, source) : undefined} />;
   const finishStep = !!page && p.kind === "daily" && page.step === 3;
-  return <section aria-label={`${p.kind} review`} aria-busy={busy}><h2>{p.kind === "daily" ? "Daily review" : "Weekly review"}</h2>
+  return <section aria-label={`${p.kind} review`} aria-busy={busy}><h2 ref={heading} tabIndex={-1}>{p.kind === "daily" ? "Daily review" : "Weekly review"}</h2>
     <p>Each selected action saves immediately. Closing pauses this local checkpoint; cancelling later does not undo earlier saved actions.</p>
     <p role="status">{message}</p>
     {snapshot?.migrationDisclosure && <p className="notice">Earlier progress history was not recorded. Existing tasks use creation/completion dates until meaningful progress is explicitly recorded.</p>}
@@ -117,7 +165,7 @@ export function Review(p: M3Props & { kind: ReviewKind; date: string; onClarify:
           } }, () => { setQuery(""); setSubmitted(""); void load(); });
         }}>
         {step + 1}. {label} ({page.steps[step].remaining} remaining / {page.steps[step].total} total)</button>)}</nav>
-      <h3>{steps[page.step]}</h3>
+      <h3 id="review-step-heading" tabIndex={-1}>{steps[page.step]}</h3>
       {finishStep ? <p>Review the saved plan and remaining items below, then finish when ready.</p> :
         <p>{page.counts.total} current candidates; {page.counts.reviewed} reviewed; {page.counts.remaining} remaining before search.</p>}
       <p>{page.acknowledgedEntities} distinct entities have an acknowledged action in this run. Changed work can still need review again.</p>
@@ -129,13 +177,13 @@ export function Review(p: M3Props & { kind: ReviewKind; date: string; onClarify:
         <button type="button" disabled={disabled} onClick={() => { setQuery(""); setSubmitted(""); }}>Clear review search</button></form>}
       {!finishStep && page.candidates.length === 0 && <p>{submitted ? "No matches in this step." : "No remaining candidates in this step. Other steps may still need review."}</p>}
       <ul className="task-list">{page.candidates.map(c => <li className="task-row" key={`${c.entityKind}:${c.entityId}`}>
-        <h4><bdi>{c.task?.title ?? c.project?.name}</bdi></h4>
+        <h4 id={`review-item-${c.entityKind}-${c.entityId}`} tabIndex={-1}><bdi>{c.task?.title ?? c.project?.name}</bdi></h4>
         {c.changedSinceReviewed && <p className="warning-text">Changed since reviewed</p>}
         <ul>{c.reasons.map((r, i) => <li key={i}>{r.label}{r.date && ` · ${r.date}`}{r.clockWarning && " · Clock is earlier than the recorded progress date"}</li>)}</ul>
         {c.project && <p className="task-meta">{c.project.openTasks} open · {c.project.completedTasks} completed · {c.project.actionableTasks} actionable · {c.project.waitingTasks} waiting</p>}
         {c.task && <TaskFacts task={c.task} date={page.localDate} />}
-        {c.task && <p>Last progress: {c.task.lastProgressAt}. Last explicitly reviewed: {c.task.lastReviewedAt ?? "Not yet"}.</p>}
-        <fieldset className="actions" disabled={followDirty}><legend className="sr-only">Explicit review actions</legend>
+        {c.task && <p>Last progress: {localTime(c.task.lastProgressAt)}. Last explicitly reviewed: {c.task.lastReviewedAt ? localTime(c.task.lastReviewedAt) : "Not yet"}.</p>}
+        <fieldset className="actions" disabled={followDirty}><legend className="sr-only">Review actions for <bdi>{c.task?.title ?? c.project?.name}</bdi></legend>
           <button disabled={disabled} onClick={() => act(c, { kind: c.entityKind === "project" ? "review_project" : "keep" })}>Keep / acknowledge</button>
           {c.task ? <><button disabled={disabled} onClick={() => p.onClarify({ candidate: c, page })}>Clarify</button>
             <button disabled={disabled} onClick={() => act(c, { kind: "archive" })}>Archive</button>
@@ -162,9 +210,9 @@ export function Review(p: M3Props & { kind: ReviewKind; date: string; onClarify:
             return;
           }
           setFollowError(old => { const next = { ...old }; delete next[c.entityId]; return next; });
-          act(c, { kind: "defer", choice: "follow_up", followUpOn: raw || null }, () => {
-            setFollow(old => { const next = { ...old }; delete next[c.entityId]; return next; }); void load();
-          });
+          act(c, { kind: "defer", choice: "follow_up", followUpOn: raw || null }, reviewed(c, () => {
+            setFollow(old => { const next = { ...old }; delete next[c.entityId]; return next; });
+          }));
         }}>
           <label htmlFor={`follow-${c.entityId}`}>Change follow-up (YYYY-MM-DD, blank clears)</label>
           <input id={`follow-${c.entityId}`} inputMode="numeric" placeholder="YYYY-MM-DD" disabled={disabled}

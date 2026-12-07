@@ -6,7 +6,7 @@ use crate::{
     task::{timestamp, validate_id},
 };
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -40,6 +40,7 @@ pub enum PlanningConflict {
         incoming: Box<DayPlan>,
         local_capacity: Capacity,
         incoming_capacity: Capacity,
+        titles: BTreeMap<String, String>,
     },
     Settings {
         local: PlanningSettings,
@@ -122,27 +123,41 @@ pub fn merge_planning(
 ) -> Result<(), AppError> {
     let invalid = || AppError::new("IMPORT_RESOLUTION_INVALID");
     let mut used = HashSet::new();
+    let before_plans: HashMap<&str, &DayPlan> = before
+        .day_plans
+        .iter()
+        .map(|p| (p.date.as_str(), p))
+        .collect();
     if version == 1 {
         if !r.plans.is_empty() || r.settings.is_some() {
             return Err(invalid());
         }
     } else {
+        let incoming_dates: HashSet<&str> =
+            incoming.day_plans.iter().map(|p| p.date.as_str()).collect();
         for choice in &r.plans {
             check_date(&choice.date)?;
-            if !used.insert(choice.date.clone())
-                || !incoming.day_plans.iter().any(|p| p.date == choice.date)
-            {
+            if !used.insert(choice.date.clone()) || !incoming_dates.contains(choice.date.as_str()) {
                 return Err(invalid());
             }
         }
         used.clear();
+        let choices: HashMap<&str, &PlanResolution> =
+            r.plans.iter().map(|c| (c.date.as_str(), c)).collect();
+        let mut after_at: HashMap<String, usize> = after
+            .day_plans
+            .iter()
+            .enumerate()
+            .map(|(i, p)| (p.date.clone(), i))
+            .collect();
+        let before_tasks = task_index(before);
+        let incoming_tasks = task_index(incoming);
         for p in &incoming.day_plans {
-            if let Some(local) = before.day_plans.iter().find(|x| x.date == p.date) {
+            if let Some(&local) = before_plans.get(p.date.as_str()) {
                 if same_plan(local, p) {
                     continue;
                 }
-                let choice = r.plans.iter().find(|c| c.date == p.date);
-                let Some(choice) = choice else {
+                let Some(&choice) = choices.get(p.date.as_str()) else {
                     conflicts.push(conflict(
                         "plan",
                         &p.date,
@@ -151,8 +166,27 @@ pub fn merge_planning(
                         PlanningConflict::Plan {
                             local: Box::new(local.clone()),
                             incoming: Box::new(p.clone()),
-                            local_capacity: capacity(before, &local.entries, local.budget_minutes),
-                            incoming_capacity: capacity(incoming, &p.entries, p.budget_minutes),
+                            local_capacity: capacity_in(
+                                &before_tasks,
+                                &local.entries,
+                                local.budget_minutes,
+                            ),
+                            incoming_capacity: capacity_in(
+                                &incoming_tasks,
+                                &p.entries,
+                                p.budget_minutes,
+                            ),
+                            titles: local
+                                .entries
+                                .iter()
+                                .chain(&p.entries)
+                                .filter_map(|e| {
+                                    before_tasks
+                                        .get(e.task_id.as_str())
+                                        .or_else(|| incoming_tasks.get(e.task_id.as_str()))
+                                        .map(|t| (e.task_id.clone(), t.title.clone()))
+                                })
+                                .collect(),
                         },
                     ));
                     continue;
@@ -190,12 +224,10 @@ pub fn merge_planning(
                         }
                     }
                 };
-                *after
-                    .day_plans
-                    .iter_mut()
-                    .find(|v| v.date == p.date)
-                    .unwrap() = chosen;
+                let at = *after_at.get(p.date.as_str()).ok_or_else(invalid)?;
+                after.day_plans[at] = chosen;
             } else {
+                after_at.insert(p.date.clone(), after.day_plans.len());
                 after.day_plans.push(p.clone());
             }
         }
@@ -234,17 +266,20 @@ pub fn merge_planning(
         return Ok(());
     }
     let mut assigned: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for p in &after.day_plans {
-        let mut ids = HashSet::new();
-        for e in &p.entries {
-            validate_id(&e.task_id)?;
-            if !ids.insert(&e.task_id) || !after.tasks.iter().any(|t| t.id == e.task_id) {
-                return Err(invalid());
+    {
+        let known: HashSet<&str> = after.tasks.iter().map(|t| t.id.as_str()).collect();
+        for p in &after.day_plans {
+            let mut ids = HashSet::new();
+            for e in &p.entries {
+                validate_id(&e.task_id)?;
+                if !ids.insert(&e.task_id) || !known.contains(e.task_id.as_str()) {
+                    return Err(invalid());
+                }
+                assigned
+                    .entry(e.task_id.clone())
+                    .or_default()
+                    .push(p.date.clone());
             }
-            assigned
-                .entry(e.task_id.clone())
-                .or_default()
-                .push(p.date.clone());
         }
     }
     let mut needed = HashSet::new();
@@ -309,7 +344,7 @@ pub fn merge_planning(
     }
     let now = timestamp();
     for p in &mut after.day_plans {
-        if let Some(old) = before.day_plans.iter().find(|v| v.date == p.date) {
+        if let Some(&old) = before_plans.get(p.date.as_str()) {
             if same_plan(old, p) {
                 *p = old.clone();
             } else {
@@ -330,8 +365,18 @@ pub fn merge_planning(
 }
 pub fn changes(before: &Dataset, after: &Dataset) -> PlanningChanges {
     let mut out = PlanningChanges::default();
+    let before_plans: HashMap<&str, &DayPlan> = before
+        .day_plans
+        .iter()
+        .map(|p| (p.date.as_str(), p))
+        .collect();
+    let after_plans: HashMap<&str, &DayPlan> = after
+        .day_plans
+        .iter()
+        .map(|p| (p.date.as_str(), p))
+        .collect();
     for p in &after.day_plans {
-        match before.day_plans.iter().find(|v| v.date == p.date) {
+        match before_plans.get(p.date.as_str()) {
             None => out.plans.added += 1,
             Some(old) if same_plan(old, p) => out.plans.unchanged += 1,
             Some(_) => out.plans.updated += 1,
@@ -378,17 +423,15 @@ pub fn changes(before: &Dataset, after: &Dataset) -> PlanningChanges {
         .chain(&after.day_plans)
         .map(|p| p.date.clone())
         .collect();
+    let before_tasks = task_index(before);
+    let after_tasks = task_index(after);
     for date in dates {
-        let a = before
-            .day_plans
-            .iter()
-            .find(|p| p.date == date)
-            .map(|p| capacity(before, &p.entries, p.budget_minutes));
-        let b = after
-            .day_plans
-            .iter()
-            .find(|p| p.date == date)
-            .map(|p| capacity(after, &p.entries, p.budget_minutes));
+        let a = before_plans
+            .get(date.as_str())
+            .map(|p| capacity_in(&before_tasks, &p.entries, p.budget_minutes));
+        let b = after_plans
+            .get(date.as_str())
+            .map(|p| capacity_in(&after_tasks, &p.entries, p.budget_minutes));
         if a != b {
             out.capacities.push(CapacityChange {
                 date,

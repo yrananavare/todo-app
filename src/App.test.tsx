@@ -570,6 +570,15 @@ it("requires composite completion consent, and checklist removal stays staged", 
   await user.click(screen.getByRole("button", { name: "Discard changes" }));
   expect(m2Api.mutate).not.toHaveBeenCalled();
 });
+it("returns focus to the control that opened a confirmation rather than the capture field", async () => {
+  records[0].subtasks = [{ id: crypto.randomUUID(), title: "First child", completed: false }];
+  const { user } = await start();
+  const complete = screen.getByRole("button", { name: "Complete Already saved" });
+  await user.click(complete);
+  expect(screen.getByRole("dialog")).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Cancel" }));
+  await waitFor(() => expect(complete).toHaveFocus());
+});
 it("validates notes and date before sending an aggregate", async () => {
   const { user } = await start(); await open(user);
   fireEvent.change(screen.getByLabelText("Notes (plain text)"), { target: { value: "x".repeat(10001) } });

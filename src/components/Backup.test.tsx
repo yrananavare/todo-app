@@ -231,3 +231,26 @@ it("offers only valid assignment choices for Someday+In progress and allows retu
   await screen.findByRole("group", { name: "task: Deferred" });
   expect(m2Api.preview).toHaveBeenLastCalledWith(id, "merge", []);
 });
+
+it("compares a conflicting day plan by task title and difference, never as raw JSON or ids", async () => {
+  const [a, b] = ["22222222-2222-4222-8222-222222222222", "33333333-3333-4333-8333-333333333333"];
+  const stamp = "2026-12-06T12:00:00.000Z";
+  const capacity = { knownMinutes: 30, completedMinutes: 0, unknownCount: 0, unavailableCount: 0, entryCount: 1, focusCount: 0,
+    budgetMinutes: null, overMinutes: 0, unallocatedMinutes: null };
+  const plan = (entries: { taskId: string; focus: boolean }[], budgetMinutes: number | null) => ({ date: "2026-12-07", budgetMinutes, entries, createdAt: stamp, updatedAt: stamp, revision: 1 });
+  vi.mocked(m2Api.preview).mockResolvedValueOnce({ ...preview, applicable: false, conflicts: [
+    { kind: "plan", id: "2026-12-07", localId: null, name: "2026-12-07", reason: "Both plans changed", local: null, incoming: null,
+      planning: { kind: "plan", local: plan([{ taskId: a, focus: false }], null), incoming: plan([{ taskId: b, focus: true }, { taskId: a, focus: false }], 120),
+        localCapacity: capacity, incomingCapacity: { ...capacity, entryCount: 2, budgetMinutes: 120 }, titles: { [a]: "Write report", [b]: "Prepare slides" } } },
+  ] });
+  const p = mount();
+  await p.user.click(screen.getByRole("button", { name: "Choose backup" }));
+  const group = await screen.findByRole("group", { name: "plan: 2026-12-07" });
+  expect(within(group).getByText("Capacity: no capacity set → 120 min")).toBeInTheDocument();
+  expect(within(group).getByText("Added: Prepare slides")).toBeInTheDocument();
+  expect(within(group).getByRole("button", { name: "Remove reservation: Write report" })).toBeInTheDocument();
+  expect(within(group).getByRole("button", { name: "Add reservation: Prepare slides" })).toBeInTheDocument();
+  expect(group.textContent).not.toMatch(/"taskId"|"entries"|[0-9a-f]{8}-[0-9a-f]{4}-/);
+  await p.user.click(within(group).getByRole("button", { name: "Use backup plan" }));
+  expect(m2Api.preview).toHaveBeenLastCalledWith(id, "merge", [{ kind: "plan", id: "2026-12-07", choice: "backup" }]);
+});

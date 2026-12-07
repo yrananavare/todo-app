@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { m2Api, type Ack, type ImportPreview, type Mutation, type Recovery, type Resolution, type Selection, type TaskDetail } from "../lib/m2";
 import { messages, safeError, type AppError } from "../lib/tasks";
 import { capacityText, type Plan, type PlanVector } from "../lib/m3";
+import { PlanDifferences, PlanList } from "./PlanView";
 
 type Props = {
   frozen: boolean; generation: number;
@@ -168,12 +169,19 @@ export function Backup(p: Props) {
         {visibleConflicts.map(c => {
           if (c.planning) return <fieldset key={`${c.kind}-${c.id}`} disabled={disabled}>
             <legend>{c.kind}: <bdi>{c.name}</bdi></legend><p>{c.reason}</p>
-            <details open><summary>Compare planning consequences</summary><pre>{JSON.stringify(c.planning, null, 2)}</pre></details>
+            <details open><summary>Compare planning consequences</summary>
+              {c.planning.kind === "plan" && <><h4>Local plan</h4><PlanList plan={c.planning.local} titles={c.planning.titles} />
+                <h4>Backup plan</h4><PlanList plan={c.planning.incoming} titles={c.planning.titles} />
+                <PlanDifferences from={c.planning.local} to={c.planning.incoming} titles={c.planning.titles} label="Using the backup plan would change the local plan by" /></>}
+              {c.planning.kind === "settings" && <><p>Local: focus target {c.planning.local.focusTarget}, WIP {c.planning.local.wipLimit ?? "warning off"}, stale after {c.planning.local.staleAfterDays} days.</p>
+                <p>Backup: focus target {c.planning.incoming.focusTarget}, WIP {c.planning.incoming.wipLimit ?? "warning off"}, stale after {c.planning.incoming.staleAfterDays} days.</p></>}
+              {c.planning.kind === "assignment" && <p>{c.planning.dates.length > 0 ? `Reserved on ${c.planning.dates.join(" and ")}.` : "No reservation."} Work mode {c.planning.workMode}{c.planning.started ? ", started" : ""}.</p>}
+            </details>
             {c.planning.kind === "plan" && <><p>Local: {capacityText(c.planning.localCapacity)}</p><p>Backup: {capacityText(c.planning.incomingCapacity)}</p></>}
             {(c.kind === "plan" || c.kind === "settings") && <>
               <button onClick={() => { if (c.kind === "plan" || c.kind === "settings") resolve({ kind: c.kind, id: c.id, choice: "local" }); }}>Keep local {c.kind}</button>
               <button onClick={() => { if (c.kind === "plan" || c.kind === "settings") resolve({ kind: c.kind, id: c.id, choice: "backup" }); }}>Use backup {c.kind}</button></>}
-            {c.planning.kind === "plan" && <PlanConflictEditor local={c.planning.local} incoming={c.planning.incoming} disabled={disabled}
+            {c.planning.kind === "plan" && <PlanConflictEditor local={c.planning.local} incoming={c.planning.incoming} titles={c.planning.titles} disabled={disabled}
               onResolve={plan => resolve({ kind: "plan", id: c.id, choice: "edit", plan })} />}
             {c.planning.kind === "assignment" && <><p>{c.planning.dates.length > 0 ? "A task can have only one planned date. Choosing a date removes the losing reservations explicitly." : "This work mode conflicts with the selected task status."}</p>
               {c.planning.dates.map(date => <button key={date} onClick={() => resolve({ kind: "assignment", id: c.id, choice: "assignment", date, activate: c.planning?.kind === "assignment" && c.planning.workMode === "someday" })}>
@@ -262,24 +270,25 @@ export function Backup(p: Props) {
     </section>
   </section>;
 }
-function PlanConflictEditor({ local, incoming, disabled, onResolve }: {
-  local: Plan; incoming: Plan; disabled: boolean; onResolve: (plan: PlanVector) => void;
+function PlanConflictEditor({ local, incoming, titles, disabled, onResolve }: {
+  local: Plan; incoming: Plan; titles: Record<string, string>; disabled: boolean; onResolve: (plan: PlanVector) => void;
 }) {
   const [entries, setEntries] = useState(local.entries.map(e => ({ ...e })));
   const [budget, setBudget] = useState(local.budgetMinutes?.toString() ?? "");
   const [error, setError] = useState("");
+  const title = (taskId: string) => titles[taskId] ?? "Task not loaded";
   return <details><summary>Explicitly edit the resulting day plan</summary><form onSubmit={e => {
     e.preventDefault();
     if (budget !== "" && (!/^\d+$/.test(budget) || Number(budget) > 1440)) { setError("Capacity must be blank or 0–1,440 whole minutes."); return; }
     onResolve({ date: local.date, budgetMinutes: budget === "" ? null : Number(budget), entries });
   }}><label>Resulting capacity<input disabled={disabled} inputMode="numeric" value={budget} onChange={e => setBudget(e.target.value)} /></label>
-    <ol>{entries.map((entry, i) => <li key={entry.taskId}><bdi>{entry.taskId}</bdi><label><input disabled={disabled} type="checkbox" checked={entry.focus}
+    <ol>{entries.map((entry, i) => <li key={entry.taskId}><bdi>{title(entry.taskId)}</bdi><label><input disabled={disabled} type="checkbox" checked={entry.focus}
       onChange={e => setEntries(entries.map(v => v.taskId === entry.taskId ? { ...v, focus: e.target.checked } : v))} />Focus</label>
-      <button type="button" disabled={disabled || i === 0} onClick={() => { const next = [...entries]; [next[i - 1], next[i]] = [next[i], next[i - 1]]; setEntries(next); }}>Move up</button>
-      <button type="button" disabled={disabled || i === entries.length - 1} onClick={() => { const next = [...entries]; [next[i], next[i + 1]] = [next[i + 1], next[i]]; setEntries(next); }}>Move down</button>
-      <button type="button" disabled={disabled} onClick={() => setEntries(entries.filter(v => v.taskId !== entry.taskId))}>Remove reservation</button></li>)}</ol>
+      <button type="button" disabled={disabled || i === 0} aria-label={`Move up: ${title(entry.taskId)}`} onClick={() => { const next = [...entries]; [next[i - 1], next[i]] = [next[i], next[i - 1]]; setEntries(next); }}>Move up</button>
+      <button type="button" disabled={disabled || i === entries.length - 1} aria-label={`Move down: ${title(entry.taskId)}`} onClick={() => { const next = [...entries]; [next[i], next[i + 1]] = [next[i + 1], next[i]]; setEntries(next); }}>Move down</button>
+      <button type="button" disabled={disabled} aria-label={`Remove reservation: ${title(entry.taskId)}`} onClick={() => setEntries(entries.filter(v => v.taskId !== entry.taskId))}>Remove reservation</button></li>)}</ol>
     {[...local.entries, ...incoming.entries].filter((e, i, all) => all.findIndex(v => v.taskId === e.taskId) === i && !entries.some(v => v.taskId === e.taskId)).map(e =>
-      <button type="button" disabled={disabled} key={e.taskId} onClick={() => setEntries([...entries, e])}>Add reservation {e.taskId}</button>)}
+      <button type="button" disabled={disabled} key={e.taskId} onClick={() => setEntries([...entries, e])}>Add reservation: {title(e.taskId)}</button>)}
     {error && <p role="alert">{error}</p>}<button disabled={disabled}>Use this explicitly edited plan</button>
   </form></details>;
 }

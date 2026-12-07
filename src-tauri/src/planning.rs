@@ -9,7 +9,7 @@ use crate::{
 use chrono::Local;
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
 pub const TABLES: &[(&str, &str)] = &[
@@ -127,7 +127,7 @@ pub fn check_generation(expected: i64, actual: i64) -> Result<(), AppError> {
 }
 pub fn validate_graph(data: &Dataset) -> Result<(), AppError> {
     data.planning_settings.validate()?;
-    let tasks: BTreeMap<_, _> = data.tasks.iter().map(|t| (&t.id, t)).collect();
+    let tasks = task_index(data);
     let mut dates = HashSet::new();
     let mut assigned = HashSet::new();
     for p in &data.day_plans {
@@ -143,7 +143,7 @@ pub fn validate_graph(data: &Dataset) -> Result<(), AppError> {
         for e in &p.entries {
             validate_id(&e.task_id)?;
             let t = tasks
-                .get(&e.task_id)
+                .get(e.task_id.as_str())
                 .ok_or_else(|| AppError::new("REFERENCE_MISSING"))?;
             if !assigned.insert(&e.task_id) {
                 return Err(AppError::new("PLAN_ENTRY_DUPLICATE"));
@@ -249,6 +249,8 @@ pub fn change_plan(data: &mut Dataset, c: &PlanChange) -> Result<Effect, AppErro
     }
     let before = data.clone();
     let before_index = plan_index(&before);
+    let before_tasks: HashMap<&str, &TaskDetail> =
+        before.tasks.iter().map(|t| (t.id.as_str(), t)).collect();
     let now = timestamp();
     let mut effects = Vec::new();
     for vector in &c.plans {
@@ -294,10 +296,9 @@ pub fn change_plan(data: &mut Dataset, c: &PlanChange) -> Result<Effect, AppErro
             if !assigned.insert(e.task_id.clone()) {
                 return Err(AppError::new("PLAN_SOURCE_REQUIRED"));
             }
-            let t = before
-                .tasks
-                .iter()
-                .find(|t| t.id == e.task_id)
+            let t = before_tasks
+                .get(e.task_id.as_str())
+                .copied()
                 .ok_or_else(|| AppError::new("REFERENCE_MISSING"))?;
             let old = before_index.get(e.task_id.as_str()).map(|(p, _)| *p);
             if old.is_none_or(|old| old.date != p.date) {
@@ -511,8 +512,14 @@ pub struct Capacity {
     pub over_minutes: i64,
     pub unallocated_minutes: Option<i64>,
 }
+pub type TaskIndex<'a> = HashMap<&'a str, &'a TaskDetail>;
+pub fn task_index(data: &Dataset) -> TaskIndex<'_> {
+    data.tasks.iter().map(|t| (t.id.as_str(), t)).collect()
+}
 pub fn capacity(data: &Dataset, entries: &[PlanEntry], budget: Option<i64>) -> Capacity {
-    let tasks: BTreeMap<_, _> = data.tasks.iter().map(|t| (&t.id, t)).collect();
+    capacity_in(&task_index(data), entries, budget)
+}
+pub fn capacity_in(tasks: &TaskIndex, entries: &[PlanEntry], budget: Option<i64>) -> Capacity {
     let mut out = Capacity {
         known_minutes: 0,
         completed_minutes: 0,
@@ -525,7 +532,7 @@ pub fn capacity(data: &Dataset, entries: &[PlanEntry], budget: Option<i64>) -> C
         unallocated_minutes: None,
     };
     for e in entries {
-        if let Some(t) = tasks.get(&e.task_id) {
+        if let Some(t) = tasks.get(e.task_id.as_str()) {
             if let Some(n) = t.estimate_minutes {
                 out.known_minutes += n;
                 if t.status == Status::Done {
@@ -752,6 +759,8 @@ impl Storage {
         let mut snap = snapshot(&data, epoch.clone(), generation, &r.date, &date);
         snap.migration_disclosure = self.has_legacy_recovery();
         let index = plan_index(&data);
+        let key = name_key(&r.query);
+        let next_seven = crate::query::next_seven_on(&date);
         let mut tasks = Vec::new();
         for t in &data.tasks {
             let plan = index.get(t.id.as_str()).map(|(p, _)| *p);
@@ -779,7 +788,8 @@ impl Storage {
                     t,
                     &r.filters,
                     &date,
-                    &name_key(&r.query),
+                    &next_seven,
+                    &key,
                     plan.map(|p| p.date.as_str()),
                 )
             {
@@ -988,12 +998,17 @@ pub fn read(conn: &Connection, data: &mut Dataset) -> Result<(), AppError> {
             ))
         })
         .map_err(AppError::sql)?;
+    let at: HashMap<String, usize> = data
+        .day_plans
+        .iter()
+        .enumerate()
+        .map(|(i, p)| (p.date.clone(), i))
+        .collect();
     for row in rows {
         let (id, date, pos, focus) = row.map_err(AppError::sql)?;
-        let p = data
-            .day_plans
-            .iter_mut()
-            .find(|p| p.date == date)
+        let p = at
+            .get(&date)
+            .and_then(|i| data.day_plans.get_mut(*i))
             .ok_or_else(|| AppError::new("DATABASE_INVALID_DATA"))?;
         if pos != p.entries.len() as i64 || ![0, 1].contains(&focus) {
             return Err(AppError::new("DATABASE_INVALID_DATA"));
@@ -1019,8 +1034,13 @@ pub fn clear_changed_entries(
     before: &Dataset,
     after: &Dataset,
 ) -> Result<(), AppError> {
+    let after_plans: HashMap<&str, &DayPlan> = after
+        .day_plans
+        .iter()
+        .map(|p| (p.date.as_str(), p))
+        .collect();
     for p in &before.day_plans {
-        if after.day_plans.iter().find(|v| v.date == p.date) != Some(p) {
+        if after_plans.get(p.date.as_str()).copied() != Some(p) {
             conn.execute("DELETE FROM plan_entries WHERE plan_on=?1", [&p.date])
                 .map_err(AppError::sql)?;
         }
@@ -1028,14 +1048,20 @@ pub fn clear_changed_entries(
     Ok(())
 }
 pub fn write(conn: &Connection, before: &Dataset, after: &Dataset) -> Result<(), AppError> {
+    let after_dates: HashSet<&str> = after.day_plans.iter().map(|p| p.date.as_str()).collect();
     for p in &before.day_plans {
-        if !after.day_plans.iter().any(|v| v.date == p.date) {
+        if !after_dates.contains(p.date.as_str()) {
             conn.execute("DELETE FROM day_plans WHERE date=?1", [&p.date])
                 .map_err(AppError::sql)?;
         }
     }
+    let before_plans: HashMap<&str, &DayPlan> = before
+        .day_plans
+        .iter()
+        .map(|p| (p.date.as_str(), p))
+        .collect();
     for p in &after.day_plans {
-        if before.day_plans.iter().any(|v| v == p) {
+        if before_plans.get(p.date.as_str()).is_some_and(|v| *v == p) {
             continue;
         }
         conn.execute("INSERT INTO day_plans VALUES(?1,?2,?3,?4,?5) ON CONFLICT(date) DO UPDATE SET budget_minutes=excluded.budget_minutes,created_at=excluded.created_at,updated_at=excluded.updated_at,revision=excluded.revision",

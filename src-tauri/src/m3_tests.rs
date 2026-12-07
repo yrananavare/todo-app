@@ -678,6 +678,198 @@ fn stale_boundaries_review_keep_changed_marks_and_finish_counts_are_durable() {
 }
 
 #[test]
+fn progress_age_clamps_extreme_portable_timestamps_without_panicking() {
+    let (date, age, clock) = progress_age("0001-01-01T00:00:00.000Z", "2026-12-07").unwrap();
+    assert_eq!(date, "0001-01-01");
+    assert!(age > 700_000 && !clock);
+    let (date, age, clock) = progress_age("9999-12-31T23:59:59.999Z", "2026-12-07").unwrap();
+    assert_eq!(date, "9999-12-31");
+    assert_eq!(age, 0);
+    assert!(clock);
+    let (date, age, clock) = progress_age("0001-01-01T00:00:00.000Z", "0001-01-01").unwrap();
+    assert_eq!((date.as_str(), age, clock), ("0001-01-01", 0, false));
+}
+
+#[test]
+#[ignore = "bounded optimized M3 profiling; run explicitly with --release --ignored"]
+fn profile_m3_hot_paths_at_10k() {
+    use std::{collections::BTreeMap, hint::black_box, time::Instant};
+    let (_dir, mut s) = fixture();
+    let today_date = Local::now().date_naive();
+    let stale = Local::now()
+        .checked_sub_days(Days::new(30))
+        .unwrap()
+        .with_timezone(&Utc)
+        .to_rfc3339_opts(SecondsFormat::Millis, true);
+    let mut data = Dataset::default();
+    for n in 1..=10_000usize {
+        let mut t = task(n);
+        t.last_progress_at = stale.clone();
+        t.estimate_minutes = (n % 5 != 0).then_some(15 + (n % 4) as i64 * 15);
+        if n % 3 == 0 {
+            t.status = Status::Done;
+            t.completed_at = Some(timestamp());
+        }
+        data.tasks.push(t);
+    }
+    let open: Vec<usize> = (1..=10_000usize).filter(|n| n % 3 != 0).collect();
+    let dates: Vec<String> = (0..100u64)
+        .map(|i| {
+            today_date
+                .checked_sub_days(Days::new(30))
+                .unwrap()
+                .checked_add_days(Days::new(i))
+                .unwrap()
+                .format("%Y-%m-%d")
+                .to_string()
+        })
+        .collect();
+    for (i, date) in dates.iter().enumerate() {
+        let entries = open[i * 10..i * 10 + 10]
+            .iter()
+            .map(|n| PlanEntry {
+                task_id: data.tasks[n - 1].id.clone(),
+                focus: n % 10 == 1,
+            })
+            .collect();
+        data.day_plans.push(plan(date, entries, Some(480)));
+    }
+    let moving = data.tasks[open[0] - 1].id.clone();
+    seed(&mut s, data);
+    let mut metrics: BTreeMap<&str, Vec<f64>> = Default::default();
+    let (a, b) = (dates[0].clone(), dates[1].clone());
+    let run = start(&mut s, ReviewKind::Weekly);
+    let step = (0..6)
+        .find(|n| !read_review(&mut s, &run, *n).candidates.is_empty())
+        .unwrap_or(0);
+    for sample in 0..25 {
+        let mut measure = |name: &'static str, started: Instant| {
+            if sample >= 5 {
+                metrics
+                    .entry(name)
+                    .or_default()
+                    .push(started.elapsed().as_secs_f64() * 1000.0);
+            }
+        };
+        let started = Instant::now();
+        black_box(s.get_day_plan(DateRequest { date: a.clone() }).unwrap());
+        measure("getDayPlan", started);
+        let started = Instant::now();
+        black_box(
+            s.planning_overview(OverviewRequest {
+                date: a.clone(),
+                section: Section::Ready,
+                query: String::new(),
+                filters: Filters::default(),
+                cursor: None,
+            })
+            .unwrap(),
+        );
+        measure("planningOverviewReady", started);
+        let (first, second) = (
+            s.get_day_plan(DateRequest { date: a.clone() }).unwrap(),
+            s.get_day_plan(DateRequest { date: b.clone() }).unwrap(),
+        );
+        let (from, to) = if first.plan.entries.iter().any(|e| e.task_id == moving) {
+            (first, second)
+        } else {
+            (second, first)
+        };
+        let mut target = to.plan.entries.clone();
+        target.push(PlanEntry {
+            task_id: moving.clone(),
+            focus: false,
+        });
+        let change = PlanChange {
+            guards: vec![
+                PlanGuard {
+                    date: to.plan.date.clone(),
+                    expected_revision: to.plan.revision,
+                },
+                PlanGuard {
+                    date: from.plan.date.clone(),
+                    expected_revision: from.plan.revision,
+                },
+            ],
+            plans: vec![
+                PlanVector {
+                    date: to.plan.date.clone(),
+                    budget_minutes: to.plan.budget_minutes,
+                    entries: target,
+                },
+                PlanVector {
+                    date: from.plan.date.clone(),
+                    budget_minutes: from.plan.budget_minutes,
+                    entries: from
+                        .plan
+                        .entries
+                        .iter()
+                        .filter(|e| e.task_id != moving)
+                        .cloned()
+                        .collect(),
+                },
+            ],
+            moves: vec![ReviewedMove {
+                task_id: moving.clone(),
+                from_date: from.plan.date.clone(),
+                to_date: to.plan.date.clone(),
+            }],
+            activations: vec![],
+        };
+        let started = Instant::now();
+        black_box(
+            s.preview_day_plan(PreviewPlanRequest {
+                date: to.plan.date.clone(),
+                request_epoch: to.epoch.clone(),
+                expected_generation: to.generation,
+                change: change.clone(),
+            })
+            .unwrap(),
+        );
+        measure("previewDayPlanMove", started);
+        let started = Instant::now();
+        black_box(
+            s.save_day_plan(SavePlanRequest {
+                operation_id: id(),
+                request_epoch: to.epoch.clone(),
+                expected_generation: to.generation,
+                guards: change.guards,
+                plans: change.plans,
+                moves: change.moves,
+                activations: change.activations,
+            })
+            .unwrap(),
+        );
+        measure("saveDayPlanMove", started);
+        let started = Instant::now();
+        let page = read_review(&mut s, &run, step);
+        measure("getReviewStep", started);
+        let started = Instant::now();
+        black_box(
+            s.review_action(action(&page, &page.candidates[0], ReviewAction::Keep))
+                .unwrap(),
+        );
+        measure("reviewActionKeep", started);
+    }
+    let result: serde_json::Map<String, serde_json::Value> = metrics
+        .into_iter()
+        .map(|(name, mut samples)| {
+            samples.sort_by(f64::total_cmp);
+            (
+                name.into(),
+                serde_json::json!({
+                    "medianMs": samples[10], "p95Ms": samples[18], "samples": samples.len()
+                }),
+            )
+        })
+        .collect();
+    println!(
+        "M3_PROFILE step={step} {}",
+        serde_json::Value::Object(result)
+    );
+}
+
+#[test]
 fn review_action_and_checkpoint_roll_back_together_and_strict_defer_decodes() {
     let (_dir, mut s) = fixture();
     capture(&mut s, "Review me");
@@ -966,6 +1158,51 @@ fn merge_resolves_date_plans_cross_date_assignments_settings_and_someday_explici
     let after = s.snapshot().unwrap().0;
     assert_eq!(after.tasks[0].work_mode, WorkMode::Someday);
     assert!(assignment(&after, &t.id).is_none());
+}
+
+#[test]
+fn plan_conflicts_carry_titles_for_tasks_known_locally_or_only_in_the_backup() {
+    let (_dir, mut s) = fixture();
+    let (a, b) = (task(1), task(2));
+    let mut local = Dataset::default();
+    local
+        .day_plans
+        .push(plan("2026-12-07", vec![entry(&a, true)], Some(60)));
+    local.tasks.extend([a.clone(), b]);
+    seed(&mut s, local);
+    let mut incoming = s.snapshot().unwrap().0;
+    incoming
+        .tasks
+        .iter_mut()
+        .find(|t| t.id == a.id)
+        .unwrap()
+        .title = "Renamed in the backup".into();
+    let mut only_backup = task(3);
+    only_backup.title = "Only in the backup".into();
+    incoming.tasks.push(only_backup.clone());
+    incoming.day_plans = vec![plan(
+        "2026-12-07",
+        vec![entry(&only_backup, false), entry(&a, false)],
+        None,
+    )];
+    let keep_local_task = Resolutions {
+        tasks: vec![TaskResolution {
+            id: a.id.clone(),
+            choice: Choice::KeepLocal,
+        }],
+        ..Default::default()
+    };
+    let (_, p) = preview(&mut s, incoming, Mode::Merge, keep_local_task);
+    let conflict = p.conflicts.iter().find(|c| c.kind == "plan").unwrap();
+    let Some(PlanningConflict::Plan { titles, .. }) = &conflict.planning else {
+        panic!("a differing same-date plan must be a plan conflict");
+    };
+    assert_eq!(titles.len(), 2);
+    assert_eq!(titles.get(&a.id).map(String::as_str), Some("Task 1"));
+    assert_eq!(
+        titles.get(&only_backup.id).map(String::as_str),
+        Some("Only in the backup")
+    );
 }
 
 #[test]

@@ -667,7 +667,7 @@ async function nativeUiFlow(today, ids) {
   await click("Save plan");
   await waitFor("document.querySelector('.planner')?.getAttribute('aria-busy')==='false' && Array.from(document.querySelectorAll('.planner [role=status]')).some(e=>e.textContent.includes('Plan saved for'))");
   assert.equal((await ipc("get_day_plan", { date: today })).plan.budgetMinutes, 160);
-  await click("Cancel plan");
+  await click("Close planner");
   await view("Weekly review");
   await waitFor("document.querySelector('[aria-label=\"weekly review\"]')?.getAttribute('aria-busy')==='false' && document.querySelector('.review-steps')");
   await trustedClick(".review-steps button:nth-child(2)");
@@ -886,7 +886,7 @@ async function scaleAndRestoreFlow(today, before) {
   assert.equal(changed.plan.budgetMinutes, 301);
   assert.deepEqual(changed.plan.entries, original.plan.entries);
   await screenshot("large-plan.png");
-  await click("Cancel plan");
+  await click("Close planner");
   evidence.checks.nativeUiSavePreservesAll1001ReservationsBeyondVisiblePage = true;
   const historical = await ipc("get_operation_status", { requestEpoch: legacy.epoch, operationId: legacy.request.operationId });
   assert.equal(historical.status, "committed");

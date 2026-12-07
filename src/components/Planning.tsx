@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { m2Api, statusLabel, validDate, type Ack, type Mutation, type Query, type TaskSummary } from "../lib/m2";
 import { capacityText, emptyFilters, m3Api, type DraftPreview, type Overview, type PlanChange, type PlanningSnapshot, type PlanVector, type Section } from "../lib/m3";
 import { messages, safeError } from "../lib/tasks";
+import { PlanDifferences, PlanList, titlesOf } from "./PlanView";
 
 export type M3Props = {
   frozen: boolean; generation: number; active?: boolean; onDirty: (dirty: boolean) => void;
@@ -92,7 +93,7 @@ export function Today({ date, frozen, generation, onEdit, onPlan }: {
     {!page && <p>{busy ? "Loading your plan..." : "Plan not available."}</p>}
     {page?.plan.entries.length === 0 && <p>Nothing chosen for today. Your Inbox and overdue work are still available.</p>}
     {error && <div role="alert" className="notice warning"><p>{error} {page ? "Showing earlier results." : ""}</p><button disabled={busy || frozen} onClick={() => void load()}>Retry plan read</button></div>}
-    <div className="actions" aria-label="Today sections">{(Object.keys(labels) as Section[]).map(s =>
+    <div className="actions" role="group" aria-label="Today sections">{(Object.keys(labels) as Section[]).map(s =>
       <button key={s} disabled={frozen} aria-pressed={section === s} onClick={() => setSection(s)}>{labels[s]}</button>)}</div>
     <p>Carryovers, deadlines and follow-ups are separate attention lists. None is automatically selected for Today.</p>
     <form onSubmit={e => { e.preventDefault(); if (!composing) setSubmitted(query); }}>
@@ -119,7 +120,7 @@ export function Today({ date, frozen, generation, onEdit, onPlan }: {
   </section>;
 }
 
-export function Planner(p: M3Props & { date: string; initialTaskId?: string | null; onCancel: () => void; submitPlan?: (change: PlanChange, snapshot: PlanningSnapshot, done: () => void) => void }) {
+export function Planner(p: M3Props & { date: string; initialTaskId?: string | null; onCancel: () => void; submitPlan?: (change: PlanChange, snapshot: PlanningSnapshot) => Promise<string | null> }) {
   const [date, setDate] = useState(p.date);
   const [dateInput, setDateInput] = useState(p.date);
   const [base, setBase] = useState<PlanningSnapshot | null>(null);
@@ -145,6 +146,11 @@ export function Planner(p: M3Props & { date: string; initialTaskId?: string | nu
   const [previewError, setPreviewError] = useState("");
   const [nativeDate, setNativeDate] = useState("");
   const [dismissedDate, setDismissedDate] = useState("");
+  const [validation, setValidation] = useState<{ field: "plan-date" | "plan-budget"; message: string } | null>(null);
+  const [pickerError, setPickerError] = useState("");
+  const [pickerNonce, setPickerNonce] = useState(0);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const focusAfter = useRef<{ kind: "move"; taskId: string; direction: "up" | "down" } | { kind: "remove"; index: number } | null>(null);
   const serial = useRef(0), pickerSerial = useRef(0);
   const budgetValue = budget === "" ? null : Number(budget);
   const validBudget = budget === "" || (/^\d+$/.test(budget) && Number.isInteger(budgetValue) && budgetValue! <= 1440);
@@ -174,8 +180,20 @@ export function Planner(p: M3Props & { date: string; initialTaskId?: string | nu
     catch (e) { if (token === serial.current) { setBusy(false); setError(messages[safeError(e, false).code]); } }
   };
   useEffect(() => { void load(); return () => { serial.current++; pickerSerial.current++; }; }, [date]);
+  useEffect(() => { const active = document.activeElement; if (!active || active === document.body) heading.current?.focus(); }, []);
   useEffect(() => { p.onDirty(dirty); }, [dirty]);
   useEffect(() => { p.onEditDraft?.(); }, [draft, budget]);
+  useEffect(() => {
+    const target = focusAfter.current; focusAfter.current = null;
+    if (!target || !draft) return;
+    if (target.kind === "move") {
+      const same = document.getElementById(`plan-${target.direction}-${target.taskId}`) as HTMLButtonElement | null;
+      (same && !same.disabled ? same : document.getElementById(`plan-${target.direction === "up" ? "down" : "up"}-${target.taskId}`))?.focus();
+      return;
+    }
+    const rows = document.querySelectorAll<HTMLElement>(".plan-entries > li");
+    (rows[Math.min(target.index, rows.length - 1)]?.querySelector<HTMLElement>("button:not(:disabled), input:not(:disabled)") ?? document.getElementById("plan-chosen-heading"))?.focus();
+  }, [draft?.entries]);
   useEffect(() => {
     if (composing) return;
     const timer = window.setTimeout(() => setSubmitted(search), 150); return () => window.clearTimeout(timer);
@@ -186,11 +204,11 @@ export function Planner(p: M3Props & { date: string; initialTaskId?: string | nu
       const result = await m2Api.query({ ...queryBase, search: submitted, workModes: mode === "any" ? [] : [mode], cursor: append ? picker?.nextCursor ?? null : null });
       if (token !== pickerSerial.current) return;
       if (append && picker && (result.epoch !== picker.epoch || result.generation !== picker.generation || result.localDate !== picker.localDate)) { void loadPicker(); return; }
-      setPicker(append && picker ? { ...result, tasks: [...picker.tasks, ...result.tasks] } : result);
+      setPicker(append && picker ? { ...result, tasks: [...picker.tasks, ...result.tasks] } : result); setPickerError("");
       setDetails(old => ({ ...Object.fromEntries(result.tasks.map(t => [t.id, t])), ...old }));
-    } catch (e) { if (token === pickerSerial.current) setError(messages[safeError(e, false).code]); }
+    } catch (e) { if (token === pickerSerial.current) setPickerError(messages[safeError(e, false).code]); }
   };
-  useEffect(() => { if (base) void loadPicker(); return () => { pickerSerial.current++; }; }, [submitted, mode, base?.generation, p.generation]);
+  useEffect(() => { if (base) void loadPicker(); return () => { pickerSerial.current++; }; }, [submitted, mode, base?.generation, p.generation, pickerNonce]);
   useEffect(() => {
     const check = async () => {
       const state = ref.current;
@@ -238,10 +256,11 @@ export function Planner(p: M3Props & { date: string; initialTaskId?: string | nu
   const save = () => {
     const s = ref.current;
     if (!s.base || !s.draft || s.frozen || s.busy || latest) return;
-    if (!validBudget) { setError(messages.CAPACITY_INVALID); document.getElementById("plan-budget")?.focus(); return; }
+    if (!validBudget) { setValidation({ field: "plan-budget", message: messages.CAPACITY_INVALID }); document.getElementById("plan-budget")?.focus(); return; }
     const c = change(); if (!c) { setError(messages.PLAN_SOURCE_REQUIRED); return; }
-    const done = () => { setStatus(`Plan saved for ${s.base!.plan.date}${c.moves.length ? "; source plans updated atomically" : ""}.`); void load(); };
-    if (p.submitPlan) { p.submitPlan(c, s.base, done); return; }
+    const sourceDates = [...new Set(c.moves.map(m => m.fromDate))];
+    const done = () => { setStatus(`Plan saved for ${s.base!.plan.date}${sourceDates.length ? `; source ${sourceDates.length === 1 ? "plan" : "plans"} ${sourceDates.join(", ")} updated atomically` : ""}.`); void load(); };
+    if (p.submitPlan) { void p.submitPlan(c, s.base).then(failure => { if (failure) setError(failure); }, e => setError(messages[safeError(e, false).code])); return; }
     p.onMutation({ command: "save_day_plan", request: { context: { operationId: crypto.randomUUID(), requestEpoch: s.base.epoch }, expectedGeneration: s.base.generation, ...c } }, done);
   };
   const saveRef = useRef(save); saveRef.current = save;
@@ -283,6 +302,7 @@ export function Planner(p: M3Props & { date: string; initialTaskId?: string | nu
         }
         setDetails(old => ({ ...old, [task.id]: task }));
         setDraft(old => old && ({ ...old, entries: [...old.entries, { taskId: task.id, focus }] })); setBusy(false);
+        setStatus(`Added “${task.title}” to the draft plan at position ${draft.entries.length + 1}. Not saved.`);
       } catch (e) { setBusy(false); setError(messages[safeError(e, false).code]); }
     };
     if (task.plannedOn && task.plannedOn !== base.plan.date || task.workMode === "someday") p.confirm("Review plan consequences",
@@ -351,13 +371,19 @@ export function Planner(p: M3Props & { date: string; initialTaskId?: string | nu
   };
   const disabled = p.frozen || busy || initialBusy;
   const pendingChange = draft ? change() : null;
+  const titles = titlesOf({ ...details, ...(comparison?.details ?? {}) });
+  const proposedTarget = (v: PlanVector) => ({ ...v, budgetMinutes: validBudget ? budgetValue : v.budgetMinutes });
   return <section className="planner" aria-label="Plan day editor" aria-busy={busy}>
-    <h2>Plan day — {date}</h2>
+    <h2 ref={heading} tabIndex={-1}>Plan day — {date}</h2>
     {p.submitPlan && <p>This Save also acknowledges the selected review item. Include that item in the plan or explicitly remove its existing reservation; no unrelated task is silently acknowledged.</p>}
-    <form onSubmit={e => { e.preventDefault(); if (!validDate(dateInput)) { setError(messages.DATE_INVALID); return; }
+    <form onSubmit={e => { e.preventDefault(); if (!validDate(dateInput)) { setValidation({ field: "plan-date", message: messages.DATE_INVALID }); document.getElementById("plan-date")?.focus(); return; }
+      setValidation(null);
       const go = () => { setDate(dateInput); setStatus(""); };
       if (dirty) p.confirm("Discard this unsaved plan?", "Changing the date does not move tasks. Only saved plans persist.", "Discard and change date", go); else go();
-    }}><label htmlFor="plan-date">Planned date (not a deadline)</label><input id="plan-date" value={dateInput} disabled={disabled} onChange={e => setDateInput(e.target.value)} />
+    }}><label htmlFor="plan-date">Planned date (not a deadline)</label><input id="plan-date" value={dateInput} disabled={disabled}
+      aria-invalid={validation?.field === "plan-date"} aria-describedby={validation?.field === "plan-date" ? "plan-date-error" : undefined}
+      onChange={e => { setDateInput(e.target.value); setValidation(old => old?.field === "plan-date" ? null : old); }} />
+      {validation?.field === "plan-date" && <p id="plan-date-error" role="alert" className="field-error">{validation.message}</p>}
       <button disabled={disabled}>Review date</button></form>
     {dateInput !== date && <p className="notice warning">Date navigation has not been applied. This draft and Save still belong to {date}. Choose Review date to switch deliberately.</p>}
     {nativeDate && base && nativeDate !== base.localDate && dismissedDate !== nativeDate && <div className="notice warning">
@@ -374,11 +400,20 @@ export function Planner(p: M3Props & { date: string; initialTaskId?: string | nu
     {error && <div className="notice warning" role="alert"><p>{error} Your choices are still here.</p><button disabled={disabled} onClick={() => dirty ? void reconcile() : void load()}>Review fresh plan</button></div>}
     {latest && <section className="notice warning" aria-label="Plan conflict"><h3>The plan changed while you were editing.</h3>
       <p>Compare the current target and source plans, task eligibility, and your draft. There is no force overwrite.</p>
-      <details open><summary>Current saved plan</summary><pre>{JSON.stringify(latest.plan, null, 2)}</pre></details>
-      <details><summary>Your draft and reviewed sources</summary><pre>{JSON.stringify({ draft, sources: Object.values(sources).map(s => s.plan) }, null, 2)}</pre></details>
+      <details open><summary>Current saved plan</summary><PlanList plan={latest.plan} titles={titles} />
+        {draft && <PlanDifferences from={latest.plan} to={proposedTarget(draft)} titles={titles} label="Your draft would change the current saved plan by" />}</details>
+      <details><summary>Your draft and reviewed sources</summary>{draft && <PlanList plan={proposedTarget(draft)} titles={titles} />}
+        {Object.values(sources).map(s => <PlanList key={s.plan.date} plan={s.plan} titles={titles} />)}</details>
       <button disabled={disabled} onClick={() => void reconcile()}>Compare latest plans and task eligibility</button>
-      {comparison && <><details open><summary>Current source plans and task eligibility</summary><pre>{JSON.stringify({ sources: Object.values(comparison.sources).map(s => s.plan), tasks: Object.values(comparison.details), noLongerAvailable: comparison.missing }, null, 2)}</pre></details>
-        {comparison.missing.some(id => draft?.entries.some(e => e.taskId === id)) && <p>Remove the no-longer-available task IDs from this draft before reapplying. No missing record is silently dropped.</p>}
+      {comparison && <><details open><summary>Current source plans and task eligibility</summary>
+          {Object.values(comparison.sources).map(s => <PlanList key={s.plan.date} plan={s.plan} titles={titles} />)}
+          <h4>Your chosen tasks now</h4>
+          <ul>{draft?.entries.map(e => {
+            const t = comparison.details[e.taskId];
+            return <li key={e.taskId}>{t ? <><bdi>{t.title}</bdi><TaskFacts task={t} date={nativeDate || comparison.target.localDate} selectedDate={date} /></> :
+              <>No longer available: <bdi>{details[e.taskId]?.title ?? "unknown task"}</bdi></>}</li>;
+          })}</ul></details>
+        {comparison.missing.some(id => draft?.entries.some(e => e.taskId === id)) && <p>Remove the no-longer-available tasks from this draft before reapplying. No missing record is silently dropped.</p>}
         <button disabled={disabled || comparison.missing.some(id => draft?.entries.some(e => e.taskId === id))}
           onClick={() => p.confirm("Reapply reviewed draft?", "You have reviewed the current target, every source and task eligibility. Save remains explicit, with these exact versions.", "Use reviewed current plan versions", () => {
             setBase(comparison.target); setSources(comparison.sources); setDetails(old => ({ ...old, ...comparison.details })); setLatest(null); setComparison(null);
@@ -390,7 +425,10 @@ export function Planner(p: M3Props & { date: string; initialTaskId?: string | nu
     {draft && <form onSubmit={e => { e.preventDefault(); save(); }}>
       <p className="draft-state">{dirty ? "● Not saved" : "Saved plan loaded. An explicit no-change save is allowed."}</p>
       <label htmlFor="plan-budget">Full-day capacity in minutes (optional; zero is valid)</label>
-      <input id="plan-budget" inputMode="numeric" value={budget} disabled={disabled} aria-invalid={!validBudget} onChange={e => setBudget(e.target.value)} />
+      <input id="plan-budget" inputMode="numeric" value={budget} disabled={disabled} aria-invalid={!validBudget}
+        aria-describedby={validation?.field === "plan-budget" ? "plan-budget-error" : undefined}
+        onChange={e => { setBudget(e.target.value); setValidation(old => old?.field === "plan-budget" ? null : old); }} />
+      {validation?.field === "plan-budget" && <p id="plan-budget-error" role="alert" className="field-error">{validation.message}</p>}
       <p>Completed, waiting, archived and trashed reservations still count. Unknown effort is not zero. Saved totals above are not an assertion that an unsaved draft fits.</p>
       <section aria-label="Native draft preview" className="notice">
         {preview ? <><p>Draft: {capacityText(preview.capacity)}</p>
@@ -398,10 +436,22 @@ export function Planner(p: M3Props & { date: string; initialTaskId?: string | nu
           <p>{preview.capacity.completedMinutes} completed minutes and {preview.capacity.unavailableCount} unavailable reservations are included.</p></> :
           <p>{previewError ? `Draft preview unavailable: ${previewError} Choices are retained; Save revalidates the entire graph.` : "Waiting for native draft validation..."}</p>}
       </section>
-      <h3>Chosen work — complete ordered vector ({draft.entries.length})</h3>
+      <h3 id="plan-chosen-heading" tabIndex={-1}>Chosen work — complete ordered vector ({draft.entries.length})</h3>
       <ol className="plan-entries">{draft.entries.slice(0, visible).map((entry, index) => {
         const task = details[entry.taskId];
-        const move = (offset: number) => { const entries = [...draft.entries]; [entries[index], entries[index + offset]] = [entries[index + offset], entries[index]]; setDraft({ ...draft, entries }); };
+        const title = task?.title ?? "task";
+        const move = (offset: number) => {
+          const entries = [...draft.entries]; [entries[index], entries[index + offset]] = [entries[index + offset], entries[index]];
+          focusAfter.current = { kind: "move", taskId: entry.taskId, direction: offset < 0 ? "up" : "down" };
+          setStatus(`Moved “${title}” to position ${index + offset + 1} of ${entries.length}. Not saved.`);
+          if (index + offset >= visible) setVisible(index + offset + 1);
+          setDraft({ ...draft, entries });
+        };
+        const remove = () => {
+          focusAfter.current = { kind: "remove", index };
+          setStatus(`Removed “${title}” from the draft plan; ${draft.entries.length - 1} chosen. Not saved.`);
+          setDraft({ ...draft, entries: draft.entries.filter(e => e.taskId !== entry.taskId) });
+        };
         return <li key={entry.taskId}>
           <strong><bdi>{task?.title ?? entry.taskId}</bdi></strong>
           {task && <><TaskFacts task={task} date={nativeDate || base!.localDate} selectedDate={date} />
@@ -414,10 +464,10 @@ export function Planner(p: M3Props & { date: string; initialTaskId?: string | nu
               {cannotFocus && <p className="helper">Completed and unavailable reservations can be unfocused, reordered, or removed, not newly focused.</p>}</>;
           })()}
           <div className="actions">
-            <button type="button" disabled={disabled || index === 0} aria-label={`Move plan item ${index + 1} up`} onClick={() => move(-1)}>Move up</button>
-            <button type="button" disabled={disabled || index === draft.entries.length - 1} aria-label={`Move plan item ${index + 1} down`} onClick={() => move(1)}>Move down</button>
-            <button type="button" disabled={disabled} onClick={() => setDraft({ ...draft, entries: draft.entries.filter(e => e.taskId !== entry.taskId) })}>Remove from plan</button>
-            <button type="button" disabled={disabled} onClick={() => p.onEdit(entry.taskId)}>Edit task / estimate</button>
+            <button id={`plan-up-${entry.taskId}`} type="button" disabled={disabled || index === 0} aria-label={`Move up: ${title}, position ${index + 1}`} onClick={() => move(-1)}>Move up</button>
+            <button id={`plan-down-${entry.taskId}`} type="button" disabled={disabled || index === draft.entries.length - 1} aria-label={`Move down: ${title}, position ${index + 1}`} onClick={() => move(1)}>Move down</button>
+            <button type="button" disabled={disabled} aria-label={`Remove from plan: ${title}`} onClick={remove}>Remove from plan</button>
+            <button type="button" disabled={disabled} aria-label={`Edit task / estimate: ${title}`} onClick={() => p.onEdit(entry.taskId)}>Edit task / estimate</button>
           </div>
         </li>;
       })}</ol>
@@ -428,12 +478,13 @@ export function Planner(p: M3Props & { date: string; initialTaskId?: string | nu
         const capacity = preview?.capacities.find(c => c.date === source.plan.date)?.after ?? source.capacity;
         return <details key={source.plan.date}><summary>Reviewed source plan {source.plan.date} → target {date}</summary>
           <p>Before: {capacityText(source.capacity)}</p><p>{preview ? `After this atomic save: ${capacityText(capacity)}` : "Waiting for native source-plan preview."}</p>
-          <h4>Original complete source vector</h4><pre>{JSON.stringify(source.plan, null, 2)}</pre>
-          <h4>Proposed complete source vector</h4><pre>{JSON.stringify(proposed, null, 2)}</pre>
+          <h4>Original source plan</h4><PlanList plan={source.plan} titles={titles} />
+          {proposed && <><h4>Proposed source plan</h4><PlanList plan={proposed} titles={titles} />
+            <PlanDifferences from={source.plan} to={proposed} titles={titles} label="Changes to the source plan" /></>}
         </details>;
       })}
       <div className="actions"><button className="primary" disabled={disabled || !!latest} type="submit">Save plan</button>
-        <button type="button" disabled={disabled} onClick={cancel}>Cancel plan</button></div>
+        <button type="button" disabled={disabled} onClick={cancel}>{dirty ? "Cancel plan" : "Close planner"}</button></div>
     </form>}
     <p role="status">{status}</p>
     <section aria-label="Plan task picker"><h3>Choose work deliberately</h3>
@@ -446,10 +497,16 @@ export function Planner(p: M3Props & { date: string; initialTaskId?: string | nu
         <option value="any">All work modes</option><option value="active">Active</option><option value="waiting">Waiting</option><option value="someday">Someday</option></select>
       <button disabled={disabled} onClick={() => { setSearch(""); setSubmitted(""); setMode("any"); }}>Clear picker filters</button>
       <p>{picker?.total ?? "…"} matching tasks. Complete results are paged in blocks of 100.</p>
-      <ul className="task-list">{picker?.tasks.map(t => <li className="task-row" key={t.id}><bdi>{t.title}</bdi><TaskFacts task={t} date={picker.localDate} selectedDate={date} />
-        <button disabled={disabled || t.status === "done" || !!draft?.entries.some(e => e.taskId === t.id)} onClick={() => void add(t)}>
-          {draft?.entries.some(e => e.taskId === t.id) ? "Already chosen" : t.status === "done" ? "Completed — cannot newly add" : t.workMode === "someday" ? "Activate and add to plan" : t.plannedOn ? `Move from ${t.plannedOn}` : "Add to plan"}
-        </button></li>)}</ul>
+      {pickerError && <div className="notice warning" role="alert"><p>{pickerError} Your plan draft is unchanged.</p>
+        <button disabled={disabled} onClick={() => setPickerNonce(n => n + 1)}>Retry picker</button></div>}
+      <ul className="task-list">{picker?.tasks.map(t => {
+        const chosen = !!draft?.entries.some(e => e.taskId === t.id);
+        return <li className="task-row" key={t.id}><bdi>{t.title}</bdi><TaskFacts task={t} date={picker.localDate} selectedDate={date} />
+          <button disabled={disabled || t.status === "done"} aria-disabled={chosen || undefined} onClick={() => { if (!chosen) void add(t); }}>
+            {chosen ? "Already chosen" : t.status === "done" ? "Completed — cannot newly add" : t.workMode === "someday" ? "Activate and add to plan" :
+              t.plannedOn && t.plannedOn === base?.plan.date ? "Add back to plan" : t.plannedOn ? `Move from ${t.plannedOn}` : "Add to plan"}
+          </button></li>;
+      })}</ul>
       {picker?.nextCursor && <button disabled={disabled} onClick={() => void loadPicker(true)}>Load more picker tasks</button>}
     </section>
   </section>;

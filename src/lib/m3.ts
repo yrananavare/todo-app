@@ -126,7 +126,7 @@ export function m3Acknowledges(intent: M3Mutation, ack: Ack): boolean {
   }
 }
 export type PlanningConflict =
-  | { kind: "plan"; local: Plan; incoming: Plan; localCapacity: Capacity; incomingCapacity: Capacity }
+  | { kind: "plan"; local: Plan; incoming: Plan; localCapacity: Capacity; incomingCapacity: Capacity; titles: Record<string, string> }
   | { kind: "settings"; local: Settings; incoming: Settings }
   | { kind: "assignment"; dates: string[]; workMode: WorkMode; started: boolean };
 export type PlanningChanges = {
@@ -137,7 +137,8 @@ export type PlanningChanges = {
 };
 export function planningConflictValid(x: unknown): x is PlanningConflict {
   if (!object(x)) return false;
-  if (x.kind === "plan") return planValid(x.local) && planValid(x.incoming) && x.local.revision !== null && x.incoming.revision !== null && capacityValid(x.localCapacity) && capacityValid(x.incomingCapacity);
+  if (x.kind === "plan") return planValid(x.local) && planValid(x.incoming) && x.local.revision !== null && x.incoming.revision !== null && capacityValid(x.localCapacity) && capacityValid(x.incomingCapacity) &&
+    object(x.titles) && Object.entries(x.titles).every(([key, title]) => id(key) && typeof title === "string");
   if (x.kind === "settings") return settingsValid(x.local) && settingsValid(x.incoming);
   return x.kind === "assignment" && array(x.dates, validDate) && new Set(x.dates).size === x.dates.length && oneOf(x.workMode, ["active", "waiting", "someday"]) && typeof x.started === "boolean";
 }

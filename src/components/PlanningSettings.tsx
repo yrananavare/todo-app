@@ -8,14 +8,16 @@ export function PlanningSettings(p: M3Props & { settings: Settings; epoch: strin
   const [wip, setWip] = useState(p.settings.wipLimit?.toString() ?? "");
   const [stale, setStale] = useState(String(p.settings.staleAfterDays));
   const [error, setError] = useState("");
+  const [invalidField, setInvalidField] = useState<string | null>(null);
   const [message, setMessage] = useState("");
   const [saved, setSaved] = useState(false);
   const dirty = focus !== String(base.settings.focusTarget) || wip !== (base.settings.wipLimit?.toString() ?? "") || stale !== String(base.settings.staleAfterDays);
   const conflict = p.generation !== base.generation || p.epoch !== base.epoch;
   const reset = () => {
     setBase({ settings: p.settings, epoch: p.epoch, generation: p.generation });
-    setFocus(String(p.settings.focusTarget)); setWip(p.settings.wipLimit?.toString() ?? ""); setStale(String(p.settings.staleAfterDays)); setError(""); p.onDirty(false);
+    setFocus(String(p.settings.focusTarget)); setWip(p.settings.wipLimit?.toString() ?? ""); setStale(String(p.settings.staleAfterDays)); setError(""); setInvalidField(null); p.onDirty(false);
   };
+  const edit = (set: (value: string) => void) => (e: { target: { value: string } }) => { set(e.target.value); setError(""); setInvalidField(null); };
   useEffect(() => { p.onDirty(dirty); }, [dirty]);
   useEffect(() => { p.onEditDraft?.(); }, [focus, wip, stale]);
   useEffect(() => { if (!dirty || saved) { reset(); setSaved(false); } }, [p.generation, p.epoch, saved]);
@@ -23,7 +25,7 @@ export function PlanningSettings(p: M3Props & { settings: Settings; epoch: strin
     if (p.frozen || conflict) return;
     const range = (s: string, min: number, max: number) => /^\d+$/.test(s) && Number.isInteger(Number(s)) && Number(s) >= min && Number(s) <= max;
     const invalid = !range(focus, 1, 99) ? "settings-focus" : wip !== "" && !range(wip, 1, 99) ? "settings-wip" : !range(stale, 0, 3650) ? "settings-stale" : null;
-    if (invalid) { setError("Enter focus 1–99, optional WIP 1–99, and stale days 0–3,650. Zero stale days turns highlighting off."); document.getElementById(invalid)?.focus(); return; }
+    if (invalid) { setInvalidField(invalid); setError("Enter focus 1–99, optional WIP 1–99, and stale days 0–3,650. Zero stale days turns highlighting off."); document.getElementById(invalid)?.focus(); return; }
     p.onMutation({ command: "save_planning_settings", request: { context: { operationId: crypto.randomUUID(), requestEpoch: base.epoch },
       expectedGeneration: base.generation, expectedRevision: base.settings.revision, focusTarget: Number(focus), wipLimit: wip === "" ? null : Number(wip), staleAfterDays: Number(stale) } },
       () => { p.onDirty(false); setSaved(true); setMessage("Planning settings saved on this device."); });
@@ -54,12 +56,12 @@ export function PlanningSettings(p: M3Props & { settings: Settings; epoch: strin
     </div>}
     <form onSubmit={e => { e.preventDefault(); save(); }}><fieldset disabled={p.frozen}>
       <legend>Advisory defaults</legend>
-      <label htmlFor="settings-focus">Focus target (1–99)</label><input id="settings-focus" inputMode="numeric" value={focus} onChange={e => setFocus(e.target.value)} />
-      <label htmlFor="settings-wip">WIP warning limit (blank turns warning off)</label><input id="settings-wip" inputMode="numeric" value={wip} onChange={e => setWip(e.target.value)} />
-      <label htmlFor="settings-stale">Stale threshold in local calendar days (0 turns stale highlighting off)</label><input id="settings-stale" inputMode="numeric" value={stale} onChange={e => setStale(e.target.value)} />
+      <label htmlFor="settings-focus">Focus target (1–99)</label><input id="settings-focus" inputMode="numeric" value={focus} aria-invalid={invalidField === "settings-focus"} aria-describedby={invalidField === "settings-focus" ? "settings-error" : undefined} onChange={edit(setFocus)} />
+      <label htmlFor="settings-wip">WIP warning limit (blank turns warning off)</label><input id="settings-wip" inputMode="numeric" value={wip} aria-invalid={invalidField === "settings-wip"} aria-describedby={invalidField === "settings-wip" ? "settings-error" : undefined} onChange={edit(setWip)} />
+      <label htmlFor="settings-stale">Stale threshold in local calendar days (0 turns stale highlighting off)</label><input id="settings-stale" inputMode="numeric" value={stale} aria-invalid={invalidField === "settings-stale"} aria-describedby={invalidField === "settings-stale" ? "settings-error" : undefined} onChange={edit(setStale)} />
     </fieldset>
       <p>Meaningful progress: starting, reopening, checking an incomplete checklist item, completing, or explicitly marking progress. Cosmetic edits, planning, Waiting changes and review Keep do not reset age.</p>
-      {dirty && <p>● Not saved</p>}{error && <p role="alert">{error}</p>}
+      {dirty && <p>● Not saved</p>}{error && <p id="settings-error" role="alert" className="field-error">{error}</p>}
       <button className="primary" disabled={p.frozen || conflict}>Save planning settings</button>
       <button type="button" disabled={p.frozen} onClick={cancel}>Cancel settings</button>
     </form><p role="status">{message}</p>

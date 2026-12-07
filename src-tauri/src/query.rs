@@ -243,20 +243,23 @@ pub fn validate_filters(f: &Filters) -> Result<(), AppError> {
     }
     Ok(())
 }
-pub fn matches_filters(
-    t: &TaskDetail,
-    f: &Filters,
-    date: &str,
-    key: &str,
-    planned: Option<&str>,
-) -> bool {
-    let next_seven = NaiveDate::parse_from_str(date, "%Y-%m-%d")
+pub fn next_seven_on(date: &str) -> String {
+    NaiveDate::parse_from_str(date, "%Y-%m-%d")
         .ok()
         .and_then(|d| d.checked_add_days(Days::new(7)))
         .unwrap_or_else(|| NaiveDate::from_ymd_opt(9999, 12, 31).unwrap())
         .min(NaiveDate::from_ymd_opt(9999, 12, 31).unwrap())
         .format("%Y-%m-%d")
-        .to_string();
+        .to_string()
+}
+pub fn matches_filters(
+    t: &TaskDetail,
+    f: &Filters,
+    date: &str,
+    next_seven: &str,
+    key: &str,
+    planned: Option<&str>,
+) -> bool {
     (f.statuses.is_empty() || f.statuses.contains(&t.status))
         && (f.work_modes.is_empty() || f.work_modes.contains(&t.work_mode))
         && match &f.planned {
@@ -302,8 +305,8 @@ pub fn matches_filters(
             Due::NextSeven => t
                 .due_on
                 .as_deref()
-                .is_some_and(|d| d > date && d <= next_seven.as_str()),
-            Due::Later => t.due_on.as_deref().is_some_and(|d| d > next_seven.as_str()),
+                .is_some_and(|d| d > date && d <= next_seven),
+            Due::Later => t.due_on.as_deref().is_some_and(|d| d > next_seven),
         }
         && (key.is_empty() || name_key(&t.title).contains(key) || name_key(&t.notes).contains(key))
 }
@@ -437,6 +440,7 @@ impl Storage {
             }
         }
         let key = name_key(&r.query);
+        let next_seven = next_seven_on(&date);
         let plan_index = crate::planning::plan_index(&data);
         let mut matches: Vec<_> = data
             .tasks
@@ -447,6 +451,7 @@ impl Storage {
                         t,
                         &r.filters,
                         &date,
+                        &next_seven,
                         &key,
                         plan_index.get(t.id.as_str()).map(|(p, _)| p.date.as_str()),
                     )

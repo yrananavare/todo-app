@@ -27,11 +27,12 @@ button {
   border-radius: 8px; background: var(--surface); color: var(--text);
   font-weight: 600; cursor: pointer;
 }
-button:disabled { opacity: .6; cursor: not-allowed; }
+button:disabled, button[aria-disabled="true"] { opacity: .6; cursor: not-allowed; }
+button[aria-pressed="true"] { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+button:hover:not(:disabled):not([aria-disabled="true"]) { filter: brightness(.95); }
 button.primary { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
 button.danger { color: var(--error); border-color: var(--error); }
 button.danger:hover:not(:disabled) { background: var(--error-surface); filter: none; }
-button:hover:not(:disabled) { filter: brightness(.95); }
 :focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
 h1, h2, h3, p { margin: 0; }
 .app-body { max-width: 960px; margin: 0 auto; padding: 28px 40px 24px; }
@@ -185,7 +186,7 @@ input[aria-invalid="true"], textarea[aria-invalid="true"] { border-color: var(--
 @media (forced-colors: active) {
   button, input, textarea, select, fieldset, dialog, .task-list, .notice, .editor, .planning-summary, .review-finish { border-color: CanvasText; }
   .warning-text, .draft-state { color: CanvasText; }
-  .review-steps [aria-current="step"] { border-color: Highlight; }
+  .review-steps [aria-current="step"], button[aria-pressed="true"] { border-color: Highlight; }
   button.primary { background: ButtonFace; color: ButtonText; border-color: ButtonText; }
   :focus-visible { outline: 2px solid Highlight; }
 }

@@ -975,6 +975,25 @@ rewritten receipts. Previewing a preserved schema-v1/v2 SQLite copy produces
 a bounded legacy portable-v1 selection; its original file bytes and provenance
 remain intact.
 
+Second review pass clarifications. A planner opened from a review candidate
+may change that task (for example its estimate), so **Save plan** re-reads the
+review page at the planner's own epoch/generation and acknowledges the
+candidate's *current* revision and signature in the same single mutation. If
+the candidate or run is gone, or the generation moved, nothing is saved and the
+draft stays open with a specific message. A plan-conflict preview carries
+`titles` (task id to title for both vectors) so Planner and Backup show task
+names, capacity and ordering differences rather than ids or JSON. Confirmation
+dialogs return focus to their invoker (falling back to the page heading, never
+the capture field). If a running save or reload has briefly disabled the
+invoker, focus is returned as soon as it is usable again, for at most ten
+seconds and only while nothing else holds focus (pointer or keyboard input
+cancels the return; the heading is the fallback). Keyboard reorder/remove/add in
+the planner keeps focus on the acted row and announces the new position,
+including a row moved past the 100-row display window; a review action
+announces the remaining count and focuses the next candidate; and a
+window-focus refresh that briefly freezes controls restores the previously
+focused control without ever taking focus from one the user moved to.
+
 These are implementation clarifications, not scope reductions. Source/UI,
 file-backed tests and isolated native observations are mapped separately in
 the [acceptance register](milestone-3-acceptance.md).
