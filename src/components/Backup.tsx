@@ -1,11 +1,30 @@
 import { useEffect, useRef, useState } from "react";
-import { m2Api, type Ack, type ImportPreview, type Mutation, type Recovery, type Resolution, type Selection } from "../lib/m2";
+import { m2Api, type Ack, type ImportPreview, type Mutation, type Recovery, type Resolution, type Selection, type TaskDetail } from "../lib/m2";
 import { messages, safeError, type AppError } from "../lib/tasks";
 
 type Props = {
   frozen: boolean; generation: number;
   onMutation: (intent: Mutation, done: (ack: Ack) => void) => void;
   onBusy: (busy: boolean) => void; onDirty: (dirty: boolean) => void;
+  onClearPending?: () => void;
+};
+const isTaskRecord = (v: unknown): v is TaskDetail =>
+  typeof v === "object" && v !== null && "title" in v && "createdAt" in v && "subtasks" in v;
+const taskConflictDiffs = (local: unknown, incoming: unknown): string[] => {
+  if (!isTaskRecord(local) || !isTaskRecord(incoming)) return [];
+  const diffs: string[] = [];
+  if (local.title !== incoming.title) diffs.push("Title differs");
+  if (local.notes !== incoming.notes) diffs.push("Notes differ");
+  if (local.status !== incoming.status) diffs.push(`Status: ${local.status} vs ${incoming.status}`);
+  if (local.importance !== incoming.importance) diffs.push(`Importance: ${local.importance} vs ${incoming.importance}`);
+  if (local.dueOn !== incoming.dueOn) diffs.push(`Deadline: ${local.dueOn ?? "none"} vs ${incoming.dueOn ?? "none"}`);
+  if (local.projectId !== incoming.projectId) diffs.push("Project assignment differs");
+  if (JSON.stringify([...local.tagIds].sort()) !== JSON.stringify([...incoming.tagIds].sort())) diffs.push("Tag assignments differ");
+  if (JSON.stringify(local.subtasks) !== JSON.stringify(incoming.subtasks)) diffs.push("Checklist differs");
+  if (local.createdAt !== incoming.createdAt) diffs.push(`Created time: ${local.createdAt} vs ${incoming.createdAt}`);
+  if (local.archivedAt !== incoming.archivedAt) diffs.push(`Archived: ${local.archivedAt ? "yes" : "no"} vs ${incoming.archivedAt ? "yes" : "no"}`);
+  if (local.trashedAt !== incoming.trashedAt) diffs.push(`Trash: ${local.trashedAt ? "in Trash" : "not in Trash"} vs ${incoming.trashedAt ? "in Trash" : "not in Trash"}`);
+  return diffs;
 };
 export function Backup(p: Props) {
   const [selection, setSelection] = useState<Selection | null>(null);
@@ -48,6 +67,7 @@ export function Backup(p: Props) {
     if (active.current && token === sequence.current) { setPreview(next); setConflicts(next.conflicts); }
   };
   const choose = (copyId?: string) => void run(async () => {
+    p.onClearPending?.();
     if (chosen.current) await m2Api.cancel(chosen.current.token);
     select(null); setPreview(null); setConflicts([]); setResolutions([]); setConfirmation(""); setMode("merge");
     const next = copyId ? await m2Api.chooseRecovery(copyId) : await m2Api.choose();
@@ -57,6 +77,7 @@ export function Backup(p: Props) {
   });
   const resolve = (resolution: Resolution) => {
     if (!selection) return;
+    p.onClearPending?.();
     const choices = [...resolutions.filter(v => (resolution.kind === "task" || v.kind !== "task") &&
       (v.kind !== resolution.kind || v.id !== resolution.id)), resolution];
     setResolutions(choices);
@@ -64,10 +85,12 @@ export function Backup(p: Props) {
   };
   const reviewAgain = () => {
     if (!selection) return;
+    p.onClearPending?.();
     setResolutions([]);
     void run(() => compute(selection, mode, []));
   };
   const cancel = () => void run(async () => {
+    p.onClearPending?.();
     if (chosen.current) await m2Api.cancel(chosen.current.token);
     select(null); setPreview(null); setConflicts([]); setResolutions([]); setConfirmation(""); setStatus("Import cancelled. Nothing was changed.");
   });
@@ -110,6 +133,7 @@ export function Backup(p: Props) {
       <p>{selection.counts.tasks} tasks · {selection.counts.projects} projects · {selection.counts.tags} tags · {selection.counts.archived} archived · {selection.counts.trashed} in Trash</p>
       <label htmlFor="import-mode">Restore mode</label><select id="import-mode" value={mode} disabled={disabled}
         onChange={e => {
+          p.onClearPending?.();
           const next = e.target.value as "merge" | "replace"; setMode(next); setResolutions([]);
           void run(() => compute(selection, next, []));
         }}><option value="merge">Merge - keep absent local records</option><option value="replace">Replace all - adopt the entire backup</option></select>
@@ -122,19 +146,31 @@ export function Backup(p: Props) {
         {groupConflicts.length > 0 && <p className="helper">Resolve project and tag mappings first. Task comparisons use those reviewed assignments.</p>}
         {groupConflicts.length === 0 && conflicts.some(c => c.kind === "task") && <button disabled={disabled}
           onClick={() => {
-            const choices: Resolution[] = [...resolutions.filter(r => r.kind !== "task"),
-              ...conflicts.filter(c => c.kind === "task").map(c => ({ kind: "task" as const, id: c.id, choice: "local" as const }))];
+            p.onClearPending?.();
+            const remainingTasks = conflicts.filter(c => c.kind === "task");
+            const choices: Resolution[] = [
+              ...resolutions.filter(r => r.kind !== "task" || !remainingTasks.some(c => c.id === r.id)),
+              ...remainingTasks.map(c => ({ kind: "task" as const, id: c.id, choice: "local" as const })),
+            ];
             setResolutions(choices); void run(() => compute(selection, mode, choices));
           }}>Keep all local task conflicts</button>}
-        {visibleConflicts.map(c => <fieldset key={`${c.kind}-${c.id}`} disabled={disabled}>
+        {visibleConflicts.map(c => {
+          const reasonKind = c.reasonKind ?? c.reason;
+          const isSameIdGroup = c.kind !== "task" && (reasonKind === "identity_name" || reasonKind === "identity_name_collision" || c.localId === c.id);
+          const canKeepLocal = c.kind === "task" || isSameIdGroup;
+          const canUseBackup = c.kind === "task" || (isSameIdGroup && reasonKind !== "identity_name_collision");
+          const canReuse = c.kind !== "task" && !!c.localId && !isSameIdGroup;
+          const diffs = c.kind === "task" ? taskConflictDiffs(c.local, c.incoming) : [];
+          return <fieldset key={`${c.kind}-${c.id}`} disabled={disabled}>
           <legend>{c.kind}: <bdi>{c.name}</bdi></legend><p>{c.reason}</p>
+          {diffs.length > 0 && <ul>{diffs.map(d => <li key={d}>{d}</li>)}</ul>}
           <details><summary>Compare local and backup</summary><h4>Local</h4><pre>{JSON.stringify(c.local, null, 2)}</pre>
             <h4>Backup</h4><pre>{JSON.stringify(c.incoming, null, 2)}</pre></details>
-          {(c.kind === "task" || c.localId === c.id) && <><label><input type="radio" name={`${c.kind}-${c.id}`} checked={resolutions.some(r => r.kind === c.kind && r.id === c.id && r.choice === "local")}
-            onChange={() => resolve({ kind: c.kind, id: c.id, choice: "local" })} />Keep local</label>
-          <label><input type="radio" name={`${c.kind}-${c.id}`} checked={resolutions.some(r => r.kind === c.kind && r.id === c.id && r.choice === "backup")}
-            onChange={() => resolve({ kind: c.kind, id: c.id, choice: "backup" })} />Use backup</label></>}
-          {c.kind !== "task" && c.localId && <button onClick={() => {
+          {canKeepLocal && <label><input type="radio" name={`${c.kind}-${c.id}`} checked={resolutions.some(r => r.kind === c.kind && r.id === c.id && r.choice === "local")}
+            onChange={() => resolve({ kind: c.kind, id: c.id, choice: "local" })} />Keep local</label>}
+          {canUseBackup && <label><input type="radio" name={`${c.kind}-${c.id}`} checked={resolutions.some(r => r.kind === c.kind && r.id === c.id && r.choice === "backup")}
+            onChange={() => resolve({ kind: c.kind, id: c.id, choice: "backup" })} />Use backup</label>}
+          {canReuse && <button onClick={() => {
             if (c.kind !== "task" && c.localId) resolve({ kind: c.kind, id: c.id, choice: "reuse", targetId: c.localId });
           }}>Explicitly reuse local group</button>}
           {c.kind !== "task" && <form onSubmit={e => {
@@ -142,7 +178,8 @@ export function Backup(p: Props) {
             if (c.kind !== "task" && typeof name === "string") resolve({ kind: c.kind, id: c.id, choice: "rename", name });
           }}><label htmlFor={`rename-${c.kind}-${c.id}`}>Rename incoming group</label><div className="field-line">
             <input id={`rename-${c.kind}-${c.id}`} name="name" required dir="auto" /><button type="submit">Use explicit new name</button></div></form>}
-        </fieldset>)}
+        </fieldset>;
+        })}
       </>}
       {preview && <>
         <p className="preview-counts">{preview.counts.added} additions · {preview.counts.updated} updates · {preview.counts.unchanged} semantic equals · {preview.counts.keptLocal} kept local conflicts · {preview.counts.removed} removals</p>

@@ -97,19 +97,29 @@ prior implementation before corrections.
 | Receipt settlement could repeatedly request a task removed by a later Replace, retain obsolete query scopes, or describe an old completion as the current task state (R17/R24, T16/T23). | Missing-detail recovery retries reads only. Canonical epoch/revision controls the result message; Replace resets old search/project/tag/filter state. Acknowledgements must match effect kind, entity, operation and epoch. Import results show committed counts and recovery-copy identity. |
 | Task choices were offered before group mappings, new-ID name collisions offered invalid Keep local/Use backup choices, and outdated full-graph plans accumulated (R21-R26, T20-T25). | Resolve taxonomy first, then compare tasks; collisions offer explicit reuse/rename. A fresh preview clears approvals and revokes prior plans even on validation failure. Committed receipt replay remains valid. Stale Apply refreshes current data so a fresh preview is usable. |
 | A completed row could disappear without a destination announcement or a usable keyboard focus target (R11/R34, T11/T31). | Canonical task state drives the announcement; focus moves to the next remaining row or view heading. Status/lifecycle refresh uses the existing optional combined-read detail, not a second normal snapshot. Row tag names follow native catalogue ordering. |
+| Ten native Rust error codes (`NOTES_CONTROL_CHARACTER`, `NAME_TOO_LONG`, `REFERENCE_DUPLICATE`, `ENTITY_NOT_FOUND`, `DATE_EVALUATION_FAILED`, `QUERY_TOO_LONG`, `IMPORT_TOKEN_INVALID`, `IMPORT_RESOLUTION_INVALID`, `IMPORT_UNRESOLVED`, `RECOVERY_COPY_NOT_FOUND`) were absent from the frontend `messages` allowlist, causing known failures to be reclassified as `TRANSPORT_ERROR` (`writeOutcome: "unknown"` on writes). M2 storage/schema errors omitted `details.databasePath`, and diagnostic logs reported all commands as `create_task`/`list_tasks` (R02/R05-R07/R12/R17/R30/R33/R36, T03/T16/T28/T30). | Added every native code to `messages`, attached `databasePath` to M2 storage/schema/migration/recovery errors in `commands.rs` (omitted from diagnostic logs), and logged actual allowlisted command names. |
+| `database::configure` did not verify `PRAGMA journal_mode = DELETE`; `backup::publish` ignored `atomic_replace` errors when inspecting the destination, risking false `EXPORT_UNCONFIRMED` or missing `FILE_ACCESS_DENIED`/`FILESYSTEM_UNSUPPORTED` classification (R19/R30, T18/T27). | `configure` verifies DELETE rollback journal mode; `publish` classifies IO errors accurately and inspects the destination only after a successful or genuinely uncertain replacement while preserving the existing destination. |
+| Merge **Keep all local task conflicts** dropped earlier explicit task choices, bouncing resolved tasks back as unresolved; post-validation name collisions on an existing group ID hid `Keep local` and offered `Reuse`; raw conflict tokens and non-exact Trash-resurrection copy appeared in the UI (R21-R23, T20-T22). | Preserved prior task resolutions when batch-keeping remaining local conflicts; added `identity_name_collision` preserving the original local group for `Keep local` or unique `Rename`; surfaced human-readable reasons, exact *"This choice will restore a deleted task."*, and differing creation-time/field summaries. |
+| Same-view search/filter interrupted an active capture draft with a dirty-navigation dialog; a removed project filter vanished from `<select>` options; Upcoming `bucket()` used `"Today"` and overflowed year-9999 `Next 7 days`; 60-second rollover disrupted active dirty editing or page 2+ pagination; stale `Undo delete` persisted after manual restore; `apply_import` errors/uncertainty used generic draft headings; invalid checklist focus landed on the fieldset instead of the invalid input (R02/R05/R08/R10/R12-R16/R34/R36, T02/T06/T08/T10/T12/T14/T15/T22-T23). | Scoped same-view query changes to guard only dirty editors; added removed-project option and named project summary; aligned Upcoming `"Due today"`, year-9999 clamp and `aria-describedby`; added `visibilitychange` and date-aware rollover; cleared stale Undo after manual restore and announced Undo destination; added S22/S23/restore-committed copy and pending-retry cleanup on import/group cancel; targeted exact `child-<id>` focus with `aria-invalid`/`aria-describedby` and changed-field/Trash conflict summaries. |
 
-The complete frontend suite passed 121 tests across seven files. The full
-file-backed Rust suite passed 58 tests, with the standalone profiling test
+The complete frontend suite passed 129 tests across seven files. The full
+file-backed Rust suite passed 62 tests, with the standalone profiling test
 intentionally not rerun. TypeScript, production frontend build, strict all-target
 Clippy, Rust formatting and both sequential optimized native builds passed.
 The normal-use executable was not launched. New coverage includes stale and historical
-receipt paths, independent draft guards, malformed acknowledgements, explicit
-checklist consent, import plan revocation, group mapping order, fresh preview
-approval and focus after a row leaves the view.
+receipt paths, independent draft guards, malformed acknowledgements, complete
+error-code preservation, M2 `databasePath` decoration, DELETE journal-mode
+verification, IO-classified atomic publication, explicit checklist consent,
+import plan revocation, group mapping order, existing-group collision recovery,
+Keep-all-local task preservation, fresh preview approval, same-view capture
+preservation, year-9999 Upcoming buckets, invalid checklist focus and focus
+after a row leaves the view.
 
 The optimized ARM64 acceptance executable also passed a bounded **read-only**
-native review against the preserved run-16 dataset. Evidence is in implementation
-session `files\native-m2-gap-review\native-m2-acceptance.json`. It confirms the
+native review against the preserved run-16 dataset. Latest evidence is in
+implementation session `files\native-m2-gap-review-2\native-m2-acceptance.json`
+(with earlier `files\native-m2-gap-review\native-m2-acceptance.json` preserved).
+It confirms the
 10,105 canonical summaries, historical deadline/Done-only controls, a real
 two-tag query payload, and the Done-checklist reopen prompt followed by Cancel
 and explicit draft discard. A real native Save dialog/export then verified the

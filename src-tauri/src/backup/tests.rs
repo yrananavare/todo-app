@@ -2128,3 +2128,168 @@ fn import_process_termination_preserves_exact_old_or_new_graph_and_receipt_outco
         assert_eq!(copies[0].ack.is_some(), phase == "after_commit");
     }
 }
+
+#[test]
+fn publish_classifies_io_errors_and_preserves_existing_destination_on_denied_replace() {
+    assert_eq!(
+        classify_io(
+            &std::io::Error::new(std::io::ErrorKind::Unsupported, "no atomic replace"),
+            "EXPORT_FAILED"
+        )
+        .code,
+        "FILESYSTEM_UNSUPPORTED"
+    );
+    assert_eq!(
+        classify_io(
+            &std::io::Error::new(std::io::ErrorKind::PermissionDenied, "denied"),
+            "EXPORT_FAILED"
+        )
+        .code,
+        "FILE_ACCESS_DENIED"
+    );
+    assert_eq!(
+        classify_io(
+            &std::io::Error::new(std::io::ErrorKind::StorageFull, "full"),
+            "EXPORT_FAILED"
+        )
+        .code,
+        "DISK_FULL"
+    );
+    let tmp = tempfile::tempdir_in(".").unwrap();
+    let dest = tmp.path().join("protected.cue.json");
+    let original = b"not a valid cue backup";
+    fs::write(&dest, original).unwrap();
+    let orig_perms = fs::metadata(&dest).unwrap().permissions();
+    let mut perms = orig_perms.clone();
+    perms.set_readonly(true);
+    fs::set_permissions(&dest, perms).unwrap();
+    let (_, valid_bytes) = serialize(Dataset::default()).unwrap();
+    let err = publish(&dest, &valid_bytes, |x| parse(x).map(|_| ())).unwrap_err();
+    let _ = fs::set_permissions(&dest, orig_perms);
+    assert_eq!(err.code, "FILE_ACCESS_DENIED");
+    assert_eq!(fs::read(&dest).unwrap(), original);
+    assert_eq!(
+        fs::read_dir(tmp.path())
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".partial"))
+            .count(),
+        0
+    );
+}
+
+#[test]
+fn existing_group_name_collision_preserves_original_identity_for_keep_local_or_rename() {
+    let (_tmp, mut s) = fixture();
+    let epoch = s.catalog().unwrap().epoch;
+    let first = uuid();
+    let second = uuid();
+    for (id, name) in [(&first, "Alpha"), (&second, "Beta")] {
+        s.save_entity(
+            SaveEntityRequest {
+                operation_id: uuid(),
+                request_epoch: epoch.clone(),
+                id: id.clone(),
+                name: name.into(),
+                expected_revision: None,
+            },
+            false,
+        )
+        .unwrap();
+    }
+    let mut incoming = Dataset::default();
+    let now = timestamp();
+    incoming.projects.push(Entity {
+        id: first.clone(),
+        name: "Beta".into(),
+        created_at: now.clone(),
+        updated_at: now,
+        revision: 2,
+    });
+    let token = selected(&mut s, incoming);
+    let collided = s
+        .preview(PreviewRequest {
+            token: token.clone(),
+            mode: Mode::Merge,
+            resolutions: Resolutions {
+                projects: vec![GroupResolution {
+                    id: first.clone(),
+                    choice: Choice::UseBackup,
+                    target_id: None,
+                    name: None,
+                }],
+                ..Default::default()
+            },
+        })
+        .unwrap();
+    assert!(!collided.can_apply);
+    assert_eq!(collided.conflicts.len(), 1);
+    assert_eq!(collided.conflicts[0].reason, "identity_name_collision");
+    assert_eq!(
+        collided.conflicts[0].local_id.as_deref(),
+        Some(first.as_str())
+    );
+    assert_eq!(collided.conflicts[0].local_name.as_deref(), Some("Alpha"));
+    assert_eq!(
+        collided.conflicts[0]
+            .local_group
+            .as_ref()
+            .map(|g| g.name.as_str()),
+        Some("Alpha")
+    );
+    let reverted = s
+        .preview(PreviewRequest {
+            token: token.clone(),
+            mode: Mode::Merge,
+            resolutions: Resolutions {
+                projects: vec![GroupResolution {
+                    id: first.clone(),
+                    choice: Choice::KeepLocal,
+                    target_id: None,
+                    name: None,
+                }],
+                ..Default::default()
+            },
+        })
+        .unwrap();
+    assert!(reverted.can_apply);
+    let renamed = s
+        .preview(PreviewRequest {
+            token,
+            mode: Mode::Merge,
+            resolutions: Resolutions {
+                projects: vec![GroupResolution {
+                    id: first,
+                    choice: Choice::Rename,
+                    target_id: None,
+                    name: Some("Gamma".into()),
+                }],
+                ..Default::default()
+            },
+        })
+        .unwrap();
+    assert!(renamed.can_apply);
+}
+
+#[test]
+fn configure_verifies_delete_rollback_journal_mode() {
+    let tmp = tempfile::tempdir_in(".").unwrap();
+    let path = tmp.path().join("journal.sqlite3");
+    let conn = Connection::open(&path).unwrap();
+    conn.execute_batch("PRAGMA journal_mode=WAL;").unwrap();
+    database::configure(&conn).unwrap();
+    let mode: String = conn
+        .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+        .unwrap();
+    assert!(mode.eq_ignore_ascii_case("delete"));
+    let ro =
+        Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    ro.execute_batch("PRAGMA journal_mode=WAL;").ok();
+    drop(conn);
+    drop(ro);
+    let conn = Connection::open(&path).unwrap();
+    conn.execute_batch("PRAGMA journal_mode=WAL;").unwrap();
+    let ro =
+        Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    assert!(database::configure(&ro).is_err());
+}

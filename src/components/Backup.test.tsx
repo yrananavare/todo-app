@@ -159,3 +159,50 @@ it("a fresh preview after a generation change requires task choices to be review
   expect(screen.getByRole("radio", { name: "Use backup" })).not.toBeChecked();
   expect(screen.getByRole("button", { name: "Create recovery copy and merge" })).toBeDisabled();
 });
+
+it("keeps prior task choices when choosing Keep all local task conflicts and surfaces creation-time differences", async () => {
+  const firstId = "22222222-2222-4222-8222-222222222222";
+  const secondId = "33333333-3333-4333-8333-333333333333";
+  const baseTask = { id: firstId, title: "First", notes: "", status: "todo", importance: "none", dueOn: null,
+    projectId: null, tagIds: [], subtasks: [], revision: 1, captureOrder: 1,
+    createdAt: "2026-12-01T10:00:00.000Z", updatedAt: "2026-12-01T10:00:00.000Z",
+    completedAt: null, archivedAt: null, trashedAt: null };
+  const first = { kind: "task" as const, id: firstId, localId: firstId, name: "First", reason: "Content differs",
+    reasonKind: "content", local: baseTask, incoming: { ...baseTask, createdAt: "2026-12-02T10:00:00.000Z" } };
+  const second = { kind: "task" as const, id: secondId, localId: secondId, name: "Second", reason: "Content differs",
+    reasonKind: "content", local: { ...baseTask, id: secondId, title: "Second" }, incoming: { ...baseTask, id: secondId, title: "Second updated" } };
+  vi.mocked(m2Api.preview)
+    .mockResolvedValueOnce({ ...preview, applicable: false, conflicts: [first, second] })
+    .mockResolvedValueOnce({ ...preview, applicable: false, conflicts: [second] })
+    .mockResolvedValueOnce(preview);
+  const onClearPending = vi.fn();
+  const p = render(<Backup frozen={false} generation={1} onMutation={vi.fn()} onBusy={vi.fn()} onDirty={vi.fn()} onClearPending={onClearPending} />);
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: "Choose backup" }));
+  const firstGroup = await screen.findByRole("group", { name: "task: First" });
+  expect(within(firstGroup).getByText(/Created time: 2026-12-01T10:00:00.000Z vs 2026-12-02T10:00:00.000Z/)).toBeInTheDocument();
+  await user.click(within(firstGroup).getByRole("radio", { name: "Use backup" }));
+  await screen.findByRole("group", { name: "task: Second" });
+  await user.click(screen.getByRole("button", { name: "Keep all local task conflicts" }));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Create recovery copy and merge" })).toBeEnabled());
+  expect(m2Api.preview).toHaveBeenLastCalledWith(id, "merge", [
+    { kind: "task", id: firstId, choice: "backup" },
+    { kind: "task", id: secondId, choice: "local" },
+  ]);
+  expect(onClearPending).toHaveBeenCalled();
+  p.unmount();
+});
+
+it("offers Keep local and Rename without Reuse or Use backup on an existing-group name collision", async () => {
+  vi.mocked(m2Api.preview).mockResolvedValueOnce({ ...preview, applicable: false, conflicts: [
+    { kind: "project", id, localId: id, name: "Colliding", reason: "Collides with another group",
+      reasonKind: "identity_name_collision", local: {}, incoming: {} },
+  ] });
+  const p = mount();
+  await p.user.click(screen.getByRole("button", { name: "Choose backup" }));
+  const group = await screen.findByRole("group", { name: "project: Colliding" });
+  expect(within(group).getByRole("radio", { name: "Keep local" })).toBeInTheDocument();
+  expect(within(group).queryByRole("radio", { name: "Use backup" })).not.toBeInTheDocument();
+  expect(within(group).queryByRole("button", { name: "Explicitly reuse local group" })).not.toBeInTheDocument();
+  expect(within(group).getByLabelText("Rename incoming group")).toBeInTheDocument();
+});

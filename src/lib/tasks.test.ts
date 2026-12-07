@@ -42,3 +42,14 @@ it("preserves safe backup issue locations without retaining raw file contents", 
   expect(JSON.stringify(error)).not.toContain("private task content");
   expect(safeError({ ...native, additionalIssues: 2 ** 53 }, false).code).toBe("TRANSPORT_ERROR");
 });
+it("preserves all native M2 error codes without downgrading known failures to unknown transport errors", () => {
+  for (const code of [
+    "NOTES_CONTROL_CHARACTER", "NAME_TOO_LONG", "REFERENCE_DUPLICATE", "ENTITY_NOT_FOUND",
+    "DATE_EVALUATION_FAILED", "QUERY_TOO_LONG", "IMPORT_TOKEN_INVALID",
+    "IMPORT_RESOLUTION_INVALID", "IMPORT_UNRESOLVED", "RECOVERY_COPY_NOT_FOUND",
+    "FILESYSTEM_UNSUPPORTED",
+  ]) {
+    const parsed = safeError({ code, diagnosticId: task.id, writeOutcome: "notCommitted" }, true);
+    expect(parsed).toMatchObject({ code, writeOutcome: "notCommitted" });
+  }
+});

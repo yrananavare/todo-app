@@ -84,7 +84,7 @@ impl Storage {
             .ok_or_else(|| AppError::new("INTERNAL_ERROR"))
     }
 
-    fn decorate(&self, mut error: AppError) -> AppError {
+    pub(crate) fn decorate(&self, mut error: AppError) -> AppError {
         let details = error.details.get_or_insert_with(|| {
             Box::new(Details {
                 database_path: None,

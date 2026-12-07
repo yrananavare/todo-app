@@ -2,15 +2,17 @@ import { useRef, useState } from "react";
 import type { Catalog, Group } from "../lib/m2";
 import { normalizeTitle, titleError } from "../lib/title";
 
-export function Groups({ catalog, frozen, onSave, onRemove, onDirty }: {
+export function Groups({ catalog, frozen, onSave, onRemove, onDirty, onClearPending }: {
   catalog: Catalog; frozen: boolean;
   onSave: (kind: "project" | "tag", id: string, name: string, revision: number | null, epoch: string, done: () => void) => void;
   onRemove: (kind: "project" | "tag", group: Group, catalog: Catalog) => void; onDirty: (dirty: boolean) => void;
+  onClearPending?: () => void;
 }) {
   const [draft, setDraft] = useState<{ kind: "project" | "tag"; id: string; name: string; revision: number | null; epoch: string } | null>(null);
   const [validation, setValidation] = useState("");
   const input = useRef<HTMLInputElement>(null);
   const edit = (next: typeof draft) => {
+    onClearPending?.();
     setDraft(next); setValidation("");
     const original = next && (next.kind === "project" ? catalog.projects : catalog.tags).find(g => g.id === next.id);
     onDirty(!!next && normalizeTitle(next.name) !== (original?.name ?? ""));

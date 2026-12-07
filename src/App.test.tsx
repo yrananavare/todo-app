@@ -762,3 +762,109 @@ it.each([false, true])("resets obsolete scopes after replace and supports a fres
   }), null);
   expect(screen.queryByRole("button", { name: /^Old project/ })).not.toBeInTheDocument();
 });
+
+it("preserves an active capture draft during same-view search and filtering", async () => {
+  const { user, input } = await start();
+  await user.type(input, "Keep this capture draft");
+  const search = screen.getByLabelText("Search title or notes in this view");
+  fireEvent.change(search, { target: { value: "Already" } });
+  fireEvent.submit(search.closest("form")!);
+  await waitFor(() => expect(m2Api.browse).toHaveBeenLastCalledWith(expect.objectContaining({ search: "Already" }), null));
+  await user.selectOptions(screen.getByLabelText("Importance"), "high");
+  await waitFor(() => expect(m2Api.browse).toHaveBeenLastCalledWith(expect.objectContaining({ importance: "high" }), null));
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  expect(input).toHaveValue("Keep this capture draft");
+});
+
+it("keeps a removed project filter visibly clearable and clamps year-9999 Upcoming buckets", async () => {
+  const projectId = "22222222-2222-4222-8222-222222222222";
+  projects = [group(projectId, "Launch")];
+  const { user } = await start();
+  await user.selectOptions(screen.getByLabelText("Project filter"), projectId);
+  expect(screen.getByText(/Project:/)).toHaveTextContent("Project: Launch.");
+  projects = []; generation++;
+  await user.click(screen.getByRole("button", { name: "Refresh" }));
+  await waitFor(() => expect(screen.getByLabelText("Project filter")).toHaveValue(projectId));
+  expect(within(screen.getByLabelText("Project filter")).getByRole("option", { name: "Removed project - clear this filter" })).toBeInTheDocument();
+  vi.mocked(m2Api.browse).mockResolvedValue({
+    page: { ...page([
+      { ...saved, id: "00000000-0000-4000-8000-000000000021", title: "Today task", dueOn: "9999-12-28" },
+      { ...saved, id: "00000000-0000-4000-8000-000000000022", title: "Year-end task", dueOn: "9999-12-31" },
+    ]), localDate: "9999-12-28" },
+    catalog: catalog(), detail: null,
+  });
+  await user.click(screen.getByRole("button", { name: /^Upcoming/ }));
+  await screen.findByRole("heading", { name: "Due today" });
+  expect(screen.getByRole("heading", { name: "Next 7 days" })).toBeInTheDocument();
+  expect(screen.queryByRole("heading", { name: "Later" })).not.toBeInTheDocument();
+  expect(screen.getByLabelText("Sort")).toHaveAccessibleDescription(/Upcoming groups deadlines/);
+});
+
+it("focuses the exact invalid checklist item and blocks reapply when a conflicting task moved to Trash", async () => {
+  const { user } = await start(); await open(user);
+  await user.click(screen.getByRole("button", { name: "Add checklist item" }));
+  await user.type(screen.getByLabelText("Checklist item 1 title"), "Valid item");
+  await user.click(screen.getByRole("button", { name: "Add checklist item" }));
+  await user.click(screen.getByRole("button", { name: "Save changes" }));
+  const secondInput = screen.getByLabelText("Checklist item 2 title");
+  expect(secondInput).toHaveFocus();
+  expect(secondInput).toHaveAttribute("aria-invalid", "true");
+  await user.type(secondInput, "Now valid");
+  records[0] = { ...records[0], title: "Trashed elsewhere", trashedAt: now, revision: 2 }; generation++;
+  vi.mocked(m2Api.mutate).mockRejectedValueOnce(failure("REVISION_CONFLICT", "notCommitted"));
+  await user.click(screen.getByRole("button", { name: "Save changes" }));
+  const conflict = await screen.findByRole("region", { name: "Review conflict" });
+  expect(within(conflict).getByText(/Changed fields:/)).toBeInTheDocument();
+  expect(within(conflict).getByText(/now in Trash/i)).toBeInTheDocument();
+  expect(within(conflict).getByRole("button", { name: "Review and reapply draft" })).toBeDisabled();
+});
+
+it("uses truthful import failure and uncertainty headings and clears pending retries on cancel", async () => {
+  const id = "22222222-2222-4222-8222-222222222222";
+  const counts = { tasks: 0, projects: 0, tags: 0, archived: 0, trashed: 0 };
+  const effect = { kind: "import" as const, added: 0, updated: 0, unchanged: 0, keptLocal: 0, removed: 0,
+    groupChanges: { projects: { added: 0, updated: 0, removed: 0 }, tags: { added: 0, updated: 0, removed: 0 } } };
+  vi.mocked(m2Api.choose).mockResolvedValue({ status: "selected", token: id, digest: "a".repeat(64),
+    fileName: "Empty backup", exportedAt: now, counts });
+  vi.mocked(m2Api.preview).mockResolvedValue({ planId: id, epoch: currentEpoch, generation, mode: "merge",
+    applicable: true, conflicts: [], counts: effect, before: counts, after: counts,
+    lifecycle: { archived: 0, trashed: 0, restored: 0, completed: 0 } });
+  const { user } = await start();
+  await user.click(screen.getByRole("button", { name: "Backup & restore" }));
+  await user.click(screen.getByRole("button", { name: "Choose backup" }));
+  await screen.findByRole("button", { name: "Create recovery copy and merge" });
+  vi.mocked(m2Api.mutate).mockRejectedValueOnce(failure("DISK_FULL", "notCommitted"));
+  await user.click(screen.getByRole("button", { name: "Create recovery copy and merge" }));
+  await screen.findByRole("heading", { name: "The import did not commit. Your prior data is unchanged." });
+  await user.click(screen.getByRole("button", { name: "Cancel import" }));
+  expect(screen.queryByRole("button", { name: "Retry same operation" })).not.toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Choose backup" }));
+  await screen.findByRole("button", { name: "Create recovery copy and merge" });
+  vi.mocked(m2Api.mutate).mockRejectedValueOnce(failure("TRANSPORT_ERROR", "unknown"));
+  await user.click(screen.getByRole("button", { name: "Create recovery copy and merge" }));
+  await screen.findByRole("heading", { name: "We couldn't confirm the restore." });
+  vi.mocked(m2Api.operation).mockResolvedValueOnce({ status: "notFound", currentEpoch });
+  await user.click(screen.getByRole("button", { name: "Check operation" }));
+  await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("The import did not commit. Your prior data is unchanged."));
+});
+
+it("clears a stale Undo banner after manual restore and announces Undo destination", async () => {
+  vi.mocked(m2Api.mutate).mockImplementation(async intent => {
+    generation++;
+    if (intent.command === "set_task_lifecycle") {
+      const index = records.findIndex(t => t.id === intent.request.version.id);
+      records[index] = { ...records[index], trashedAt: intent.request.action === "trash" ? now : null, revision: records[index].revision + 1 };
+    }
+    return ackFor(intent);
+  });
+  const { user } = await start(); await open(user);
+  await user.click(screen.getByRole("button", { name: "Delete to Trash" }));
+  await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Delete to Trash" }));
+  await screen.findByRole("button", { name: "Undo delete" });
+  await user.click(screen.getByRole("button", { name: "Restore task" }));
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Undo delete" })).not.toBeInTheDocument());
+  await user.click(screen.getByRole("button", { name: "Delete to Trash" }));
+  await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Delete to Trash" }));
+  await user.click(await screen.findByRole("button", { name: "Undo delete" }));
+  await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent(/Todo in Inbox/));
+});

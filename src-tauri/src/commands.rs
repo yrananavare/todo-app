@@ -23,24 +23,44 @@ impl StorageGate {
 }
 pub type SharedStorage = Arc<StorageGate>;
 
-fn authorize_label(label: &str, write: bool) -> Result<(), AppError> {
+fn authorize_label(label: &str, command: &'static str, write: bool) -> Result<(), AppError> {
     if label != "main" {
         let mut error = AppError::new("INTERNAL_ERROR");
         if write {
             error.write_outcome = WriteOutcome::NotCommitted;
         }
-        error.report(if write { "create_task" } else { "list_tasks" });
+        error.report(command);
         return Err(error);
     }
     Ok(())
 }
 
-fn authorize(window: &WebviewWindow, write: bool) -> Result<(), AppError> {
-    authorize_label(window.label(), write)
+fn authorize(window: &WebviewWindow, command: &'static str, write: bool) -> Result<(), AppError> {
+    authorize_label(window.label(), command, write)
+}
+
+fn is_storage_error(code: &str) -> bool {
+    matches!(
+        code,
+        "DATABASE_UNAVAILABLE"
+            | "DATABASE_BUSY"
+            | "DATABASE_READ_ONLY"
+            | "DISK_FULL"
+            | "SCHEMA_TOO_NEW"
+            | "SCHEMA_UNRECOGNIZED"
+            | "DATABASE_CORRUPT"
+            | "DATABASE_INVALID_DATA"
+            | "MIGRATION_FAILED"
+            | "RECOVERY_COPY_FAILED"
+            | "REVISION_EXHAUSTED"
+            | "ORDER_EXHAUSTED"
+            | "GENERATION_EXHAUSTED"
+    )
 }
 
 async fn work<T: Send + 'static>(
     storage: SharedStorage,
+    command: &'static str,
     write: bool,
     operation: impl FnOnce(&mut Storage) -> Result<T, AppError> + Send + 'static,
 ) -> Result<T, AppError> {
@@ -79,10 +99,17 @@ async fn work<T: Send + 'static>(
             }
         };
         let result = operation(&mut storage);
-        if result.is_err() {
-            storage.invalidate();
+        match result {
+            Ok(value) => Ok(value),
+            Err(error) => {
+                storage.invalidate();
+                Err(if is_storage_error(error.code) {
+                    storage.decorate(error)
+                } else {
+                    error
+                })
+            }
         }
-        result
     })
     .await;
     let result = match result {
@@ -99,10 +126,7 @@ async fn work<T: Send + 'static>(
         if write && error.write_outcome == WriteOutcome::NotApplicable {
             error.write_outcome = WriteOutcome::NotCommitted;
         }
-        error.report_with_timing(
-            if write { "create_task" } else { "list_tasks" },
-            Some(started.elapsed().as_millis()),
-        );
+        error.report_with_timing(command, Some(started.elapsed().as_millis()));
         error
     })
 }
@@ -118,8 +142,11 @@ pub async fn browse_tasks(
     state: State<'_, SharedStorage>,
     request: BrowseRequest,
 ) -> Result<BrowseResponse, AppError> {
-    authorize(&window, false)?;
-    work(state.inner().clone(), false, move |s| s.browse(request)).await
+    authorize(&window, "browse_tasks", false)?;
+    work(state.inner().clone(), "browse_tasks", false, move |s| {
+        s.browse(request)
+    })
+    .await
 }
 #[tauri::command]
 pub async fn create_task_v2(
@@ -127,8 +154,11 @@ pub async fn create_task_v2(
     state: State<'_, SharedStorage>,
     request: CreateRequest,
 ) -> Result<MutationAck, AppError> {
-    authorize(&window, true)?;
-    work(state.inner().clone(), true, move |s| s.create_v2(request)).await
+    authorize(&window, "create_task_v2", true)?;
+    work(state.inner().clone(), "create_task_v2", true, move |s| {
+        s.create_v2(request)
+    })
+    .await
 }
 #[tauri::command]
 pub async fn query_tasks(
@@ -136,8 +166,11 @@ pub async fn query_tasks(
     state: State<'_, SharedStorage>,
     request: QueryRequest,
 ) -> Result<Page, AppError> {
-    authorize(&window, false)?;
-    work(state.inner().clone(), false, move |s| s.query(request)).await
+    authorize(&window, "query_tasks", false)?;
+    work(state.inner().clone(), "query_tasks", false, move |s| {
+        s.query(request)
+    })
+    .await
 }
 #[tauri::command]
 pub async fn get_task(
@@ -145,8 +178,11 @@ pub async fn get_task(
     state: State<'_, SharedStorage>,
     request: IdRequest,
 ) -> Result<DetailResponse, AppError> {
-    authorize(&window, false)?;
-    work(state.inner().clone(), false, move |s| s.detail(request.id)).await
+    authorize(&window, "get_task", false)?;
+    work(state.inner().clone(), "get_task", false, move |s| {
+        s.detail(request.id)
+    })
+    .await
 }
 #[tauri::command]
 pub async fn list_catalog(
@@ -154,9 +190,12 @@ pub async fn list_catalog(
     state: State<'_, SharedStorage>,
     request: EmptyRequest,
 ) -> Result<CatalogResponse, AppError> {
-    authorize(&window, false)?;
+    authorize(&window, "list_catalog", false)?;
     let _ = request;
-    work(state.inner().clone(), false, move |s| s.catalog()).await
+    work(state.inner().clone(), "list_catalog", false, move |s| {
+        s.catalog()
+    })
+    .await
 }
 #[tauri::command]
 pub async fn update_task(
@@ -164,8 +203,11 @@ pub async fn update_task(
     state: State<'_, SharedStorage>,
     request: UpdateRequest,
 ) -> Result<MutationAck, AppError> {
-    authorize(&window, true)?;
-    work(state.inner().clone(), true, move |s| s.update(request)).await
+    authorize(&window, "update_task", true)?;
+    work(state.inner().clone(), "update_task", true, move |s| {
+        s.update(request)
+    })
+    .await
 }
 #[tauri::command]
 pub async fn set_task_status(
@@ -173,8 +215,11 @@ pub async fn set_task_status(
     state: State<'_, SharedStorage>,
     request: StatusRequest,
 ) -> Result<MutationAck, AppError> {
-    authorize(&window, true)?;
-    work(state.inner().clone(), true, move |s| s.set_status(request)).await
+    authorize(&window, "set_task_status", true)?;
+    work(state.inner().clone(), "set_task_status", true, move |s| {
+        s.set_status(request)
+    })
+    .await
 }
 #[tauri::command]
 pub async fn set_task_lifecycle(
@@ -182,8 +227,14 @@ pub async fn set_task_lifecycle(
     state: State<'_, SharedStorage>,
     request: LifecycleRequest,
 ) -> Result<MutationAck, AppError> {
-    authorize(&window, true)?;
-    work(state.inner().clone(), true, move |s| s.lifecycle(request)).await
+    authorize(&window, "set_task_lifecycle", true)?;
+    work(
+        state.inner().clone(),
+        "set_task_lifecycle",
+        true,
+        move |s| s.lifecycle(request),
+    )
+    .await
 }
 #[tauri::command]
 pub async fn save_project(
@@ -191,8 +242,8 @@ pub async fn save_project(
     state: State<'_, SharedStorage>,
     request: SaveEntityRequest,
 ) -> Result<MutationAck, AppError> {
-    authorize(&window, true)?;
-    work(state.inner().clone(), true, move |s| {
+    authorize(&window, "save_project", true)?;
+    work(state.inner().clone(), "save_project", true, move |s| {
         s.save_entity(request, false)
     })
     .await
@@ -203,8 +254,8 @@ pub async fn save_tag(
     state: State<'_, SharedStorage>,
     request: SaveEntityRequest,
 ) -> Result<MutationAck, AppError> {
-    authorize(&window, true)?;
-    work(state.inner().clone(), true, move |s| {
+    authorize(&window, "save_tag", true)?;
+    work(state.inner().clone(), "save_tag", true, move |s| {
         s.save_entity(request, true)
     })
     .await
@@ -215,8 +266,8 @@ pub async fn remove_project(
     state: State<'_, SharedStorage>,
     request: RemoveEntityRequest,
 ) -> Result<MutationAck, AppError> {
-    authorize(&window, true)?;
-    work(state.inner().clone(), true, move |s| {
+    authorize(&window, "remove_project", true)?;
+    work(state.inner().clone(), "remove_project", true, move |s| {
         s.remove_entity(request, false)
     })
     .await
@@ -227,8 +278,8 @@ pub async fn remove_tag(
     state: State<'_, SharedStorage>,
     request: RemoveEntityRequest,
 ) -> Result<MutationAck, AppError> {
-    authorize(&window, true)?;
-    work(state.inner().clone(), true, move |s| {
+    authorize(&window, "remove_tag", true)?;
+    work(state.inner().clone(), "remove_tag", true, move |s| {
         s.remove_entity(request, true)
     })
     .await
@@ -239,9 +290,12 @@ pub async fn export_backup(
     state: State<'_, SharedStorage>,
     request: EmptyRequest,
 ) -> Result<ExportResult, AppError> {
-    authorize(&window, false)?;
+    authorize(&window, "export_backup", false)?;
     let _ = request;
-    work(state.inner().clone(), false, move |s| s.export_file()).await
+    work(state.inner().clone(), "export_backup", false, move |s| {
+        s.export_file()
+    })
+    .await
 }
 #[tauri::command]
 pub async fn choose_import_file(
@@ -249,9 +303,15 @@ pub async fn choose_import_file(
     state: State<'_, SharedStorage>,
     request: EmptyRequest,
 ) -> Result<SelectionResult, AppError> {
-    authorize(&window, false)?;
+    authorize(&window, "choose_import_file", false)?;
     let _ = request;
-    work(state.inner().clone(), false, move |s| s.choose_file()).await
+    work(
+        state.inner().clone(),
+        "choose_import_file",
+        false,
+        move |s| s.choose_file(),
+    )
+    .await
 }
 #[tauri::command]
 pub async fn preview_import(
@@ -259,8 +319,11 @@ pub async fn preview_import(
     state: State<'_, SharedStorage>,
     request: PreviewRequest,
 ) -> Result<ImportPreview, AppError> {
-    authorize(&window, false)?;
-    work(state.inner().clone(), false, move |s| s.preview(request)).await
+    authorize(&window, "preview_import", false)?;
+    work(state.inner().clone(), "preview_import", false, move |s| {
+        s.preview(request)
+    })
+    .await
 }
 #[tauri::command]
 pub async fn apply_import(
@@ -268,8 +331,11 @@ pub async fn apply_import(
     state: State<'_, SharedStorage>,
     request: ApplyRequest,
 ) -> Result<MutationAck, AppError> {
-    authorize(&window, true)?;
-    work(state.inner().clone(), true, move |s| s.apply(request)).await
+    authorize(&window, "apply_import", true)?;
+    work(state.inner().clone(), "apply_import", true, move |s| {
+        s.apply(request)
+    })
+    .await
 }
 #[tauri::command]
 pub async fn cancel_import(
@@ -277,8 +343,11 @@ pub async fn cancel_import(
     state: State<'_, SharedStorage>,
     request: TokenRequest,
 ) -> Result<CancelResult, AppError> {
-    authorize(&window, false)?;
-    work(state.inner().clone(), false, move |s| Ok(s.cancel(request))).await
+    authorize(&window, "cancel_import", false)?;
+    work(state.inner().clone(), "cancel_import", false, move |s| {
+        Ok(s.cancel(request))
+    })
+    .await
 }
 #[tauri::command]
 pub async fn get_operation_status(
@@ -286,10 +355,13 @@ pub async fn get_operation_status(
     state: State<'_, SharedStorage>,
     request: OperationRequest,
 ) -> Result<OperationStatus, AppError> {
-    authorize(&window, false)?;
-    work(state.inner().clone(), false, move |s| {
-        s.operation_status(request)
-    })
+    authorize(&window, "get_operation_status", false)?;
+    work(
+        state.inner().clone(),
+        "get_operation_status",
+        false,
+        move |s| s.operation_status(request),
+    )
     .await
 }
 #[tauri::command]
@@ -298,9 +370,15 @@ pub async fn list_recovery_copies(
     state: State<'_, SharedStorage>,
     request: EmptyRequest,
 ) -> Result<RecoveryResponse, AppError> {
-    authorize(&window, false)?;
+    authorize(&window, "list_recovery_copies", false)?;
     let _ = request;
-    work(state.inner().clone(), false, move |s| s.recoveries()).await
+    work(
+        state.inner().clone(),
+        "list_recovery_copies",
+        false,
+        move |s| s.recoveries(),
+    )
+    .await
 }
 #[tauri::command]
 pub async fn preview_recovery_copy(
@@ -308,10 +386,13 @@ pub async fn preview_recovery_copy(
     state: State<'_, SharedStorage>,
     request: IdRequest,
 ) -> Result<SelectionResult, AppError> {
-    authorize(&window, false)?;
-    work(state.inner().clone(), false, move |s| {
-        s.select_recovery(request.id)
-    })
+    authorize(&window, "preview_recovery_copy", false)?;
+    work(
+        state.inner().clone(),
+        "preview_recovery_copy",
+        false,
+        move |s| s.select_recovery(request.id),
+    )
     .await
 }
 
@@ -320,8 +401,8 @@ pub async fn list_tasks(
     window: WebviewWindow,
     state: State<'_, SharedStorage>,
 ) -> Result<ListTasksResponse, AppError> {
-    authorize(&window, false)?;
-    work(state.inner().clone(), false, |storage| {
+    authorize(&window, "list_tasks", false)?;
+    work(state.inner().clone(), "list_tasks", false, |storage| {
         storage.list().map(|tasks| ListTasksResponse { tasks })
     })
     .await
@@ -333,8 +414,8 @@ pub async fn create_task(
     state: State<'_, SharedStorage>,
     request: CreateTaskRequest,
 ) -> Result<CreateTaskResponse, AppError> {
-    authorize(&window, true)?;
-    work(state.inner().clone(), true, move |storage| {
+    authorize(&window, "create_task", true)?;
+    work(state.inner().clone(), "create_task", true, move |storage| {
         storage.create(request)
     })
     .await
@@ -352,12 +433,12 @@ mod tests {
 
     #[test]
     fn non_main_window_labels_are_rejected_with_operation_outcome() {
-        assert!(authorize_label("main", false).is_ok());
-        assert!(authorize_label("main", true).is_ok());
-        let read_err = authorize_label("secondary", false).unwrap_err();
+        assert!(authorize_label("main", "list_tasks", false).is_ok());
+        assert!(authorize_label("main", "create_task", true).is_ok());
+        let read_err = authorize_label("secondary", "browse_tasks", false).unwrap_err();
         assert_eq!(read_err.code, "INTERNAL_ERROR");
         assert_eq!(read_err.write_outcome, WriteOutcome::NotApplicable);
-        let write_err = authorize_label("secondary", true).unwrap_err();
+        let write_err = authorize_label("secondary", "update_task", true).unwrap_err();
         assert_eq!(write_err.code, "INTERNAL_ERROR");
         assert_eq!(write_err.write_outcome, WriteOutcome::NotCommitted);
     }
@@ -365,7 +446,10 @@ mod tests {
     #[test]
     fn worker_panic_reopens_safely_and_freezes_mutations_until_matching_status() {
         let (_temp, storage) = shared_storage();
-        let epoch = tauri::async_runtime::block_on(work(storage.clone(), false, |s| s.catalog()))
+        let epoch =
+            tauri::async_runtime::block_on(work(storage.clone(), "list_catalog", false, |s| {
+                s.catalog()
+            }))
             .unwrap()
             .epoch;
         let id = uuid::Uuid::new_v4().to_string();
@@ -374,16 +458,21 @@ mod tests {
             request_epoch: epoch.clone(),
             title: "uncertain".into(),
         };
-        let panic_write = tauri::async_runtime::block_on(work(storage.clone(), true, move |s| {
-            crate::domain::mutate(
-                s,
-                "create_task",
-                &pending.request_epoch,
-                &pending.operation_id,
-                &pending,
-                |_, _, _| -> Result<Effect, AppError> { panic!("simulated storage panic") },
-            )
-        }))
+        let panic_write = tauri::async_runtime::block_on(work(
+            storage.clone(),
+            "create_task_v2",
+            true,
+            move |s| {
+                crate::domain::mutate(
+                    s,
+                    "create_task",
+                    &pending.request_epoch,
+                    &pending.operation_id,
+                    &pending,
+                    |_, _, _| -> Result<Effect, AppError> { panic!("simulated storage panic") },
+                )
+            },
+        ))
         .unwrap_err();
         assert_eq!(panic_write.code, "INTERNAL_ERROR");
         assert_eq!(panic_write.write_outcome, WriteOutcome::Unknown);
@@ -394,30 +483,64 @@ mod tests {
             title: "after reconciliation".into(),
         };
         let request = next.clone();
-        let poisoned_write =
-            tauri::async_runtime::block_on(work(storage.clone(), true, move |s| {
-                s.create_v2(request)
-            }))
-            .unwrap_err();
+        let poisoned_write = tauri::async_runtime::block_on(work(
+            storage.clone(),
+            "create_task_v2",
+            true,
+            move |s| s.create_v2(request),
+        ))
+        .unwrap_err();
         assert_eq!(poisoned_write.code, "CHANGE_UNCONFIRMED");
         assert_eq!(poisoned_write.write_outcome, WriteOutcome::NotCommitted);
 
         assert!(
-            tauri::async_runtime::block_on(work(storage.clone(), false, |s| s.catalog()))
-                .unwrap()
-                .projects
-                .is_empty()
+            tauri::async_runtime::block_on(
+                work(storage.clone(), "list_catalog", false, |s| s.catalog())
+            )
+            .unwrap()
+            .projects
+            .is_empty()
         );
-        let status = tauri::async_runtime::block_on(work(storage.clone(), false, move |s| {
-            s.operation_status(OperationRequest {
-                request_epoch: epoch,
-                operation_id: id,
-            })
-        }))
+        let status = tauri::async_runtime::block_on(work(
+            storage.clone(),
+            "get_operation_status",
+            false,
+            move |s| {
+                s.operation_status(OperationRequest {
+                    request_epoch: epoch,
+                    operation_id: id,
+                })
+            },
+        ))
         .unwrap();
         assert!(matches!(status, OperationStatus::NotFound { .. }));
         assert!(
-            tauri::async_runtime::block_on(work(storage, true, move |s| s.create_v2(next))).is_ok()
+            tauri::async_runtime::block_on(work(storage, "create_task_v2", true, move |s| {
+                s.create_v2(next)
+            }))
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn m2_storage_errors_include_database_path_for_on_device_recovery() {
+        let (temp, storage) = shared_storage();
+        let path = temp.path().join("data").join("cue.sqlite3");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, b"not a sqlite file").unwrap();
+        let err =
+            tauri::async_runtime::block_on(work(storage, "browse_tasks", false, |s| s.catalog()))
+                .unwrap_err();
+        assert_eq!(err.code, "DATABASE_CORRUPT");
+        assert_eq!(
+            err.details
+                .as_ref()
+                .and_then(|d| d.database_path.as_deref()),
+            Some(path.to_string_lossy().as_ref())
+        );
+        assert!(
+            !err.format_diagnostic("browse_tasks", Some(1))
+                .contains("cue.sqlite3")
         );
     }
 }

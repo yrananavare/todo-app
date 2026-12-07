@@ -504,6 +504,31 @@ pub(crate) fn atomic_replace(temp: &Path, dest: &Path) -> std::io::Result<()> {
     )?
     .sync_all()
 }
+pub(crate) fn classify_io(err: &std::io::Error, fallback: &'static str) -> AppError {
+    use std::io::ErrorKind;
+    let code = match err.kind() {
+        ErrorKind::PermissionDenied => "FILE_ACCESS_DENIED",
+        ErrorKind::Unsupported => "FILESYSTEM_UNSUPPORTED",
+        ErrorKind::StorageFull => "DISK_FULL",
+        _ => match err.raw_os_error() {
+            #[cfg(windows)]
+            Some(1 | 50 | 120) => "FILESYSTEM_UNSUPPORTED",
+            #[cfg(windows)]
+            Some(39 | 112) => "DISK_FULL",
+            #[cfg(windows)]
+            Some(5) => "FILE_ACCESS_DENIED",
+            _ => fallback,
+        },
+    };
+    AppError::new(code)
+}
+fn replace_uncertain(err: &std::io::Error, temp: &Path) -> bool {
+    #[cfg(windows)]
+    if matches!(err.raw_os_error(), Some(1176 | 1177)) {
+        return true;
+    }
+    !temp.exists()
+}
 pub(crate) fn publish(
     path: &Path,
     bytes: &[u8],
@@ -519,31 +544,38 @@ pub(crate) fn publish(
             .create_new(true)
             .write(true)
             .open(&temp)
-            .map_err(|_| AppError::new("EXPORT_FAILED"))?;
+            .map_err(|err| classify_io(&err, "EXPORT_FAILED"))?;
         f.write_all(bytes)
             .and_then(|_| f.sync_all())
-            .map_err(|_| AppError::new("EXPORT_FAILED"))?;
+            .map_err(|err| classify_io(&err, "EXPORT_FAILED"))?;
         drop(f);
         let saved = read_bounded(&temp)?;
         validate(&saved)?;
         if digest(&saved) != expected {
             return Err(AppError::new("EXPORT_FAILED"));
         }
-        let published = atomic_replace(&temp, path).is_ok();
-        let final_bytes = read_bounded(path).map_err(|_| {
-            AppError::new(if published {
-                "EXPORT_UNCONFIRMED"
-            } else {
-                "EXPORT_FAILED"
-            })
-        })?;
+        if let Err(err) = atomic_replace(&temp, path) {
+            if !replace_uncertain(&err, &temp) {
+                return Err(classify_io(&err, "EXPORT_FAILED"));
+            }
+            let final_bytes =
+                read_bounded(path).map_err(|_| AppError::new("EXPORT_UNCONFIRMED"))?;
+            validate(&final_bytes).map_err(|_| AppError::new("EXPORT_UNCONFIRMED"))?;
+            if digest(&final_bytes) != expected {
+                return Err(AppError::new("EXPORT_UNCONFIRMED"));
+            }
+            OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(path)
+                .and_then(|f| f.sync_all())
+                .map_err(|_| AppError::new("EXPORT_UNCONFIRMED"))?;
+            return Ok(());
+        }
+        let final_bytes = read_bounded(path).map_err(|_| AppError::new("EXPORT_UNCONFIRMED"))?;
         validate(&final_bytes).map_err(|_| AppError::new("EXPORT_UNCONFIRMED"))?;
         if digest(&final_bytes) != expected {
-            return Err(AppError::new(if published {
-                "EXPORT_UNCONFIRMED"
-            } else {
-                "EXPORT_FAILED"
-            }));
+            return Err(AppError::new("EXPORT_UNCONFIRMED"));
         }
         OpenOptions::new()
             .read(true)
@@ -843,14 +875,28 @@ fn group_merge(
             .iter()
             .find(|x| x.id != e.id && name_key(&x.name) == name_key(&chosen.name))
         {
+            let existing = original.iter().find(|x| x.id == e.id);
             conflicts.push(Conflict {
                 kind: kind.into(),
                 id: e.id.clone(),
-                local_id: Some(other.id.clone()),
-                local_name: Some(other.name.clone()),
+                local_id: Some(
+                    existing
+                        .map(|x| x.id.clone())
+                        .unwrap_or_else(|| other.id.clone()),
+                ),
+                local_name: Some(
+                    existing
+                        .map(|x| x.name.clone())
+                        .unwrap_or_else(|| other.name.clone()),
+                ),
                 incoming_name: chosen.name.clone(),
                 title: None,
-                reason: "name_collision".into(),
+                reason: if existing.is_some() {
+                    "identity_name_collision"
+                } else {
+                    "name_collision"
+                }
+                .into(),
                 restores_trashed: false,
                 local_task: None,
                 incoming_task: None,

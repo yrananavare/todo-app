@@ -27,6 +27,11 @@ it("normalizes only notes line endings and preserves Unicode/content limits", ()
     dueOn: null, projectId: null, tagIds: [taskId, epoch], subtasks: [] };
   expect(editable(draft)).toMatchObject({ title: "Literal 😀", notes: " space \nnext\n", tagIds: [epoch, taskId] });
   expect(editorError({ ...draft, dueOn: "2026-02-30" })?.field).toBe("edit-due");
+  expect(editorError({ ...draft, title: "Bad\nline" })).toEqual({
+    field: "edit-title", message: "Keep the title on one line without control characters.",
+  });
+  expect(editorError({ ...draft, subtasks: [{ id: epoch, title: "ok", completed: false }, { id: taskId, title: "   ", completed: false }] })?.field)
+    .toBe(`child-${taskId}`);
 });
 it("checks response shapes and never silently returns an empty successful page", async () => {
   vi.mocked(invoke).mockResolvedValueOnce(page);
@@ -188,6 +193,17 @@ it("maps complete native conflicts and scoped resolutions while rejecting anothe
       tags: [{ id: taskId, choice: "rename", targetId: null, name: "Reviewed name" }] } } });
   vi.mocked(invoke).mockResolvedValueOnce({ ...wire, token: epoch });
   await expect(m2Api.preview(taskId, "merge", [])).rejects.toMatchObject({ code: "TRANSPORT_ERROR" });
+  const taskRecord = { id: taskId, title: "Restored", notes: "", subtasks: [], revision: 1, captureOrder: 1,
+    createdAt: "2026-12-06T12:00:00.000Z", updatedAt: "2026-12-06T12:00:00.000Z", status: "todo" as const,
+    importance: "none" as const, dueOn: null, projectId: null, tagIds: [],
+    completedAt: null, archivedAt: null, trashedAt: null };
+  vi.mocked(invoke).mockResolvedValueOnce({ ...wire, conflicts: [{ kind: "task", id: taskId, localId: taskId,
+    localName: null, incomingName: "Restored", title: "Restored", reason: "content", restoresTrashed: true,
+    localTask: { ...taskRecord, trashedAt: "2026-12-06T12:05:00.000Z" }, incomingTask: taskRecord,
+    localGroup: null, incomingGroup: null }] });
+  const restored = await m2Api.preview(taskId, "merge", []);
+  expect(restored.conflicts[0].reason).toContain("This choice will restore a deleted task.");
+  expect(restored.conflicts[0].reasonKind).toBe("content");
 });
 it("reads wrapped migration recovery records without inventing operation metadata", async () => {
   const copy = { id: taskId, reason: "pre_migration", operationId: null, requestEpoch: null, sourceGeneration: null,

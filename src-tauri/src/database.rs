@@ -71,6 +71,12 @@ pub fn configure(conn: &Connection) -> Result<(), AppError> {
             return Err(AppError::new("DATABASE_UNAVAILABLE"));
         }
     }
+    let journal: String = conn
+        .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+        .map_err(AppError::sql)?;
+    if !journal.eq_ignore_ascii_case("delete") {
+        return Err(AppError::new("DATABASE_UNAVAILABLE"));
+    }
     Ok(())
 }
 fn compact(s: &str) -> String {

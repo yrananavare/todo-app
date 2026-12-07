@@ -230,11 +230,15 @@
     "viewsSearchAndCursors": ["backup::tests::literal_unicode_search_views_filters_and_stable_pages"],
     "goalReviewRegressions": [
       "backup::tests::checklist_reopening_an_explicitly_open_draft_still_requires_consent",
-      "backup::tests::preview_revisions_revoke_old_plans_but_not_committed_receipts"
+      "backup::tests::preview_revisions_revoke_old_plans_but_not_committed_receipts",
+      "backup::tests::publish_classifies_io_errors_and_preserves_existing_destination_on_denied_replace",
+      "backup::tests::existing_group_name_collision_preserves_original_identity_for_keep_local_or_rename",
+      "backup::tests::configure_verifies_delete_rollback_journal_mode",
+      "commands::tests::m2_storage_errors_include_database_path_for_on_device_recovery"
     ],
     "goalReviewValidation": {
-      "automated": "121 frontend/safety tests, 58 file-backed Rust tests, TypeScript/Vite, strict all-target Clippy, Rust formatting and both sequential optimized native builds passed. The ignored standalone performance profile was not rerun.",
-      "nativeReadOnly": "Implementation session files\\native-m2-gap-review\\native-m2-acceptance.json: 10105 exact canonical summaries, historical deadline/Done-only controls, two-tag query payload, and Done-checklist reopen confirmation followed by cancellation and explicit draft discard. Real native export preserved full graph SHA-256 c3638c3d32d2ec56e43292517f01afc253c24da0eb8a829c3ba16afc76d1079d. Database bytes were unchanged; no external requests or leftover inspection listener.",
+      "automated": "129 frontend/safety tests, 62 file-backed Rust tests, TypeScript/Vite, strict all-target Clippy, Rust formatting and both sequential optimized native builds passed. The ignored standalone performance profile was not rerun.",
+      "nativeReadOnly": "Implementation session files\\native-m2-gap-review-2\\native-m2-acceptance.json: 10105 exact canonical summaries, historical deadline/Done-only controls, two-tag query payload, and Done-checklist reopen confirmation followed by cancellation and explicit draft discard. Real native export preserved full graph SHA-256 c3638c3d32d2ec56e43292517f01afc253c24da0eb8a829c3ba16afc76d1079d. Database bytes were unchanged; no external requests or leftover inspection listener.",
       "limitation": "ARM64 functional evidence, not new latency measurements or a full native accessibility pass. Normal-use executable was built but not launched. The required x64/reproducible baseline and remaining manual Windows gates are still open."
     },
     "filePublication": ["backup::tests::atomic_publication_preserves_existing_destination_on_validation_failure"],

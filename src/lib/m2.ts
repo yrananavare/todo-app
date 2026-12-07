@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { safeError } from "./tasks";
+import { messages, safeError } from "./tasks";
 import { normalizeTitle, titleError } from "./title";
 
 export type Status = "todo" | "in_progress" | "done";
@@ -71,6 +71,7 @@ export type Resolution = { kind: "task"; id: string; choice: "local" | "backup" 
   | { kind: "project" | "tag"; id: string; choice: "local" | "backup" | "reuse" | "rename"; targetId?: string; name?: string };
 export type Conflict = {
   kind: "task" | "project" | "tag"; id: string; name: string; reason: string;
+  reasonKind?: string;
   local: unknown; incoming: unknown; localId: string | null;
 };
 export type ImportPreview = {
@@ -125,11 +126,12 @@ export function editable(task: EditableTask): EditableTask {
 }
 export function editorError(task: EditableTask): { field: string; message: string } | null {
   const title = titleError(task.title);
-  if (title) return { field: "edit-title", message: title === "TITLE_TOO_LONG" ? "Use 240 characters or fewer." : "Enter a valid single-line title." };
+  if (title) return { field: "edit-title", message: messages[title] };
   const notes = notesError(task.notes);
   if (notes) return { field: "edit-notes", message: notes };
-  if (task.dueOn && !validDate(task.dueOn)) return { field: "edit-due", message: "Enter a real calendar date in YYYY-MM-DD format." };
-  if (task.subtasks.some(s => titleError(s.title))) return { field: "checklist", message: "Every checklist item needs a valid single-line title of 1-240 characters." };
+  if (task.dueOn && !validDate(task.dueOn)) return { field: "edit-due", message: messages.DATE_INVALID };
+  const badChild = task.subtasks.find(s => titleError(s.title));
+  if (badChild) return { field: `child-${badChild.id}`, message: "Every checklist item needs a valid single-line title of 1-240 characters." };
   return null;
 }
 const checklist = (x: unknown): x is ChecklistItem => object(x) && id(x.id) && canonicalTitle(x.title) && typeof x.completed === "boolean";
@@ -303,9 +305,21 @@ export const m2Api = {
       [{ id: r.id, choice: choices[r.choice], targetId: r.targetId ?? null, name: r.name ?? null }] : []);
     const response = await read("preview_import", { token, mode, resolutions: { tasks, projects: groups("project"), tags: groups("tag") } },
       (value): value is WirePreview => preview(value) && value.token === token && value.mode === mode);
+    const conflictReason = (c: WireConflict) => {
+      const base = c.reason === "identity_name"
+        ? "Same group ID with a different display name. Choose Keep local, Use backup, or an explicit new name."
+        : c.reason === "identity_name_collision"
+          ? "The chosen name for this existing group collides with another group. Choose Keep local or an explicit unique name."
+          : c.reason === "name_collision"
+            ? "Different group ID with the same normalized name. Explicitly reuse the existing group or give the incoming group a unique name."
+            : c.reason === "content"
+              ? "Same task ID with different content or lifecycle. Choose Keep local or Use backup."
+              : c.reason;
+      return c.restoresTrashed ? `${base} This choice will restore a deleted task.` : base;
+    };
     return { ...response, applicable: response.canApply, conflicts: response.conflicts.map(c => ({
       kind: c.kind, id: c.id, name: c.kind === "task" ? c.title ?? c.incomingName : c.incomingName,
-      reason: c.reason + (c.restoresTrashed ? " This choice restores a task from Trash." : ""),
+      reason: conflictReason(c), reasonKind: c.reason,
       localId: c.localId, local: c.kind === "task" ? c.localTask : c.localGroup,
       incoming: c.kind === "task" ? c.incomingTask : c.incomingGroup,
     })) };

@@ -163,6 +163,8 @@ export default function App() {
     const previousEpoch = current.current.page?.epoch;
     if (intent?.command === "set_task_lifecycle" && intent.request.action === "trash" && ack.effect.kind === "task")
       update({ undo: { id: ack.effect.taskId, revision: ack.effect.revision, epoch: ack.resultEpoch } });
+    else if (ack.effect.kind === "task" && current.current.undo?.id === ack.effect.taskId)
+      update({ undo: null });
     update({ pending: null, busy: null, error: null, status: "Change saved on this device." });
     const old = current.current.detail;
     const preservedDraft = old && dirtyEditor() && ack.effect.kind !== "import" &&
@@ -187,7 +189,9 @@ export default function App() {
       refreshed = await refresh();
     }
     if (!refreshed) {
-      update({ savedButStale: true, status: "Your change was saved, but the view could not refresh." }); return;
+      update({ savedButStale: true, status: ack.effect.kind === "import"
+        ? "Your restore committed, but the view could not refresh."
+        : "Your change was saved, but the view could not refresh." }); return;
     }
     const superseded = ack.resultEpoch !== current.current.page?.epoch;
     const taskId = ack.effect.kind === "task" ? ack.effect.taskId : null;
@@ -232,7 +236,18 @@ export default function App() {
           const latest = await m2Api.detail(current.current.detail.task.id);
           if (mounted.current) update({ conflict: latest, catalog: latest.catalog });
         } catch (readError: unknown) {
-          if (mounted.current) update({ status: `Your draft is retained. The current saved version could not be read (${safeError(readError, false).code}).` });
+          const detailErr = safeError(readError, false);
+          if (detailErr.code === "TASK_NOT_FOUND") {
+            const refreshed = await refresh();
+            if (mounted.current) update({
+              error, pending: current.current.pending?.unknown ? current.current.pending : null,
+              status: refreshed
+                ? "This task is no longer in the current dataset. Your draft is still here; copy it or close the editor."
+                : "Your draft is retained. This task is no longer in the current dataset.",
+            });
+          } else if (mounted.current) {
+            update({ status: `Your draft is retained. The current saved version could not be read (${detailErr.code}).` });
+          }
         }
       } else if (error.code === "STALE_IMPORT" || error.code === "STALE_DATASET") {
         const refreshed = await refresh();
@@ -251,7 +266,15 @@ export default function App() {
         if (!acknowledges(pending.intent, result.ack)) throw safeError(null, true);
         if (pending.intent.command === "create_task_v2") update({ capture: "" });
         await settle(result.ack, pending.done, result.currentEpoch);
-      } else update({ busy: null, pending: { ...pending, unknown: false }, error: null, status: "The operation did not commit. Your draft is retained; retry or edit it." });
+      } else {
+        const replaced = result.currentEpoch !== current.current.page?.epoch;
+        if (replaced) await refresh();
+        if (!mounted.current) return;
+        update({ busy: null, pending: replaced ? null : { ...pending, unknown: false }, error: null,
+          status: pending.intent.command === "apply_import"
+            ? `The import did not commit. Your prior data is unchanged.${replaced ? " Another restore replaced the dataset." : ""}`
+            : `The operation did not commit. Your draft is retained; ${replaced ? "another restore replaced the dataset." : "retry or edit it."}` });
+      }
     } catch (e: unknown) {
       if (mounted.current) update({ busy: null, error: safeError(e, false), pending: { ...pending, unknown: true }, status: "The operation is still unconfirmed. Keep its exact intent unchanged." });
     } finally { mutationGate.current = false; }
@@ -334,13 +357,24 @@ export default function App() {
         void execute({ command: kind === "project" ? "remove_project" : "remove_tag", request: { context: context(epoch), id: group.id, expectedRevision: group.revision, expectedGeneration: generation } });
       } } });
   };
-  const changeQuery = (patch: Partial<Query>) => navigate(() => {
-    const query = { ...current.current.query, ...patch, cursor: null };
-    if (query.view === "completed" || (openOnlyView(query.view) && query.status === "done")) query.status = null;
-    if ((historicalView(query.view) && query.due === "overdue") || (!historicalView(query.view) && query.due === "past")) query.due = "any";
-    update({ query, detail: null, draft: null, pending: null });
-    void refresh(query);
-  });
+  const changeQuery = (patch: Partial<Query>) => {
+    if (patch.search !== undefined && searchTimer.current !== null) {
+      window.clearTimeout(searchTimer.current); searchTimer.current = null;
+    }
+    const leavesView = (patch.view !== undefined && patch.view !== current.current.query.view) ||
+      (patch.projectId !== undefined && patch.projectId !== current.current.query.projectId);
+    const apply = () => {
+      const query = { ...current.current.query, ...patch, cursor: null };
+      if (query.view === "completed" || (openOnlyView(query.view) && query.status === "done")) query.status = null;
+      if ((historicalView(query.view) && query.due === "overdue") || (!historicalView(query.view) && query.due === "past")) query.due = "any";
+      update({ query, detail: null, draft: null, pending: null });
+      void refresh(query);
+    };
+    if (leavesView) { navigate(apply); return; }
+    if (acknowledged.current || current.current.busy === "save" || current.current.busy === "files" || current.current.pending?.unknown) return;
+    if (dirtyEditor() || current.current.otherDirty) update({ dialog: { kind: "dirty", next: apply } });
+    else apply();
+  };
   const saveAndContinue = (next: () => void) => {
     if (current.current.otherDirty) return;
     update({ dialog: null });
@@ -371,18 +405,26 @@ export default function App() {
       if (e.ctrlKey && e.key.toLowerCase() === "f") { e.preventDefault(); if (!current.current.dialog) focusBrowse("search"); }
       if (e.key === "Escape" && current.current.detail && !current.current.dialog) { e.preventDefault(); navigate(() => update({ detail: null, draft: null, conflict: null })); }
     };
-    const rollover = () => {
+    const rollover = (timerOnly: boolean) => {
       const s = current.current;
-      if (!s.busy && !s.pending && !acknowledged.current && s.screen === "browse" && !s.dialog) void refresh();
+      if (s.busy || s.pending || acknowledged.current || s.screen !== "browse" || s.dialog) return;
+      const dateChanged = !!s.page && localToday() !== s.page.localDate;
+      if (timerOnly && !dateChanged) return;
+      if (!dateChanged && (dirtyEditor() || (s.page?.tasks.length ?? 0) > 100)) return;
+      void refresh();
     };
-    const timer = window.setInterval(rollover, 60000);
-    window.addEventListener("focus", rollover);
+    const onFocus = () => rollover(false);
+    const onVisible = () => { if (document.visibilityState === "visible") rollover(false); };
+    const timer = window.setInterval(() => rollover(true), 60000);
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onVisible);
     document.addEventListener("keydown", key);
     return () => {
       disposed = true; mounted.current = false; sequence.current++;
       current.current = { ...current.current, busy: null, windowReady: false };
       unlisten.current?.(); unlisten.current = null;
-      document.removeEventListener("keydown", key); window.removeEventListener("focus", rollover); window.clearInterval(timer);
+      document.removeEventListener("keydown", key); window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onVisible); window.clearInterval(timer);
       if (searchTimer.current !== null) window.clearTimeout(searchTimer.current);
     };
   }, []);
@@ -452,8 +494,16 @@ export default function App() {
       <main className="work-area"><header className="page-heading"><div className="brand-row"><h1 tabIndex={-1}>{heading}</h1><span className="local-badge">On this device</span></div></header>
         {model.windowError && <section className="notice" role="alert"><p>Cue couldn't prepare or close its window safely. Reopen Cue before making changes.</p><p>Diagnostic ID: {model.windowError.diagnosticId}</p></section>}
         {model.error && <section className={`notice ${model.stale || model.pending?.unknown ? "warning" : ""}`} role="alert">
-          <h2>{model.savedButStale ? "Your change was saved, but the view could not refresh." : model.pending?.unknown ? "We couldn't confirm this change." :
-            hardStops.has(model.error.code) ? "Cue couldn't safely open this data." : model.stale ? "Couldn't refresh. Showing the last successful result." : "This action couldn't finish. Your draft is still here."}</h2>
+          <h2>{model.savedButStale
+            ? acknowledged.current?.ack.effect.kind === "import"
+              ? "Your restore committed, but the view could not refresh."
+              : "Your change was saved, but the view could not refresh."
+            : model.pending?.unknown
+              ? model.pending.intent.command === "apply_import" ? "We couldn't confirm the restore." : "We couldn't confirm this change."
+              : hardStops.has(model.error.code) ? "Cue couldn't safely open this data."
+                : model.stale ? "Couldn't refresh. Showing the last successful result."
+                  : model.pending?.intent.command === "apply_import" ? "The import did not commit. Your prior data is unchanged."
+                    : "This action couldn't finish. Your draft is still here."}</h2>
           <p>{messages[model.error.code]}</p>
           {hardStops.has(model.error.code) && <p>Preserve your data folder and sidecars. Cue won't reset, downgrade, or silently skip invalid records.</p>}
           {model.pending?.unknown && <p>Keep this exact intent unchanged. Check its receipt or retry the same operation, never a new one.</p>}
@@ -481,7 +531,9 @@ export default function App() {
           <button disabled={frozen} onClick={() => {
             const undo = current.current.undo!;
             void execute({ command: "set_task_lifecycle", request: { context: { operationId: crypto.randomUUID(), requestEpoch: undo.epoch },
-              version: { id: undo.id, revision: undo.revision }, action: "restore" } }, () => update({ undo: null }));
+              version: { id: undo.id, revision: undo.revision }, action: "restore" } }, (ack, canonical) => {
+                update({ undo: null }); finishTaskAction(undo.id, [], ack, canonical);
+              });
           }}>Undo delete</button><button disabled={frozen} onClick={() => update({ undo: null })}>Dismiss</button></div>}
         {!model.page && !model.busy && <button disabled={frozen} onClick={() => void refresh()}>Retry opening tasks</button>}
         {model.screen === "browse" && <div className={`workspace-grid ${model.detail ? "has-editor" : ""}`}>
@@ -489,6 +541,7 @@ export default function App() {
             <form className="capture" onSubmit={e => { e.preventDefault(); submitCapture(); }}>
               <label htmlFor="task-title">Add to Inbox</label><div className="capture-line">
                 <input id="task-title" ref={captureInput} dir="auto" value={model.capture} placeholder="What do you need to do?"
+                  aria-invalid={model.error?.field === "title"}
                   disabled={!model.page || !model.windowReady || !!model.windowError || (!!model.error && hardStops.has(model.error.code))}
                   readOnly={model.busy === "save" || !!acknowledged.current || !!model.pending?.unknown} autoComplete="off"
                   onChange={e => { if (model.busy !== "save" && !model.pending?.unknown) update({ capture: e.target.value, pending: null, error: null }); }}
@@ -497,11 +550,11 @@ export default function App() {
                   onPaste={e => {
                     const el = e.currentTarget; const next = model.capture.slice(0, el.selectionStart ?? 0) + e.clipboardData.getData("text") + model.capture.slice(el.selectionEnd ?? model.capture.length);
                     const code = titleError(next); if (code === "TITLE_CONTROL_CHARACTER" || code === "TITLE_INVALID_UNICODE") {
-                      e.preventDefault(); update({ error: safeError({ code, diagnosticId: crypto.randomUUID(), writeOutcome: "notCommitted" }, true) });
+                      e.preventDefault(); update({ error: safeError({ code, diagnosticId: crypto.randomUUID(), writeOutcome: "notCommitted", field: "title" }, true) });
                     }
                   }} />
                 <button className="primary" type="submit" disabled={frozen || !model.page}>Add to Inbox</button></div>
-              <div className="input-meta"><span>Only saved changes persist.</span><span>{Array.from(normalizeTitle(model.capture)).length} / 240</span></div>
+              <div className="input-meta"><span>Only saved changes persist.</span><span id="counter" className={Array.from(normalizeTitle(model.capture)).length > 240 ? "over" : undefined}>{Array.from(normalizeTitle(model.capture)).length} / 240</span></div>
             </form>
             <form className="search-form" onSubmit={e => { e.preventDefault(); if (!searchComposing.current) search(searchDraft); }}>
               <label htmlFor="task-search">Search title or notes in this view</label><div className="field-line">
@@ -525,7 +578,10 @@ export default function App() {
               <label>Importance<select disabled={frozen} value={model.query.importance ?? ""} onChange={e => changeQuery({ importance: e.target.value as Query["importance"] || null })}>
                 <option value="">Any importance</option>{importances.map(s => <option key={s}>{s}</option>)}</select></label>
               <label>Project filter<select disabled={frozen} value={model.query.filterProjectId ?? ""} onChange={e => changeQuery({ filterProjectId: e.target.value || null })}>
-                <option value="">Any project</option><option value="none">No project</option>{model.catalog?.projects.map(g => <option key={g.id} value={g.id}>{g.name}</option>)}</select></label>
+                <option value="">Any project</option><option value="none">No project</option>
+                {model.query.filterProjectId && model.query.filterProjectId !== "none" && !model.catalog?.projects.some(g => g.id === model.query.filterProjectId) &&
+                  <option value={model.query.filterProjectId}>Removed project - clear this filter</option>}
+                {model.catalog?.projects.map(g => <option key={g.id} value={g.id}>{g.name}</option>)}</select></label>
               <fieldset className="tag-options" disabled={frozen}><legend>Tags (any selected tag)</legend>
                 {model.catalog?.tags.map(g => <label key={g.id}><input type="checkbox" checked={model.query.tagIds.includes(g.id)}
                   onChange={e => changeQuery({ tagIds: e.target.checked ? [...model.query.tagIds, g.id] : model.query.tagIds.filter(id => id !== g.id) })} /><bdi>{g.name}</bdi></label>)}
@@ -535,15 +591,19 @@ export default function App() {
               </fieldset>
               <label>Deadline<select disabled={frozen} value={model.query.due} onChange={e => changeQuery({ due: e.target.value as Query["due"] })}>
                 {deadlineChoices.map(due => <option key={due} value={due}>{deadlineLabels[due]}</option>)}</select></label>
-              <label>Sort<select disabled={frozen || model.query.view === "upcoming"} value={model.query.sort} onChange={e => changeQuery({ sort: e.target.value as Query["sort"] })}>
+              <label>Sort<select disabled={frozen || model.query.view === "upcoming"} aria-describedby={model.query.view === "upcoming" ? "upcoming-sort-help" : undefined}
+                value={model.query.sort} onChange={e => changeQuery({ sort: e.target.value as Query["sort"] })}>
                 <option value="newest">Newest captured</option><option value="oldest">Oldest captured</option><option value="due">Due date</option>
                 <option value="importance">Importance</option><option value="title">Title</option></select></label>
             </div>
             {model.query.view === "completed" && <p className="helper" id="completed-status-help">Completed contains only Done tasks; status filtering is unavailable.</p>}
-            {model.query.view === "upcoming" && <p className="helper">Upcoming groups deadlines by Overdue, Today, Next 7 days, and Later, then sorts by date.</p>}
+            {model.query.view === "upcoming" && <p className="helper" id="upcoming-sort-help">Upcoming groups deadlines by Overdue, Due today, Next 7 days, and Later, then sorts by date.</p>}
+            {model.query.view === "project" && model.catalog && !model.catalog.projects.some(g => g.id === model.query.projectId) &&
+              <p className="helper">This project is no longer in your collection.</p>}
             <div className="filter-tools"><p>{model.query.search && <>Search: <bdi>{model.query.search}</bdi>. </>}{model.query.status && `Status: ${statusLabel[model.query.status]}. `}
               {model.query.importance && `Importance: ${model.query.importance}. `}{model.query.due !== "any" && `Deadline: ${deadlineLabels[model.query.due]}. `}
-              {model.query.filterProjectId && `Project filter active. `}{model.query.tagIds.length > 0 && `Tag filters: ${model.query.tagIds.length} (any selected tag). `}</p>
+              {model.query.filterProjectId && <>Project: {model.query.filterProjectId === "none" ? "No project" : <bdi>{model.catalog?.projects.find(g => g.id === model.query.filterProjectId)?.name ?? "Removed project"}</bdi>}. </>}
+              {model.query.tagIds.length > 0 && `Tag filters: ${model.query.tagIds.length} (any selected tag). `}</p>
               <button disabled={frozen} onClick={clear}>Clear search and filters</button></div>
             <button disabled={frozen} onClick={() => changeQuery({ status: null, importance: null, filterProjectId: null, tagIds: [], due: "any" })}>Clear filters</button>
             <div className="list-heading"><h2>{model.page ? `${model.page.total} matching tasks` : "Tasks"}</h2>
@@ -586,10 +646,12 @@ export default function App() {
             <p>{g.openTasks} open · {g.completedTasks} completed</p></li>)}</ul></section>}
         {model.screen === "groups" && model.catalog && <Groups key={model.componentKey} catalog={model.catalog} frozen={frozen}
           onDirty={otherDirty => update({ otherDirty })} onRemove={removeGroup}
+          onClearPending={() => { if (!current.current.pending?.unknown) update({ pending: null, error: null }); }}
           onSave={(kind, id, name, expectedRevision, epoch, done) => void execute({ command: kind === "project" ? "save_project" : "save_tag",
             request: { context: context(epoch), id, name, expectedRevision } }, done)} />}
         {model.screen === "backup" && model.page && <Backup key={model.componentKey} generation={model.page.generation} frozen={frozen && model.busy !== "files"}
           onDirty={otherDirty => update({ otherDirty })} onBusy={busy => update({ busy: busy ? "files" : null })}
+          onClearPending={() => { if (!current.current.pending?.unknown) update({ pending: null, error: null }); }}
           onMutation={(intent, done) => void execute(intent, done)} />}
         <footer className="app-footer"><p>Stored on this device. No account or AI needed.</p><p>Ctrl+N capture · Ctrl+F search · Ctrl+S save</p></footer>
       </main>
@@ -614,10 +676,16 @@ export default function App() {
   </>;
 }
 
+function localToday(): string {
+  const now = new Date();
+  return `${String(now.getFullYear()).padStart(4, "0")}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+}
+
 function bucket(date: string | null, today: string): string {
   if (!date) return "No deadline";
   if (date < today) return "Overdue";
-  if (date === today) return "Today";
+  if (date === today) return "Due today";
   const end = new Date(`${today}T00:00:00.000Z`); end.setUTCDate(end.getUTCDate() + 7);
-  return date <= end.toISOString().slice(0, 10) ? "Next 7 days" : "Later";
+  const cutoff = end.getUTCFullYear() > 9999 ? "9999-12-31" : end.toISOString().slice(0, 10);
+  return date <= cutoff ? "Next 7 days" : "Later";
 }
