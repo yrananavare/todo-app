@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { m2Api, type Ack, type ImportPreview, type Mutation, type Recovery, type Resolution, type Selection, type TaskDetail } from "../lib/m2";
 import { messages, safeError, type AppError } from "../lib/tasks";
+import { capacityText, type Plan, type PlanVector } from "../lib/m3";
 
 type Props = {
   frozen: boolean; generation: number;
@@ -18,6 +19,12 @@ const taskConflictDiffs = (local: unknown, incoming: unknown): string[] => {
   if (local.status !== incoming.status) diffs.push(`Status: ${local.status} vs ${incoming.status}`);
   if (local.importance !== incoming.importance) diffs.push(`Importance: ${local.importance} vs ${incoming.importance}`);
   if (local.dueOn !== incoming.dueOn) diffs.push(`Deadline: ${local.dueOn ?? "none"} vs ${incoming.dueOn ?? "none"}`);
+  if (local.workMode !== incoming.workMode) diffs.push(`Work mode: ${local.workMode} vs ${incoming.workMode}`);
+  if (local.waitingReason !== incoming.waitingReason) diffs.push("Blocking reason differs");
+  if (local.followUpOn !== incoming.followUpOn) diffs.push("Follow-up differs");
+  if (local.estimateMinutes !== incoming.estimateMinutes) diffs.push("Estimate differs");
+  if (local.lastProgressAt !== incoming.lastProgressAt) diffs.push("Last meaningful progress differs");
+  if (local.lastReviewedAt !== incoming.lastReviewedAt) diffs.push("Last reviewed time differs");
   if (local.projectId !== incoming.projectId) diffs.push("Project assignment differs");
   if (JSON.stringify([...local.tagIds].sort()) !== JSON.stringify([...incoming.tagIds].sort())) diffs.push("Tag assignments differ");
   if (JSON.stringify(local.subtasks) !== JSON.stringify(incoming.subtasks)) diffs.push("Checklist differs");
@@ -78,7 +85,8 @@ export function Backup(p: Props) {
   const resolve = (resolution: Resolution) => {
     if (!selection) return;
     p.onClearPending?.();
-    const choices = [...resolutions.filter(v => (resolution.kind === "task" || v.kind !== "task") &&
+    const rank = (kind: Resolution["kind"]) => kind === "project" || kind === "tag" ? 0 : kind === "task" ? 1 : kind === "plan" || kind === "settings" ? 2 : 3;
+    const choices = [...resolutions.filter(v => rank(v.kind) <= rank(resolution.kind) &&
       (v.kind !== resolution.kind || v.id !== resolution.id)), resolution];
     setResolutions(choices);
     void run(() => compute(selection, mode, choices));
@@ -110,11 +118,12 @@ export function Backup(p: Props) {
   };
   const disabled = p.frozen || working;
   const stale = !!preview && preview.generation !== p.generation;
-  const groupConflicts = conflicts.filter(c => c.kind !== "task");
-  const visibleConflicts = groupConflicts.length ? groupConflicts : conflicts;
+  const groupConflicts = conflicts.filter(c => c.kind === "project" || c.kind === "tag");
+  const taskConflicts = conflicts.filter(c => c.kind === "task");
+  const visibleConflicts = groupConflicts.length ? groupConflicts : taskConflicts.length ? taskConflicts : conflicts;
   return <section aria-labelledby="backup-heading" aria-busy={working}>
     <h2 id="backup-heading">Backup &amp; restore</h2>
-    <p className="helper">JSON backups contain the entire collection, including Completed, Archived, Trash, and unused groups. They are plaintext, not encrypted. Keep them private.</p>
+    <p className="helper">Backup v2 contains the entire collection, including Completed, Archived, Trash, unused groups, all day plans/reservations, Waiting/Someday metadata and planning settings. Local review checkpoints are not a portable journal. Backups are plaintext, not encrypted.</p>
     <p className="helper">Supported JSON size: 25 MiB. Larger collections require Cue's documented offline data-folder backup. Recovery copies are never automatically deleted.</p>
     <div className="actions"><button disabled={disabled || !!selection} onClick={() => void run(async () => {
       const result = await m2Api.export();
@@ -129,8 +138,10 @@ export function Backup(p: Props) {
       {error.jsonPointer !== undefined && <p>JSON path: {error.jsonPointer || "(document)"}</p>}
       {!!error.additionalIssues && <p>{error.additionalIssues} additional validation issues.</p>}</div>}
     {selection && <section className="import-preview" aria-label="Import preview">
-      <h3><bdi>{selection.fileName}</bdi></h3><p>Backup format v1 · exported {selection.exportedAt}</p>
+      <h3><bdi>{selection.fileName}</bdi></h3><p>Backup format v{selection.formatVersion} · exported {selection.exportedAt}</p>
       <p>{selection.counts.tasks} tasks · {selection.counts.projects} projects · {selection.counts.tags} tags · {selection.counts.archived} archived · {selection.counts.trashed} in Trash</p>
+      <p>{selection.counts.plans} plans · {selection.counts.reservations} reservations · {selection.counts.unknownEstimates} unestimated reservations</p>
+      {preview?.compatibility && <p className="notice warning">{preview.compatibility}</p>}
       <label htmlFor="import-mode">Restore mode</label><select id="import-mode" value={mode} disabled={disabled}
         onChange={e => {
           p.onClearPending?.();
@@ -155,6 +166,25 @@ export function Backup(p: Props) {
             setResolutions(choices); void run(() => compute(selection, mode, choices));
           }}>Keep all local task conflicts</button>}
         {visibleConflicts.map(c => {
+          if (c.planning) return <fieldset key={`${c.kind}-${c.id}`} disabled={disabled}>
+            <legend>{c.kind}: <bdi>{c.name}</bdi></legend><p>{c.reason}</p>
+            <details open><summary>Compare planning consequences</summary><pre>{JSON.stringify(c.planning, null, 2)}</pre></details>
+            {c.planning.kind === "plan" && <><p>Local: {capacityText(c.planning.localCapacity)}</p><p>Backup: {capacityText(c.planning.incomingCapacity)}</p></>}
+            {(c.kind === "plan" || c.kind === "settings") && <>
+              <button onClick={() => { if (c.kind === "plan" || c.kind === "settings") resolve({ kind: c.kind, id: c.id, choice: "local" }); }}>Keep local {c.kind}</button>
+              <button onClick={() => { if (c.kind === "plan" || c.kind === "settings") resolve({ kind: c.kind, id: c.id, choice: "backup" }); }}>Use backup {c.kind}</button></>}
+            {c.planning.kind === "plan" && <PlanConflictEditor local={c.planning.local} incoming={c.planning.incoming} disabled={disabled}
+              onResolve={plan => resolve({ kind: "plan", id: c.id, choice: "edit", plan })} />}
+            {c.planning.kind === "assignment" && <><p>A task can have only one planned date. Choosing a date removes the losing reservations explicitly.</p>
+              {c.planning.dates.map(date => <button key={date} onClick={() => resolve({ kind: "assignment", id: c.id, choice: "assignment", date, activate: c.planning?.kind === "assignment" && c.planning.workMode === "someday" })}>
+                {c.planning?.kind === "assignment" && c.planning.workMode === "someday" ? "Activate and keep reservation on " : "Keep on "}{date}
+              </button>)}
+              <button onClick={() => resolve({ kind: "assignment", id: c.id, choice: "assignment", date: null, activate: false })}>Unplan; keep current work mode</button>
+              {c.planning.workMode === "someday" && c.planning.started && <button onClick={() => resolve({ kind: "assignment", id: c.id, choice: "assignment", date: null, activate: true })}>Explicitly activate started work and unplan</button>}
+              <p>To keep Someday with an incompatible started status, return to task choices and keep the local task.</p>
+            </>}
+          </fieldset>;
+          if (c.kind !== "task" && c.kind !== "project" && c.kind !== "tag") return null;
           const reasonKind = c.reasonKind ?? c.reason;
           const isSameIdGroup = c.kind !== "task" && (reasonKind === "identity_name" || reasonKind === "identity_name_collision" || c.localId === c.id);
           const canKeepLocal = c.kind === "task" || isSameIdGroup;
@@ -167,15 +197,15 @@ export function Backup(p: Props) {
           <details><summary>Compare local and backup</summary><h4>Local</h4><pre>{JSON.stringify(c.local, null, 2)}</pre>
             <h4>Backup</h4><pre>{JSON.stringify(c.incoming, null, 2)}</pre></details>
           {canKeepLocal && <label><input type="radio" name={`${c.kind}-${c.id}`} checked={resolutions.some(r => r.kind === c.kind && r.id === c.id && r.choice === "local")}
-            onChange={() => resolve({ kind: c.kind, id: c.id, choice: "local" })} />Keep local</label>}
+            onChange={() => { if (c.kind === "task" || c.kind === "project" || c.kind === "tag") resolve({ kind: c.kind, id: c.id, choice: "local" }); }} />Keep local</label>}
           {canUseBackup && <label><input type="radio" name={`${c.kind}-${c.id}`} checked={resolutions.some(r => r.kind === c.kind && r.id === c.id && r.choice === "backup")}
-            onChange={() => resolve({ kind: c.kind, id: c.id, choice: "backup" })} />Use backup</label>}
+            onChange={() => { if (c.kind === "task" || c.kind === "project" || c.kind === "tag") resolve({ kind: c.kind, id: c.id, choice: "backup" }); }} />Use backup</label>}
           {canReuse && <button onClick={() => {
-            if (c.kind !== "task" && c.localId) resolve({ kind: c.kind, id: c.id, choice: "reuse", targetId: c.localId });
+            if ((c.kind === "project" || c.kind === "tag") && c.localId) resolve({ kind: c.kind, id: c.id, choice: "reuse", targetId: c.localId });
           }}>Explicitly reuse local group</button>}
-          {c.kind !== "task" && <form onSubmit={e => {
+          {(c.kind === "project" || c.kind === "tag") && <form onSubmit={e => {
             e.preventDefault(); const form = new FormData(e.currentTarget); const name = form.get("name");
-            if (c.kind !== "task" && typeof name === "string") resolve({ kind: c.kind, id: c.id, choice: "rename", name });
+            if ((c.kind === "project" || c.kind === "tag") && typeof name === "string") resolve({ kind: c.kind, id: c.id, choice: "rename", name });
           }}><label htmlFor={`rename-${c.kind}-${c.id}`}>Rename incoming group</label><div className="field-line">
             <input id={`rename-${c.kind}-${c.id}`} name="name" required dir="auto" /><button type="submit">Use explicit new name</button></div></form>}
         </fieldset>;
@@ -185,6 +215,13 @@ export function Backup(p: Props) {
         <p className="preview-counts">{preview.counts.added} additions · {preview.counts.updated} updates · {preview.counts.unchanged} semantic equals · {preview.counts.keptLocal} kept local conflicts · {preview.counts.removed} removals</p>
         <p>Projects: {preview.counts.groupChanges.projects.added} added, {preview.counts.groupChanges.projects.updated} changed, {preview.counts.groupChanges.projects.removed} removed. Tags: {preview.counts.groupChanges.tags.added} added, {preview.counts.groupChanges.tags.updated} changed, {preview.counts.groupChanges.tags.removed} removed.</p>
         <p>Lifecycle effects: {preview.lifecycle.archived} archived, {preview.lifecycle.trashed} moved to Trash, {preview.lifecycle.restored} restored, {preview.lifecycle.completed} completed.</p>
+        <p>Plans: {preview.planning.plans.added} added, {preview.planning.plans.updated} updated, {preview.planning.plans.unchanged} unchanged, {preview.planning.plans.keptLocal} kept local.</p>
+        <p>Assignments: {preview.planning.assignments.added} added, {preview.planning.assignments.moved} moved, {preview.planning.assignments.removed} removed, {preview.planning.assignments.focusChanged} focus changes.</p>
+        <p>Settings {preview.planning.settingsChanged ? "will change" : "unchanged"}. Reservations {preview.planning.beforeReservations} → {preview.planning.afterReservations}; unknown effort {preview.planning.beforeUnknown} → {preview.planning.afterUnknown}.</p>
+        {preview.planning.capacities.length > 0 && <details open><summary>Affected full-day capacities</summary><ul>{preview.planning.capacities.map(c => <li key={c.date}>
+          <strong>{c.date}</strong><p>Before: {c.before ? capacityText(c.before) : "No saved plan"}</p><p>After: {c.after ? capacityText(c.after) : "No plan"}</p>
+          <p>Unavailable reservations: {c.before?.unavailableCount ?? 0} → {c.after?.unavailableCount ?? 0}</p>
+        </li>)}</ul></details>}
         {mode === "replace" && <div className="notice warning">
           <h3>Replace {preview.before.tasks} current tasks with {preview.after.tasks} backup tasks.</h3>
           <p>{preview.counts.removed} current task IDs are absent from the backup. Archived and Trash are included. Projects and tags are also replaced.</p>
@@ -193,7 +230,7 @@ export function Backup(p: Props) {
           <input id="replace-confirmation" value={confirmation} disabled={disabled || stale} autoComplete="off"
             onChange={e => setConfirmation(e.target.value)} />
         </div>}
-        {!preview.applicable && <p className="helper">Resolve all task and group conflicts before Apply. No backup choice is preselected.</p>}
+        {!preview.applicable && <p className="helper">Resolve all task, group, plan, assignment and settings conflicts before Apply. No backup choice is preselected.</p>}
         <div className="actions">
           <button className={mode === "replace" ? "danger" : "primary"} disabled={disabled || stale || !preview.applicable || (mode === "replace" && confirmation !== "REPLACE")}
             onClick={apply}>Create recovery copy and {mode === "replace" ? "replace" : "merge"}</button></div>
@@ -204,6 +241,7 @@ export function Backup(p: Props) {
       {copies === null ? <p>Recovery copies have not been loaded. Refresh recovery copies to retry.</p> : copies.length === 0 && <p>No recovery copies yet.</p>}
       <ul className="group-list">{copies?.map(c => <li key={c.id}><div>
         <strong>{c.reason === "migration" ? "Pre-migration SQLite copy" : "Pre-import JSON copy"}</strong><p>{c.timestamp} · {c.counts.tasks} tasks</p>
+        <p>{c.formatVersion ? `Portable format v${c.formatVersion}` : "SQLite snapshot"}{c.schemaVersion && ` · source schema v${c.schemaVersion}`}</p>
         <p>{c.reason === "migration" ? "Preserved before schema migration" : c.outcome === "committed" ? "Import committed" : c.outcome === "notApplied" ? "Import not applied" : "Operation outcome unknown"}</p>
         <p className="helper">{c.path}</p><details><summary>Recovery identity</summary>
           {c.reason === "import" && <p>Operation {c.operationId} · generation {c.sourceGeneration}</p>}
@@ -213,4 +251,25 @@ export function Backup(p: Props) {
       </li>)}</ul>
     </section>
   </section>;
+}
+function PlanConflictEditor({ local, incoming, disabled, onResolve }: {
+  local: Plan; incoming: Plan; disabled: boolean; onResolve: (plan: PlanVector) => void;
+}) {
+  const [entries, setEntries] = useState(local.entries.map(e => ({ ...e })));
+  const [budget, setBudget] = useState(local.budgetMinutes?.toString() ?? "");
+  const [error, setError] = useState("");
+  return <details><summary>Explicitly edit the resulting day plan</summary><form onSubmit={e => {
+    e.preventDefault();
+    if (budget !== "" && (!/^\d+$/.test(budget) || Number(budget) > 1440)) { setError("Capacity must be blank or 0–1,440 whole minutes."); return; }
+    onResolve({ date: local.date, budgetMinutes: budget === "" ? null : Number(budget), entries });
+  }}><label>Resulting capacity<input disabled={disabled} inputMode="numeric" value={budget} onChange={e => setBudget(e.target.value)} /></label>
+    <ol>{entries.map((entry, i) => <li key={entry.taskId}><bdi>{entry.taskId}</bdi><label><input disabled={disabled} type="checkbox" checked={entry.focus}
+      onChange={e => setEntries(entries.map(v => v.taskId === entry.taskId ? { ...v, focus: e.target.checked } : v))} />Focus</label>
+      <button type="button" disabled={disabled || i === 0} onClick={() => { const next = [...entries]; [next[i - 1], next[i]] = [next[i], next[i - 1]]; setEntries(next); }}>Move up</button>
+      <button type="button" disabled={disabled || i === entries.length - 1} onClick={() => { const next = [...entries]; [next[i], next[i + 1]] = [next[i + 1], next[i]]; setEntries(next); }}>Move down</button>
+      <button type="button" disabled={disabled} onClick={() => setEntries(entries.filter(v => v.taskId !== entry.taskId))}>Remove reservation</button></li>)}</ol>
+    {[...local.entries, ...incoming.entries].filter((e, i, all) => all.findIndex(v => v.taskId === e.taskId) === i && !entries.some(v => v.taskId === e.taskId)).map(e =>
+      <button type="button" disabled={disabled} key={e.taskId} onClick={() => setEntries([...entries, e])}>Add reservation {e.taskId}</button>)}
+    {error && <p role="alert">{error}</p>}<button disabled={disabled}>Use this explicitly edited plan</button>
+  </form></details>;
 }

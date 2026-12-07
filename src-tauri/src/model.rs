@@ -93,6 +93,25 @@ pub enum Importance {
     Medium,
     High,
 }
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkMode {
+    #[default]
+    Active,
+    Waiting,
+    Someday,
+}
+pub fn waiting_reason(raw: &str) -> Result<String, AppError> {
+    let s = raw.replace("\r\n", "\n").replace('\r', "\n");
+    let s = s.trim_matches(char::is_whitespace).to_string();
+    if s.is_empty() {
+        return Err(AppError::field("WAITING_REASON_REQUIRED", "waitingReason"));
+    }
+    if s.chars().count() > 1000 || s.chars().any(|c| c.is_control() && c != '\n' && c != '\t') {
+        return Err(AppError::field("WAITING_REASON_INVALID", "waitingReason"));
+    }
+    Ok(s)
+}
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ChecklistItem {
@@ -113,11 +132,34 @@ pub struct EditableTask {
     pub project_id: Option<String>,
     pub tag_ids: Vec<String>,
     pub subtasks: Vec<ChecklistItem>,
+    pub work_mode: WorkMode,
+    #[serde(deserialize_with = "required_option")]
+    pub waiting_reason: Option<String>,
+    #[serde(deserialize_with = "required_option")]
+    pub follow_up_on: Option<String>,
+    #[serde(deserialize_with = "required_option")]
+    pub estimate_minutes: Option<i64>,
 }
 impl EditableTask {
     pub fn normalize(&mut self) -> Result<(), AppError> {
         self.title = validate_title(&self.title)?;
         self.notes = notes(&self.notes)?;
+        if self.work_mode == WorkMode::Waiting {
+            self.waiting_reason = Some(waiting_reason(
+                self.waiting_reason.as_deref().unwrap_or(""),
+            )?);
+        } else if self.waiting_reason.is_some() || self.follow_up_on.is_some() {
+            return Err(AppError::field("WAITING_REASON_INVALID", "workMode"));
+        }
+        if self.follow_up_on.as_ref().is_some_and(|d| !valid_date(d)) {
+            return Err(AppError::field("DATE_INVALID", "followUpOn"));
+        }
+        if self
+            .estimate_minutes
+            .is_some_and(|n| !(1..=1440).contains(&n))
+        {
+            return Err(AppError::field("ESTIMATE_INVALID", "estimateMinutes"));
+        }
         if self.due_on.as_ref().is_some_and(|d| !valid_date(d)) {
             return Err(AppError::field("DATE_INVALID", "dueOn"));
         }
@@ -169,6 +211,16 @@ pub struct TaskDetail {
     #[serde(deserialize_with = "required_option")]
     pub trashed_at: Option<String>,
     pub revision: i64,
+    pub work_mode: WorkMode,
+    #[serde(deserialize_with = "required_option")]
+    pub waiting_reason: Option<String>,
+    #[serde(deserialize_with = "required_option")]
+    pub follow_up_on: Option<String>,
+    #[serde(deserialize_with = "required_option")]
+    pub estimate_minutes: Option<i64>,
+    pub last_progress_at: String,
+    #[serde(deserialize_with = "required_option")]
+    pub last_reviewed_at: Option<String>,
 }
 impl TaskDetail {
     pub fn editable(&self) -> EditableTask {
@@ -181,6 +233,10 @@ impl TaskDetail {
             project_id: self.project_id.clone(),
             tag_ids: self.tag_ids.clone(),
             subtasks: self.subtasks.clone(),
+            work_mode: self.work_mode.clone(),
+            waiting_reason: self.waiting_reason.clone(),
+            follow_up_on: self.follow_up_on.clone(),
+            estimate_minutes: self.estimate_minutes,
         }
     }
     pub fn set_editable(&mut self, e: EditableTask) {
@@ -192,6 +248,10 @@ impl TaskDetail {
         self.project_id = e.project_id;
         self.tag_ids = e.tag_ids;
         self.subtasks = e.subtasks;
+        self.work_mode = e.work_mode;
+        self.waiting_reason = e.waiting_reason;
+        self.follow_up_on = e.follow_up_on;
+        self.estimate_minutes = e.estimate_minutes;
     }
     pub fn capture(id: String, title: String, order: i64) -> Self {
         let now = timestamp();
@@ -207,15 +267,50 @@ impl TaskDetail {
             tag_ids: vec![],
             subtasks: vec![],
             created_at: now.clone(),
-            updated_at: now,
+            updated_at: now.clone(),
             completed_at: None,
             archived_at: None,
             trashed_at: None,
             revision: 1,
+            work_mode: WorkMode::Active,
+            waiting_reason: None,
+            follow_up_on: None,
+            estimate_minutes: None,
+            last_progress_at: now,
+            last_reviewed_at: None,
         }
     }
     pub fn validate(&self) -> Result<(), AppError> {
         validate_id(&self.id)?;
+        if self.work_mode == WorkMode::Waiting {
+            let reason = self
+                .waiting_reason
+                .as_deref()
+                .ok_or_else(|| AppError::new("WAITING_REASON_REQUIRED"))?;
+            if waiting_reason(reason)? != reason {
+                return Err(AppError::new("WAITING_REASON_INVALID"));
+            }
+        } else if self.waiting_reason.is_some() || self.follow_up_on.is_some() {
+            return Err(AppError::new("WAITING_REASON_INVALID"));
+        }
+        if self.follow_up_on.as_ref().is_some_and(|d| !valid_date(d)) {
+            return Err(AppError::field("DATE_INVALID", "followUpOn"));
+        }
+        if self
+            .estimate_minutes
+            .is_some_and(|n| !(1..=1440).contains(&n))
+        {
+            return Err(AppError::new("ESTIMATE_INVALID"));
+        }
+        if !valid_time(&self.last_progress_at)
+            || self
+                .last_reviewed_at
+                .as_ref()
+                .is_some_and(|t| !valid_time(t))
+            || (self.work_mode == WorkMode::Someday && self.status == Status::InProgress)
+        {
+            return Err(AppError::new("BACKUP_GRAPH_INVALID"));
+        }
         let canonical_title = validate_title(&self.title)?;
         let canonical_notes = notes(&self.notes)?;
         if self.due_on.as_ref().is_some_and(|d| !valid_date(d)) {
@@ -286,6 +381,10 @@ pub struct Dataset {
     pub projects: Vec<Entity>,
     pub tags: Vec<Entity>,
     pub tasks: Vec<TaskDetail>,
+    pub day_plans: Vec<crate::planning::DayPlan>,
+    pub planning_settings: crate::planning::PlanningSettings,
+    #[serde(skip)]
+    pub reviews: crate::review::ReviewState,
 }
 impl Dataset {
     pub fn validate(&self) -> Result<(), AppError> {
@@ -315,12 +414,15 @@ impl Dataset {
                 return Err(AppError::new("BACKUP_GRAPH_INVALID"));
             }
         }
+        crate::planning::validate_graph(self)?;
+        self.reviews.validate()?;
         Ok(())
     }
     pub fn canonicalize(&mut self) {
         self.projects.sort_by(|a, b| a.id.cmp(&b.id));
         self.tags.sort_by(|a, b| a.id.cmp(&b.id));
         self.tasks.sort_by_key(|t| t.capture_order);
+        self.day_plans.sort_by(|a, b| a.date.cmp(&b.date));
         for t in &mut self.tasks {
             t.tag_ids.sort();
         }
@@ -347,6 +449,10 @@ pub struct UpdateRequest {
     pub task: EditableTask,
     pub complete_remaining_subtasks: bool,
     pub reopen_for_checklist: bool,
+    pub confirm_stop_work: bool,
+    pub confirm_unplan: bool,
+    #[serde(deserialize_with = "required_option")]
+    pub plan_guard: Option<crate::planning::PlanGuard>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -425,6 +531,29 @@ pub enum Effect {
     #[serde(rename_all = "camelCase")]
     Tag { id: String, affected_tasks: usize },
     #[serde(rename_all = "camelCase")]
+    Plan {
+        plans: Vec<crate::planning::PlanRevision>,
+        activated_tasks: Vec<crate::planning::TaskRevision>,
+        changed: bool,
+    },
+    #[serde(rename_all = "camelCase")]
+    TaskPlan {
+        task_id: String,
+        revision: i64,
+        changed: bool,
+        plans: Vec<crate::planning::PlanRevision>,
+    },
+    #[serde(rename_all = "camelCase")]
+    Settings { revision: i64, changed: bool },
+    #[serde(rename_all = "camelCase")]
+    Review {
+        run_id: String,
+        revision: i64,
+        state: crate::review::RunState,
+        remaining_entities: usize,
+        changed: bool,
+    },
+    #[serde(rename_all = "camelCase")]
     Import {
         added: usize,
         updated: usize,
@@ -457,6 +586,8 @@ pub struct NamedEntity {
     pub affected_tasks: usize,
     pub open_tasks: usize,
     pub completed_tasks: usize,
+    pub actionable_tasks: usize,
+    pub waiting_tasks: usize,
 }
 #[derive(Clone, Debug, Serialize)]
 pub struct Catalog {
@@ -473,10 +604,34 @@ pub struct CatalogResponse {
 }
 #[derive(Clone, Debug, Serialize)]
 pub struct DetailResponse {
-    pub task: TaskDetail,
+    pub task: TaskView,
     pub epoch: String,
     pub generation: i64,
     pub catalog: Catalog,
+}
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskView {
+    #[serde(flatten)]
+    pub task: TaskDetail,
+    pub planned_on: Option<String>,
+    pub plan_revision: Option<i64>,
+}
+impl TaskView {
+    pub fn of(t: &TaskDetail, data: &Dataset) -> Self {
+        let plan = crate::planning::assignment(data, &t.id);
+        Self {
+            task: t.clone(),
+            planned_on: plan.map(|p| p.date.clone()),
+            plan_revision: plan.map(|p| p.revision),
+        }
+    }
+}
+impl std::ops::Deref for TaskView {
+    type Target = TaskDetail;
+    fn deref(&self) -> &Self::Target {
+        &self.task
+    }
 }
 #[derive(Clone, Debug, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
@@ -526,6 +681,18 @@ pub fn catalog(data: &Dataset) -> Catalog {
                     updated_at: e.updated_at.clone(),
                     revision: e.revision,
                     affected_tasks: matches.len(),
+                    actionable_tasks: matches
+                        .iter()
+                        .filter(|t| {
+                            crate::planning::live_open(t) && t.work_mode == WorkMode::Active
+                        })
+                        .count(),
+                    waiting_tasks: matches
+                        .iter()
+                        .filter(|t| {
+                            crate::planning::live_open(t) && t.work_mode == WorkMode::Waiting
+                        })
+                        .count(),
                     open_tasks: matches
                         .iter()
                         .filter(|t| {

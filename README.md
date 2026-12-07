@@ -1,16 +1,23 @@
 # Cue
 
-Cue is a Windows-first, offline personal task manager. Milestone 2 extends
-durable title-only capture with explicit editing, notes, status, importance,
-date-only deadlines, projects/tags, checklist items, archive and recoverable
-Trash, scoped retrieval, and complete JSON backup/merge/replace restore.
+Cue is a Windows-first, offline personal task manager. Milestone 3 adds
+deliberate daily plans, optional effort/capacity, flexible focus picks,
+advisory WIP, Waiting/follow-ups, Someday and resumable daily/weekly reviews
+to the durable M2 task-management and backup/restore foundation.
 No account, AI provider, or external service is required.
 
-**Milestone acceptance is not complete.**
-See [M2 coverage and evidence](docs/milestone-2-acceptance.md) and the preserved
+**M3 is implemented; milestone acceptance is not complete.**
+See [M3 coverage and evidence](docs/milestone-3-acceptance.md), the preserved
+[M2 evidence](docs/milestone-2-acceptance.md), and
 [M1 evidence and remaining checks](docs/milestone-1-acceptance.md).
-Windows ARM64 was verified with user approval; the specified x64 performance
-baseline and some manual Windows checks remain unverified.
+The isolated optimized ARM64 app passed the covered native workflows and
+full-graph restart. Required x64/input-to-render performance and manual
+Windows accessibility/window/theme gates remain unverified.
+
+The [requirements and acceptance criteria](docs/milestone-3-requirements.md),
+[complete technical and interaction design](docs/milestone-3-design.md), and
+[interactive screen reference](docs/milestone-3-preview.html) remain available.
+The HTML reference is still fictional and memory-only, not the native app.
 
 ## Windows setup
 
@@ -58,11 +65,14 @@ the browser preview as a substitute for a native build.
 | `npm.cmd run test:rust` | File-backed Rust storage and crash tests |
 | `npm.cmd run build` | TypeScript check and optimized frontend assets |
 | `npm.cmd run native:build` | Optimized native normal-use executable, no installer bundle |
-| `npm.cmd run native:test-build` | Optimized native acceptance executable with an isolated identity |
-| `npm.cmd run native:m2-test-build` | Optimized M2 acceptance executable in a separate target/data identity |
-| `npm.cmd run native:m2-test -- <exe> <unused evidence directory>` | Real native M2 UI, file-dialog and restore acceptance harness |
+| `npm.cmd run native:test-build` | Current M3 acceptance build, isolated from normal-use and historical M1/M2 data |
+| `npm.cmd run native:m3-test-build` | Explicit M3 acceptance build in `target\acceptance-m3` |
+| `npm.cmd run native:m3-test -- <exe> <unused evidence directory>` | Native M3 migration, planning/review/UI, file-dialog and restore harness |
 
-Build the normal-use executable and launch it:
+Close any older same-identity Cue instance before launching a new build.
+The first M3 startup upgrades an exact v1/v2 database only after preserving a
+verified recovery copy. Do not run an older executable against upgraded data.
+Build the normal-use executable and launch it deliberately:
 
 ```powershell
 npm.cmd run native:build
@@ -70,18 +80,14 @@ if ($LASTEXITCODE -eq 0) { & .\src-tauri\target\release\cue.exe }
 ```
 
 Normal-use builds write `src-tauri\target\release\cue.exe`; acceptance builds use
-the separate `src-tauri\target\acceptance\release\cue.exe`, so they do not replace
+the separate `src-tauri\target\acceptance-m3\release\cue.exe`, so they do not replace
 the normal app. Use `native:dev`, not raw `tauri dev`, to keep development data separate.
-M2 acceptance builds use `src-tauri\target\acceptance-m2\release\cue.exe` and
-the distinct product `Cue (Acceptance M2)`.
-The M2 harness also accepts `--review-gaps <prior JSON>` after its executable
-and unused evidence-directory arguments for a read-only review of the preserved
-measurement fixture. It checks native controls and checklist-confirmation
-cancellation, then exports and verifies the unchanged full graph; it does not
-repeat performance measurements or replace the dataset.
-The acceptance build is marked `Cue (Acceptance)` in its Windows product metadata;
-the harness rejects normal-use, development, and older unmarked binaries before
-launching them.
+The current acceptance product is **`Cue (Acceptance M3)`**. The harness
+rejects normal-use, development and M1/M2 executables before preparing data.
+The builder rejects `--milestone-2` (including `native:m2-test-build`) so new
+schema-v3 code cannot accidentally upgrade preserved M2 acceptance fixtures.
+Historical harnesses are retained for their matching preserved binaries;
+rebuilding historical milestones requires their matching source revision.
 This executable is not a signed installer or a verified public distribution.
 Capture/listing in the bundled native executable needs no running Vite server.
 
@@ -145,10 +151,12 @@ created, renamed, assigned and removed without deleting tasks. Names preserve
 display spelling but are unique by NFC/full Unicode casefold; removal includes
 assignments in Completed, Archived and Trash.
 
-Inbox is live open work with no project; All tasks is every live task including
-Done; Upcoming is live open work with any deadline, including overdue and
-distant dates. Projects include live Done work and separate open/completed
-counts. Completed, Archived and Trash have their own explicit scopes.
+Inbox is live open **active-mode** work with no project; Waiting and Someday
+have their own views. All tasks is every live task, including Done and every
+work mode. Upcoming is live open work with any deadline, including Waiting,
+Someday, overdue and distant dates. Projects retain open/completed counts
+and add actionable/waiting counts. Completed, Archived and Trash keep their
+explicit lifecycle scopes.
 Literal title/notes search never treats `%` or `_` as SQL wildcards. Search
 debounces 150 ms (Enter/clear is immediate); status, importance, project, tag
 and due filters compose. Stable sorts and generation-bound 100-row pagination
@@ -165,12 +173,59 @@ capture does not silently rebase an unsaved editor draft; review the refreshed
 task/group choices before reapplying it. Failed or unconfirmed Save-and-continue
 cancels its queued navigation, even if a later exact-intent retry succeeds.
 
+## Planning, Waiting, and reviews
+
+Today contains only deliberately selected work. **Plan day** stages date,
+ordered selections, focus and optional capacity until explicit Save/Cancel.
+A task has at most one planned date. Moving it previews both source and target
+and commits them together; uncompleted older assignments remain Carryovers
+until explicitly moved or removed. Deadlines, planned dates and follow-ups
+never substitute for one another. Capture still adds only to Inbox.
+
+Effort is optional whole minutes (1-1,440); a day's capacity is optional
+0-1,440 minutes, with no assumed eight-hour default. Full-day load includes
+completed, waiting and unavailable reservations. Unknown estimates stay
+unknown, not zero. Focus defaults to three and WIP to an advisory three;
+overbooking and extra focus picks warn without blocking capture or saving.
+WIP includes started waiting work across all plans/projects/filters.
+
+Waiting requires a plain-text blocking reason and can have a follow-up date.
+Resolving it clears the blocker/follow-up, not its started state or deadline.
+Someday is separate from active commitments. Deferring started/planned work
+requires explicit stop/unplan consent; activation never silently plans it.
+Archive/Trash preserve reservations, which remain labelled and included in
+capacity until explicitly removed. Removing a plan link is not task deletion
+and does not edit Trash content; restoring a task does not recreate a separately
+removed reservation.
+
+Daily and weekly reviews are user-opened workflows. They cover carryovers,
+deadlines, Inbox, waiting items, Someday, stale work and projects without an
+actionable next action. Each chosen action commits independently with its
+checkpoint; cancelling later does not undo earlier saved actions. Continue
+after restart or explicitly start fresh. Changed candidates reappear; finish
+reports distinct remaining items instead of claiming every step was resolved.
+
+The stale default is **7 local calendar days**, configurable in Planning
+settings; zero disables stale flags only. Starting, reopening, checking a
+previously incomplete checklist item, completing or explicitly marking progress
+resets progress time. Cosmetic edits, planning, Waiting changes and review
+Keep do not. Existing pre-M3 tasks use creation/completion dates because earlier
+progress history was not recorded. Plans are current intentions, not timesheets
+or immutable historical analytics.
+
+Planner, task and capture drafts remain independent. Native read-only draft
+previews calculate capacity and validate source/target consequences; Save
+revalidates them. Revision/generation conflicts retain drafts for explicit
+comparison/reapply. Ctrl+S saves the active editor, planner or settings, not a
+hidden pane. No recurring scheduler, reminder, timer or AI agent is running.
+
 ## Architecture and data
 
 React owns presentation and transient form state. A typed adapter checks native
 response/error shapes; Rust owns domain validation and persistence. The only
-application commands cover typed capture/query/detail/catalog, task/group
-mutations, durable receipt reads, and scoped backup/import/recovery. They require the main
+application commands cover typed capture/query/detail/catalog, task/group,
+plan/settings/review mutations, read-only draft previews, durable receipt reads,
+and scoped backup/import/recovery. They require the main
 window and run all SQLite opening, migration, integrity checks, transactions,
 and lock waits on a blocking worker. A serialized connection is discarded after
 failure and safely reopened on retry.
@@ -187,20 +242,22 @@ directory:
 |---|---|
 | Normal-use `local.cue.desktop` | `%LOCALAPPDATA%\local.cue.desktop\data\cue.sqlite3` |
 | Development `local.cue.desktop.dev` | `%LOCALAPPDATA%\local.cue.desktop.dev\data\cue.sqlite3` |
-| Acceptance `local.cue.desktop.acceptance` | `%LOCALAPPDATA%\local.cue.desktop.acceptance\data\cue.sqlite3` |
-| M2 acceptance `local.cue.desktop.acceptance.m2` | `%LOCALAPPDATA%\local.cue.desktop.acceptance.m2\data\cue.sqlite3` |
+| Historical M1 acceptance `local.cue.desktop.acceptance` | `%LOCALAPPDATA%\local.cue.desktop.acceptance\data\cue.sqlite3` |
+| Historical M2 acceptance `local.cue.desktop.acceptance.m2` | `%LOCALAPPDATA%\local.cue.desktop.acceptance.m2\data\cue.sqlite3` |
+| M3 acceptance `local.cue.desktop.acceptance.m3` | `%LOCALAPPDATA%\local.cue.desktop.acceptance.m3\data\cue.sqlite3` |
 
 The single-instance plugin uses the configured identity. A second same-identity
 launch exits and requests restore/focus of the existing window. Different build
 identities have different data roots.
 
-Schema v2 owns tasks, projects, tags, task-tag links, checklist items, dataset
-metadata and operation receipts. An exact recognized v1 database is preserved
-with a verified SQLite backup-API snapshot before transactional migration.
-M1 identities/titles/timestamps/revisions/capture order remain intact. Unknown
-or newer schemas fail closed; there is no destructive reset or repair.
-The connection verifies the
-owned schema, `quick_check`, DELETE rollback journaling, `synchronous=FULL`,
+Schema v3 extends the M2 tables with task work-mode/progress fields, day plans,
+unique reservations, planning settings and local review runs/marks. Exact v1/v2
+databases are preserved with verified SQLite backup-API snapshots before
+transactional upgrade. Old content, relationships, revisions, sequence high-water
+and legacy receipt bytes are retained; v2 epoch/generation are unchanged by
+the migration. Unknown/newer schemas fail closed, without reset or repair.
+The connection verifies the owned schema and integrity,
+DELETE rollback journaling, `synchronous=FULL`,
 foreign keys, and a 3,000 ms busy timeout. Explicit transactions only acknowledge
 successful commit. Durability also depends on filesystem/device guarantees.
 
@@ -221,8 +278,13 @@ Use **Backup & restore** to export a consistent full-collection JSON snapshot
 through the native Save dialog. Publication is atomic and verified; cancellation
 is not success. Import uses the native Open dialog and validates the entire file
 before any applicable preview. Default Merge retains absent local records and
-requires explicit conflict/taxonomy choices. Replace adopts the entire graph,
-including empty backups, only after exact `REPLACE` confirmation.
+requires explicit task/taxonomy, date-plan, assignment and settings conflict
+choices. Exports are portable format **v2**, including all plans and settings.
+Old v1 Merge preserves M3-only fields absent from that file; v1 Replace clearly
+warns that plans/checkpoints are cleared and planning defaults reset.
+Replace adopts the entire graph, including empty backups, only after exact
+`REPLACE` confirmation. Local review checkpoints are not a portable journal;
+task progress/review timestamps are portable.
 
 Both modes require a verified pre-import recovery copy and manifest before
 mutation, and apply data/receipts/epoch/generation transactionally. Any intervening
@@ -258,34 +320,38 @@ after preserving the displaced data. There is no automatic repair/reset button.
 
 ## Native acceptance harnesses
 
-The M1 harness/evidence remains preserved for its original capture-only build.
-The M2 harness uses a separate disposable acceptance identity, real WebView2/CDP,
-native Open/Save dialog automation, and PID-specific Windows close requests.
-The historical M1 harness also uses an external SQLite lock helper. Neither exposes
-test commands in the app or fills the user's disk. It refuses existing acceptance
-data for a fresh run: preserve that directory before starting another run.
-Before starting any app it verifies the compiled Windows product metadata;
-before capturing it also checks the native window title and the newly initialized
-acceptance database. Identity inspection failures stop the run without launching.
+The M3 harness uses real WebView2/CDP, native Open/Save dialogs and PID-scoped
+Windows automation. It verifies compiled product metadata before preparing data,
+then verifies the window and isolated database before test writes. A fresh run
+refuses any existing M3 root or evidence directory. It creates a frozen M2
+database only in that new root, verifies the real startup migration and
+legacy receipt replay, then exercises M3 workflows and a 10,000-task restore.
+It uses Node's built-in `node:sqlite` for the isolated migration fixture;
+the verified Node 26 toolchain supports it. No production fault-injection
+commands are exposed and no normal-use/M1/M2 dataset is a test input.
 
 ```powershell
-npm.cmd run native:m2-test-build
-node scripts\native-m2-acceptance.mjs src-tauri\target\acceptance-m2\release\cue.exe C:\CueEvidence\m2-run-1
+npm.cmd run native:m3-test-build
+node scripts\native-m3-acceptance.mjs src-tauri\target\acceptance-m3\release\cue.exe C:\CueEvidence\m3-run-1
 # Verify the same dataset after a rebuild without changing prior evidence:
-node scripts\native-m2-acceptance.mjs src-tauri\target\acceptance-m2\release\cue.exe C:\CueEvidence\m2-run-2 --reopen C:\CueEvidence\m2-run-1\native-m2-acceptance.json
+node scripts\native-m3-acceptance.mjs src-tauri\target\acceptance-m3\release\cue.exe C:\CueEvidence\m3-reopen-1 --reopen C:\CueEvidence\m3-run-1\native-m3-acceptance.json
 ```
 
 Choose an unused evidence directory and an unused acceptance data root. Do not
 point the harness at a normal-use executable. It enables loopback inspection
-port 9432 for M2 (9431 in the historical M1 harness) only in the launched test process, blocks external HTTP(S) during
+port 9433 only in the launched M3 test process, blocks external HTTP(S) during
 covered interactions, and closes the app afterward. Keep the inspection endpoint
-local and do not enable it for everyday use.
+local and do not enable it for everyday use. Successful `--reopen` evidence must
+match this exact identity and full saved graph. Preserve failed fixtures rather
+than deleting/replacing them to get a clean result. Historical M1/M2 harnesses
+and evidence remain associated with their original binaries and ports 9431/9432.
 
 ## Milestone limits
 
-M2 does not include daily planning, Today/focus/effort/capacity, Waiting/blocked
-and follow-ups, guided review, recurrence, reminders/tray, AI, external
-integrations, cloud sync, collaboration, updates, installer/signing, or public
-distribution. Planning/review and Waiting workflows belong to M3; natural-language
-capture/AI belong to later milestones and installer/distribution to M6.
+M3 does not include AI/natural-language capture, recurrence, reminders/tray,
+time tracking/calendar scheduling, external integrations, cloud sync,
+collaboration, updates, installer/signing or public distribution.
+AI proposal interfaces/provider integration remain M4/M5; packaging and
+distribution remain M6. Linux/macOS and the outstanding native release gates
+are not claimed as passed.
 There are no disabled placeholders promising these features.

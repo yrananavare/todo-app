@@ -6,6 +6,7 @@ import App from "./App";
 import { editable, m2Api, type Ack, type Browse, type Catalog, type Detail, type Group, type ImportPreview, type Mutation, type TaskDetail, type TaskSummary } from "./lib/m2";
 import type { AppError } from "./lib/tasks";
 import { windowApi } from "./lib/window";
+import { countsM3, groupM3, planningFixture, previewM3, taskM3 } from "./test/m3Fixtures";
 
 vi.mock("./lib/m2", async original => ({ ...await original<typeof import("./lib/m2")>(),
   m2Api: { browse: vi.fn(), query: vi.fn(), catalog: vi.fn(), detail: vi.fn(), mutate: vi.fn(), operation: vi.fn(),
@@ -13,10 +14,10 @@ vi.mock("./lib/m2", async original => ({ ...await original<typeof import("./lib/
 vi.mock("./lib/window", () => ({ windowApi: { onClose: vi.fn(), close: vi.fn() } }));
 const epoch = "11111111-1111-4111-8111-111111111111";
 const now = "2026-12-06T12:00:00.000Z";
-const saved: TaskDetail = { id: "00000000-0000-4000-8000-000000000001", title: "Already saved", notes: "",
+const saved: TaskDetail = { ...taskM3, id: "00000000-0000-4000-8000-000000000001", title: "Already saved", notes: "",
   revision: 1, captureOrder: 1, createdAt: now, updatedAt: now, status: "todo", importance: "none", dueOn: null,
   projectId: null, tagIds: [], subtasks: [], completedAt: null, archivedAt: null, trashedAt: null };
-const group = (id: string, name: string): Group => ({ id, name, revision: 1, createdAt: now, updatedAt: now,
+const group = (id: string, name: string): Group => ({ ...groupM3, id, name, revision: 1, createdAt: now, updatedAt: now,
   affectedTasks: 2, openTasks: 2, completedTasks: 0 });
 let records: TaskDetail[];
 let generation: number;
@@ -30,9 +31,10 @@ const summary = (task: TaskDetail): TaskSummary => {
 };
 const catalog = (): Catalog => ({ epoch: currentEpoch, generation, projects, tags });
 const page = (tasks = records) => ({ epoch: currentEpoch, generation, localDate: "2026-12-06", tasks: tasks.map(summary),
-  total: tasks.length, viewTotals: { inbox: tasks.length, all: tasks.length, upcoming: 0, completed: 0, archived: 0, trash: 0, projects: {} }, nextCursor: null });
+  total: tasks.length, viewTotals: { waiting: 0, someday: 0, inbox: tasks.length, all: tasks.length, upcoming: 0, completed: 0, archived: 0, trash: 0, projects: {} }, nextCursor: null });
 const detail = (task = records[0]): Detail => ({ epoch: currentEpoch, generation, task, catalog: catalog() });
 const browse = (tasks = records, detailId: string | null = null): Browse => ({
+  planning: planningFixture,
   page: page(tasks), catalog: catalog(), detail: detailId ? detail(records.find(t => t.id === detailId)!) : null,
 });
 const ackFor = (intent: Mutation): Ack => {
@@ -302,6 +304,23 @@ it("Ctrl+N preserves a capture draft and Ctrl+F closes only a clean editor", asy
   await user.click(screen.getByRole("button", { name: "Keep editing" }));
   expect(title).toHaveValue("Already saved edited");
 });
+it("cancelling task edits preserves the independent capture draft and its input identity", async () => {
+  const { user, input } = await start();
+  const title = await open(user);
+  await user.type(title, " changed");
+  await user.keyboard("{Control>}n{/Control}");
+  expect(input).toHaveFocus();
+  expect(screen.getByLabelText("Title")).toHaveValue("Already saved changed");
+  await user.type(input, "Independent capture");
+  await user.click(screen.getByRole("button", { name: "Back to tasks" }));
+  const dialog = within(screen.getByRole("dialog"));
+  expect(dialog.getByText(/independent capture and planner drafts will be kept/)).toBeInTheDocument();
+  await user.click(dialog.getByRole("button", { name: "Discard changes" }));
+  expect(screen.queryByLabelText("Title")).not.toBeInTheDocument();
+  expect(screen.getByLabelText("Add to Inbox")).toBe(input);
+  expect(input).toHaveValue("Independent capture");
+  expect(m2Api.mutate).not.toHaveBeenCalled();
+});
 it("returning to capture supersedes an in-flight detail read", async () => {
   const { user, input } = await start(); let resolve!: (value: Detail) => void;
   vi.mocked(m2Api.detail).mockImplementationOnce(() => new Promise(done => { resolve = done; }));
@@ -434,7 +453,7 @@ it("finishes an acknowledged group create after read-only recovery without retry
     generation++;
     projects = [{
       id: intent.request.id, name: intent.request.name, revision: 1, createdAt: now, updatedAt: now,
-      affectedTasks: 0, openTasks: 0, completedTasks: 0,
+      affectedTasks: 0, openTasks: 0, completedTasks: 0, ...groupM3,
     }];
     return { ...intent.request.context, resultEpoch: epoch, committedGeneration: generation, replayed: false,
       effect: { kind: "project", id: intent.request.id, affectedTasks: 0 } };
@@ -721,12 +740,13 @@ it("still asks to reopen a Done parent when an incomplete checklist draft resele
 it.each([false, true])("resets obsolete scopes after replace and supports a fresh stale-plan review, stale=%s", async staleFirst => {
   const id = "22222222-2222-4222-8222-222222222222";
   projects = [group(id, "Old project")];
-  const counts = { tasks: 0, projects: 0, tags: 0, archived: 0, trashed: 0 };
+  const counts = { ...countsM3, tasks: 0, projects: 0, tags: 0, archived: 0, trashed: 0 };
   const effect = { kind: "import" as const, added: 0, updated: 0, unchanged: 0, keptLocal: 0, removed: 1,
     groupChanges: { projects: { added: 0, updated: 0, removed: 1 }, tags: { added: 0, updated: 0, removed: 0 } } };
-  vi.mocked(m2Api.choose).mockResolvedValue({ status: "selected", token: id, digest: "a".repeat(64),
+  vi.mocked(m2Api.choose).mockResolvedValue({ formatVersion: 2, status: "selected", token: id, digest: "a".repeat(64),
     fileName: "Empty backup", exportedAt: now, counts });
   vi.mocked(m2Api.preview).mockImplementation(async (_token, mode): Promise<ImportPreview> => ({
+    ...previewM3,
     planId: crypto.randomUUID(), epoch: currentEpoch, generation, mode, applicable: true, conflicts: [],
     counts: effect, before: { ...counts, tasks: 1, projects: 1 }, after: counts,
     lifecycle: { archived: 0, trashed: 0, restored: 0, completed: 0 },
@@ -787,6 +807,7 @@ it("keeps a removed project filter visibly clearable and clamps year-9999 Upcomi
   await waitFor(() => expect(screen.getByLabelText("Project filter")).toHaveValue(projectId));
   expect(within(screen.getByLabelText("Project filter")).getByRole("option", { name: "Removed project - clear this filter" })).toBeInTheDocument();
   vi.mocked(m2Api.browse).mockResolvedValue({
+    planning: planningFixture,
     page: { ...page([
       { ...saved, id: "00000000-0000-4000-8000-000000000021", title: "Today task", dueOn: "9999-12-28" },
       { ...saved, id: "00000000-0000-4000-8000-000000000022", title: "Year-end task", dueOn: "9999-12-31" },
@@ -821,12 +842,12 @@ it("focuses the exact invalid checklist item and blocks reapply when a conflicti
 
 it("uses truthful import failure and uncertainty headings and clears pending retries on cancel", async () => {
   const id = "22222222-2222-4222-8222-222222222222";
-  const counts = { tasks: 0, projects: 0, tags: 0, archived: 0, trashed: 0 };
+  const counts = { ...countsM3, tasks: 0, projects: 0, tags: 0, archived: 0, trashed: 0 };
   const effect = { kind: "import" as const, added: 0, updated: 0, unchanged: 0, keptLocal: 0, removed: 0,
     groupChanges: { projects: { added: 0, updated: 0, removed: 0 }, tags: { added: 0, updated: 0, removed: 0 } } };
-  vi.mocked(m2Api.choose).mockResolvedValue({ status: "selected", token: id, digest: "a".repeat(64),
+  vi.mocked(m2Api.choose).mockResolvedValue({ formatVersion: 2, status: "selected", token: id, digest: "a".repeat(64),
     fileName: "Empty backup", exportedAt: now, counts });
-  vi.mocked(m2Api.preview).mockResolvedValue({ planId: id, epoch: currentEpoch, generation, mode: "merge",
+  vi.mocked(m2Api.preview).mockResolvedValue({ ...previewM3, planId: id, epoch: currentEpoch, generation, mode: "merge",
     applicable: true, conflicts: [], counts: effect, before: counts, after: counts,
     lifecycle: { archived: 0, trashed: 0, restored: 0, completed: 0 } });
   const { user } = await start();

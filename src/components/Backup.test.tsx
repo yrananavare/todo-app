@@ -3,12 +3,13 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
 import { Backup } from "./Backup";
 import { m2Api, type ImportPreview, type Selection } from "../lib/m2";
+import { countsM3, previewM3 } from "../test/m3Fixtures";
 vi.mock("../lib/m2", async original => ({ ...await original<typeof import("../lib/m2")>(),
   m2Api: { choose: vi.fn(), chooseRecovery: vi.fn(), preview: vi.fn(), cancel: vi.fn(), export: vi.fn(), recoveries: vi.fn() } }));
 const id = "11111111-1111-4111-8111-111111111111";
-const counts = { tasks: 0, projects: 0, tags: 0, archived: 0, trashed: 0 };
-const selection: Selection = { status: "selected", token: id, digest: "a".repeat(64), fileName: "Empty.cue.json", exportedAt: "2026-12-06T12:00:00.000Z", counts };
-const preview: ImportPreview = { planId: id, epoch: id, generation: 1, mode: "merge", applicable: true, conflicts: [],
+const counts = { ...countsM3, tasks: 0, projects: 0, tags: 0, archived: 0, trashed: 0 };
+const selection: Selection = { formatVersion: 2, status: "selected", token: id, digest: "a".repeat(64), fileName: "Empty.cue.json", exportedAt: "2026-12-06T12:00:00.000Z", counts };
+const preview: ImportPreview = { ...previewM3, planId: id, epoch: id, generation: 1, mode: "merge", applicable: true, conflicts: [],
   counts: { added: 0, updated: 0, unchanged: 0, keptLocal: 0, removed: 2,
     groupChanges: { projects: { added: 0, updated: 0, removed: 0 }, tags: { added: 0, updated: 0, removed: 0 } } },
   before: { ...counts, tasks: 2 }, after: counts, lifecycle: { archived: 0, trashed: 0, restored: 0, completed: 0 } };

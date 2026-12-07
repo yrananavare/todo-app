@@ -14,6 +14,8 @@ pub enum View {
     Completed,
     Archived,
     Trash,
+    Waiting,
+    Someday,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -23,10 +25,13 @@ pub enum Sort {
     Due,
     Importance,
     Title,
+    FollowUp,
+    Progress,
 }
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum Due {
+    #[default]
     Any,
     None,
     Overdue,
@@ -36,7 +41,29 @@ pub enum Due {
     NextSeven,
     Later,
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Planned {
+    #[default]
+    Any,
+    Unplanned,
+    BeforeToday,
+    Today,
+    AfterToday,
+    OnDate {
+        date: String,
+    },
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum FollowUp {
+    #[default]
+    Any,
+    Due,
+    Future,
+    None,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Filters {
     pub statuses: Vec<Status>,
@@ -45,6 +72,12 @@ pub struct Filters {
     pub no_project: bool,
     pub tag_ids: Vec<String>,
     pub due: Due,
+    #[serde(default)]
+    pub work_modes: Vec<WorkMode>,
+    #[serde(default)]
+    pub planned: Planned,
+    #[serde(default)]
+    pub follow_up: FollowUp,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -69,7 +102,16 @@ pub struct BrowseRequest {
 pub struct BrowseResponse {
     pub page: Page,
     pub catalog: CatalogResponse,
-    pub detail: Option<TaskDetail>,
+    pub detail: Option<TaskView>,
+    pub planning: BrowsePlanning,
+}
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowsePlanning {
+    pub settings: crate::planning::PlanningSettings,
+    pub wip: crate::planning::Wip,
+    pub review_runs: Vec<crate::review::ReviewRun>,
+    pub migration_disclosure: bool,
 }
 #[derive(Clone)]
 pub(crate) struct Cursor {
@@ -77,6 +119,7 @@ pub(crate) struct Cursor {
     pub epoch: String,
     pub generation: i64,
     pub date: String,
+    pub zone_offset: i32,
     pub offset: usize,
 }
 #[derive(Debug, Serialize, Default)]
@@ -87,9 +130,11 @@ pub struct ViewTotals {
     pub completed: usize,
     pub archived: usize,
     pub trash: usize,
+    pub waiting: usize,
+    pub someday: usize,
     pub projects: BTreeMap<String, usize>,
 }
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskSummary {
     pub id: String,
@@ -108,6 +153,14 @@ pub struct TaskSummary {
     pub revision: i64,
     pub subtask_count: usize,
     pub completed_subtask_count: usize,
+    pub work_mode: WorkMode,
+    pub waiting_reason: Option<String>,
+    pub follow_up_on: Option<String>,
+    pub estimate_minutes: Option<i64>,
+    pub last_progress_at: String,
+    pub last_reviewed_at: Option<String>,
+    pub planned_on: Option<String>,
+    pub plan_revision: Option<i64>,
 }
 impl From<&TaskDetail> for TaskSummary {
     fn from(t: &TaskDetail) -> Self {
@@ -128,7 +181,25 @@ impl From<&TaskDetail> for TaskSummary {
             revision: t.revision,
             subtask_count: t.subtasks.len(),
             completed_subtask_count: t.subtasks.iter().filter(|s| s.completed).count(),
+            work_mode: t.work_mode.clone(),
+            waiting_reason: t.waiting_reason.clone(),
+            follow_up_on: t.follow_up_on.clone(),
+            estimate_minutes: t.estimate_minutes,
+            last_progress_at: t.last_progress_at.clone(),
+            last_reviewed_at: t.last_reviewed_at.clone(),
+            planned_on: None,
+            plan_revision: None,
         }
+    }
+}
+impl TaskSummary {
+    pub fn with_plan(t: &TaskDetail, plan: Option<&crate::planning::DayPlan>) -> Self {
+        let mut summary = Self::from(t);
+        if let Some(plan) = plan {
+            summary.planned_on = Some(plan.date.clone());
+            summary.plan_revision = Some(plan.revision);
+        }
+        summary
     }
 }
 #[derive(Debug, Serialize)]
@@ -147,18 +218,61 @@ fn live(t: &TaskDetail) -> bool {
 }
 fn member(t: &TaskDetail, view: &View, project: Option<&str>) -> bool {
     match view {
-        View::Inbox => live(t) && t.status != Status::Done && t.project_id.is_none(),
+        View::Inbox => {
+            live(t)
+                && t.status != Status::Done
+                && t.project_id.is_none()
+                && t.work_mode == WorkMode::Active
+        }
         View::All => live(t),
         View::Upcoming => live(t) && t.status != Status::Done && t.due_on.is_some(),
         View::Project => live(t) && t.project_id.as_deref() == project,
         View::Completed => live(t) && t.status == Status::Done,
         View::Archived => t.archived_at.is_some() && t.trashed_at.is_none(),
         View::Trash => t.trashed_at.is_some(),
+        View::Waiting => live(t) && t.status != Status::Done && t.work_mode == WorkMode::Waiting,
+        View::Someday => live(t) && t.status != Status::Done && t.work_mode == WorkMode::Someday,
     }
 }
-fn filtered(t: &TaskDetail, r: &QueryRequest, date: &str, next_seven: &str, key: &str) -> bool {
-    let f = &r.filters;
+pub fn validate_filters(f: &Filters) -> Result<(), AppError> {
+    for id in f.project_ids.iter().chain(&f.tag_ids) {
+        validate_id(id)?;
+    }
+    if let Planned::OnDate { date } = &f.planned {
+        crate::planning::check_date(date)?;
+    }
+    Ok(())
+}
+pub fn matches_filters(
+    t: &TaskDetail,
+    f: &Filters,
+    date: &str,
+    key: &str,
+    planned: Option<&str>,
+) -> bool {
+    let next_seven = NaiveDate::parse_from_str(date, "%Y-%m-%d")
+        .ok()
+        .and_then(|d| d.checked_add_days(Days::new(7)))
+        .unwrap_or_else(|| NaiveDate::from_ymd_opt(9999, 12, 31).unwrap())
+        .min(NaiveDate::from_ymd_opt(9999, 12, 31).unwrap())
+        .format("%Y-%m-%d")
+        .to_string();
     (f.statuses.is_empty() || f.statuses.contains(&t.status))
+        && (f.work_modes.is_empty() || f.work_modes.contains(&t.work_mode))
+        && match &f.planned {
+            Planned::Any => true,
+            Planned::Unplanned => planned.is_none(),
+            Planned::BeforeToday => planned.is_some_and(|d| d < date),
+            Planned::Today => planned == Some(date),
+            Planned::AfterToday => planned.is_some_and(|d| d > date),
+            Planned::OnDate { date } => planned == Some(date.as_str()),
+        }
+        && match f.follow_up {
+            FollowUp::Any => true,
+            FollowUp::None => t.follow_up_on.is_none(),
+            FollowUp::Due => t.follow_up_on.as_deref().is_some_and(|d| d <= date),
+            FollowUp::Future => t.follow_up_on.as_deref().is_some_and(|d| d > date),
+        }
         && (f.importances.is_empty() || f.importances.contains(&t.importance))
         && ((f.project_ids.is_empty() && !f.no_project)
             || t.project_id
@@ -178,8 +292,8 @@ fn filtered(t: &TaskDetail, r: &QueryRequest, date: &str, next_seven: &str, key:
             Due::NextSeven => t
                 .due_on
                 .as_deref()
-                .is_some_and(|d| d > date && d <= next_seven),
-            Due::Later => t.due_on.as_deref().is_some_and(|d| d > next_seven),
+                .is_some_and(|d| d > date && d <= next_seven.as_str()),
+            Due::Later => t.due_on.as_deref().is_some_and(|d| d > next_seven.as_str()),
         }
         && (key.is_empty() || name_key(&t.title).contains(key) || name_key(&t.notes).contains(key))
 }
@@ -212,7 +326,7 @@ impl Storage {
                     .tasks
                     .iter()
                     .find(|t| t.id == id)
-                    .cloned()
+                    .map(|t| TaskView::of(t, &snapshot.0))
                     .ok_or_else(|| AppError::new("TASK_NOT_FOUND"))
             })
             .transpose()?;
@@ -223,11 +337,18 @@ impl Storage {
             tags: groups.tags,
         };
         let date = Local::now().date_naive().format("%Y-%m-%d").to_string();
+        let planning = BrowsePlanning {
+            settings: snapshot.0.planning_settings.clone(),
+            wip: crate::planning::wip(&snapshot.0),
+            review_runs: snapshot.0.reviews.runs.clone(),
+            migration_disclosure: self.has_legacy_recovery(),
+        };
         let page = self.query_with_snapshot(r.query, date, Some(snapshot))?;
         Ok(BrowseResponse {
             page,
             catalog,
             detail,
+            planning,
         })
     }
     pub fn query(&mut self, r: QueryRequest) -> Result<Page, AppError> {
@@ -246,13 +367,7 @@ impl Storage {
         if !valid_date(&date) || NaiveDate::parse_from_str(&date, "%Y-%m-%d").is_err() {
             return Err(AppError::new("DATE_EVALUATION_FAILED"));
         }
-        let next_seven = NaiveDate::parse_from_str(&date, "%Y-%m-%d")
-            .map_err(|_| AppError::new("DATE_EVALUATION_FAILED"))?
-            .checked_add_days(Days::new(7))
-            .ok_or_else(|| AppError::new("DATE_EVALUATION_FAILED"))?
-            .min(NaiveDate::from_ymd_opt(9999, 12, 31).unwrap())
-            .format("%Y-%m-%d")
-            .to_string();
+        validate_filters(&r.filters)?;
         r.query = r.query.trim_matches(char::is_whitespace).to_string();
         if r.query.chars().count() > 200 {
             return Err(AppError::field("QUERY_TOO_LONG", "query"));
@@ -277,7 +392,12 @@ impl Storage {
                 .cursors
                 .get(&id)
                 .ok_or_else(|| AppError::new("STALE_QUERY"))?;
-            if c.hash != hash || c.epoch != epoch || c.generation != generation || c.date != date {
+            if c.hash != hash
+                || c.epoch != epoch
+                || c.generation != generation
+                || c.date != date
+                || c.zone_offset != Local::now().offset().local_minus_utc()
+            {
                 return Err(AppError::new("STALE_QUERY"));
             }
             c.offset
@@ -295,6 +415,8 @@ impl Storage {
             totals.completed += usize::from(member(t, &View::Completed, None));
             totals.archived += usize::from(member(t, &View::Archived, None));
             totals.trash += usize::from(member(t, &View::Trash, None));
+            totals.waiting += usize::from(member(t, &View::Waiting, None));
+            totals.someday += usize::from(member(t, &View::Someday, None));
             if live(t)
                 && let Some(id) = &t.project_id
             {
@@ -305,17 +427,29 @@ impl Storage {
             }
         }
         let key = name_key(&r.query);
+        let plan_index = crate::planning::plan_index(&data);
         let mut matches: Vec<_> = data
             .tasks
             .iter()
             .filter(|t| {
                 member(t, &r.view, r.project_id.as_deref())
-                    && filtered(t, &r, &date, &next_seven, &key)
+                    && matches_filters(
+                        t,
+                        &r.filters,
+                        &date,
+                        &key,
+                        plan_index.get(t.id.as_str()).map(|(p, _)| p.date.as_str()),
+                    )
             })
             .collect();
         matches.sort_by(|a, b| {
             let primary = if r.view == View::Upcoming {
                 due_cmp(a, b)
+            } else if r.view == View::Waiting {
+                a.follow_up_on
+                    .is_none()
+                    .cmp(&b.follow_up_on.is_none())
+                    .then(a.follow_up_on.cmp(&b.follow_up_on))
             } else {
                 match r.sort {
                     Sort::Newest => b.capture_order.cmp(&a.capture_order),
@@ -323,6 +457,12 @@ impl Storage {
                     Sort::Due => due_cmp(a, b),
                     Sort::Importance => importance(a).cmp(&importance(b)).then(due_cmp(a, b)),
                     Sort::Title => name_key(&a.title).cmp(&name_key(&b.title)),
+                    Sort::FollowUp => a
+                        .follow_up_on
+                        .is_none()
+                        .cmp(&b.follow_up_on.is_none())
+                        .then(a.follow_up_on.cmp(&b.follow_up_on)),
+                    Sort::Progress => a.last_progress_at.cmp(&b.last_progress_at),
                 }
             };
             primary.then(b.capture_order.cmp(&a.capture_order))
@@ -332,16 +472,21 @@ impl Storage {
             .iter()
             .skip(offset)
             .take(100)
-            .map(|t| TaskSummary::from(*t))
+            .map(|t| TaskSummary::with_plan(t, plan_index.get(t.id.as_str()).map(|(p, _)| *p)))
             .collect();
         // Drop invalidated cursors, but preserve page tokens for safe repeated reads of this snapshot.
-        self.cursors
-            .retain(|_, c| c.epoch == epoch && c.generation == generation && c.date == date);
+        self.cursors.retain(|_, c| {
+            c.epoch == epoch
+                && c.generation == generation
+                && c.date == date
+                && c.zone_offset == Local::now().offset().local_minus_utc()
+        });
         let next_cursor = if offset.saturating_add(100) < total {
             let id = Uuid::new_v4().to_string();
             self.cursors.insert(
                 id.clone(),
                 Cursor {
+                    zone_offset: Local::now().offset().local_minus_utc(),
                     hash,
                     epoch: epoch.clone(),
                     generation,

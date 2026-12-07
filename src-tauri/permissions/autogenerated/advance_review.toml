@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-advance-review"
+description = "Enables the advance_review command without any pre-configured scope."
+commands.allow = ["advance_review"]
+
+[[permission]]
+identifier = "deny-advance-review"
+description = "Denies the advance_review command without any pre-configured scope."
+commands.deny = ["advance_review"]

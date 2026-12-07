@@ -7,7 +7,7 @@ import type { Catalog } from "../lib/m2";
 const catalog: Catalog = { epoch: "11111111-1111-4111-8111-111111111111", generation: 1,
   projects: [{ id: "22222222-2222-4222-8222-222222222222", name: "Existing", revision: 3,
     createdAt: "2026-12-06T12:00:00.000Z", updatedAt: "2026-12-06T12:00:00.000Z",
-    affectedTasks: 5, openTasks: 2, completedTasks: 1 }], tags: [] };
+    affectedTasks: 5, openTasks: 2, completedTasks: 1, actionableTasks: 2, waitingTasks: 0 }], tags: [] };
 
 it.each([["project", 80], ["tag", 40]] as const)("validates %s names by Unicode scalars and keeps invalid drafts", async (kind, limit) => {
   const onSave = vi.fn(), onDirty = vi.fn();

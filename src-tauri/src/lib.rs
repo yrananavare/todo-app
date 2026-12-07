@@ -3,9 +3,15 @@ mod commands;
 mod database;
 mod domain;
 mod error;
+mod legacy;
+#[cfg(test)]
+mod m3_tests;
 mod migrations;
 mod model;
+mod planning;
+mod portability;
 mod query;
+mod review;
 mod storage;
 mod task;
 
@@ -56,7 +62,19 @@ pub fn run() {
             commands::cancel_import,
             commands::get_operation_status,
             commands::list_recovery_copies,
-            commands::preview_recovery_copy
+            commands::preview_recovery_copy,
+            commands::preview_day_plan,
+            commands::get_day_plan,
+            commands::get_planning_overview,
+            commands::save_day_plan,
+            commands::set_task_work_mode,
+            commands::mark_task_progress,
+            commands::save_planning_settings,
+            commands::start_review,
+            commands::get_review,
+            commands::advance_review,
+            commands::apply_review_action,
+            commands::finish_review
         ])
         .run(tauri::generate_context!())
         .unwrap_or_else(|_| {

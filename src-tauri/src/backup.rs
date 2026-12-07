@@ -21,6 +21,15 @@ use std::{
 use uuid::Uuid;
 
 pub const MAX_BYTES: usize = 26_214_400;
+fn portable_equal(a: &Dataset, b: &Dataset) -> bool {
+    let mut a = a.clone();
+    let mut b = b.clone();
+    a.canonicalize();
+    b.canonicalize();
+    a.reviews = Default::default();
+    b.reviews = Default::default();
+    a == b
+}
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Source {
@@ -44,15 +53,35 @@ pub struct Counts {
     pub tasks: usize,
     pub archived: usize,
     pub trashed: usize,
+    #[serde(default)]
+    pub plans: usize,
+    #[serde(default)]
+    pub reservations: usize,
+    #[serde(default)]
+    pub unknown_estimates: usize,
 }
 impl Counts {
     pub fn of(d: &Dataset) -> Self {
+        let unknown: HashSet<_> = d
+            .tasks
+            .iter()
+            .filter(|t| t.estimate_minutes.is_none())
+            .map(|t| t.id.as_str())
+            .collect();
         Self {
             projects: d.projects.len(),
             tags: d.tags.len(),
             tasks: d.tasks.len(),
             archived: d.tasks.iter().filter(|t| t.archived_at.is_some()).count(),
             trashed: d.tasks.iter().filter(|t| t.trashed_at.is_some()).count(),
+            plans: d.day_plans.len(),
+            reservations: d.day_plans.iter().map(|p| p.entries.len()).sum(),
+            unknown_estimates: d
+                .day_plans
+                .iter()
+                .flat_map(|p| &p.entries)
+                .filter(|e| unknown.contains(e.task_id.as_str()))
+                .count(),
         }
     }
 }
@@ -271,7 +300,7 @@ pub fn parse(bytes: &[u8]) -> Result<Backup, AppError> {
     let text = std::str::from_utf8(bytes).map_err(|_| AppError::new("BACKUP_INVALID"))?;
     let normalized = canonical_numbers(text)?;
     let mut d = serde_json::Deserializer::from_slice(&normalized);
-    let v = StrictSeed { depth: 1 }.deserialize(&mut d).map_err(|e| {
+    let mut v = StrictSeed { depth: 1 }.deserialize(&mut d).map_err(|e| {
         AppError::new(if e.to_string().contains("CUE_DUPLICATE") {
             "BACKUP_DUPLICATE_KEY"
         } else {
@@ -281,7 +310,7 @@ pub fn parse(bytes: &[u8]) -> Result<Backup, AppError> {
     d.end().map_err(|_| AppError::new("BACKUP_INVALID"))?;
     if v.get("formatVersion")
         .and_then(Value::as_i64)
-        .is_some_and(|n| n > 1)
+        .is_some_and(|n| n > 2)
     {
         return Err(AppError::new("BACKUP_TOO_NEW"));
     }
@@ -290,7 +319,20 @@ pub fn parse(bytes: &[u8]) -> Result<Backup, AppError> {
         &["format", "formatVersion", "exportedAt", "source", "data"],
     )?;
     shape(&v["source"], &["appVersion", "schemaVersion"])?;
-    shape(&v["data"], &["projects", "tags", "tasks"])?;
+    let version = v["formatVersion"]
+        .as_i64()
+        .ok_or_else(|| AppError::new("BACKUP_INVALID"))?;
+    if ![1, 2].contains(&version) {
+        return Err(AppError::new("BACKUP_INVALID"));
+    }
+    shape(
+        &v["data"],
+        if version == 1 {
+            &["projects", "tags", "tasks"]
+        } else {
+            &["projects", "tags", "tasks", "dayPlans", "planningSettings"]
+        },
+    )?;
     for kind in ["projects", "tags"] {
         for e in v["data"][kind]
             .as_array()
@@ -303,27 +345,35 @@ pub fn parse(bytes: &[u8]) -> Result<Backup, AppError> {
         .as_array()
         .ok_or_else(|| AppError::new("BACKUP_INVALID"))?
     {
-        shape(
-            t,
-            &[
-                "id",
-                "captureOrder",
-                "title",
-                "notes",
-                "status",
-                "importance",
-                "dueOn",
-                "projectId",
-                "tagIds",
-                "subtasks",
-                "createdAt",
-                "updatedAt",
-                "completedAt",
-                "archivedAt",
-                "trashedAt",
-                "revision",
-            ],
-        )?;
+        let mut keys = vec![
+            "id",
+            "captureOrder",
+            "title",
+            "notes",
+            "status",
+            "importance",
+            "dueOn",
+            "projectId",
+            "tagIds",
+            "subtasks",
+            "createdAt",
+            "updatedAt",
+            "completedAt",
+            "archivedAt",
+            "trashedAt",
+            "revision",
+        ];
+        if version == 2 {
+            keys.extend([
+                "workMode",
+                "waitingReason",
+                "followUpOn",
+                "estimateMinutes",
+                "lastProgressAt",
+                "lastReviewedAt",
+            ]);
+        }
+        shape(t, &keys)?;
         for s in t["subtasks"]
             .as_array()
             .ok_or_else(|| AppError::new("BACKUP_INVALID"))?
@@ -331,9 +381,32 @@ pub fn parse(bytes: &[u8]) -> Result<Backup, AppError> {
             shape(s, &["id", "title", "completed"])?;
         }
     }
+    if version == 1 {
+        let time = v["exportedAt"].clone();
+        for t in v["data"]["tasks"].as_array_mut().unwrap() {
+            let progress = if t["completedAt"].is_null() {
+                t["createdAt"].clone()
+            } else {
+                t["completedAt"].clone()
+            };
+            let t = t.as_object_mut().unwrap();
+            t.insert("workMode".into(), "active".into());
+            for key in [
+                "waitingReason",
+                "followUpOn",
+                "estimateMinutes",
+                "lastReviewedAt",
+            ] {
+                t.insert(key.into(), Value::Null);
+            }
+            t.insert("lastProgressAt".into(), progress);
+        }
+        v["data"]["dayPlans"] = serde_json::json!([]);
+        v["data"]["planningSettings"] = serde_json::json!({"focusTarget":3,"wipLimit":3,"staleAfterDays":7,"revision":1,"updatedAt":time});
+    }
     let mut b: Backup = serde_json::from_value(v).map_err(|_| AppError::new("BACKUP_INVALID"))?;
     if b.format != "cue.backup"
-        || b.format_version != 1
+        || ![1, 2].contains(&b.format_version)
         || !valid_time(&b.exported_at)
         || !(1..=MAX_SAFE).contains(&b.source.schema_version)
         || b.source.app_version.is_empty()
@@ -400,6 +473,9 @@ pub fn parse(bytes: &[u8]) -> Result<Backup, AppError> {
         error.additional_issues = Some(issue_count - 1);
         return Err(error);
     }
+    b.data
+        .validate()
+        .map_err(|_| AppError::pointer("BACKUP_GRAPH_INVALID", "/data".into()))?;
     b.data.canonicalize();
     Ok(b)
 }
@@ -407,15 +483,16 @@ pub fn serialize(data: Dataset) -> Result<(Backup, Vec<u8>), AppError> {
     data.validate()?;
     let mut b = Backup {
         format: "cue.backup".into(),
-        format_version: 1,
+        format_version: 2,
         exported_at: timestamp(),
         source: Source {
             app_version: env!("CARGO_PKG_VERSION").into(),
-            schema_version: 2,
+            schema_version: 3,
         },
         data,
     };
     b.data.canonicalize();
+    b.data.reviews = Default::default();
     let mut output = BoundedOutput {
         bytes: Vec::new(),
         exceeded: false,
@@ -637,6 +714,12 @@ pub struct Resolutions {
     pub tasks: Vec<TaskResolution>,
     pub projects: Vec<GroupResolution>,
     pub tags: Vec<GroupResolution>,
+    #[serde(default)]
+    pub plans: Vec<crate::portability::PlanResolution>,
+    #[serde(default)]
+    pub assignments: Vec<crate::portability::AssignmentResolution>,
+    #[serde(default)]
+    pub settings: Option<Choice>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -702,6 +785,7 @@ pub struct Conflict {
     pub incoming_task: Option<TaskDetail>,
     pub local_group: Option<NamedEntity>,
     pub incoming_group: Option<NamedEntity>,
+    pub planning: Option<crate::portability::PlanningConflict>,
 }
 #[derive(Clone, Debug, Serialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -725,6 +809,9 @@ pub struct ImportPreview {
     pub before: Counts,
     pub after: Counts,
     pub lifecycle: LifecycleEffects,
+    pub format_version: i64,
+    pub compatibility: Option<String>,
+    pub planning: crate::portability::PlanningChanges,
 }
 #[derive(Clone)]
 pub(crate) struct Plan {
@@ -738,6 +825,8 @@ fn semantic(a: &TaskDetail, b: &TaskDetail) -> bool {
         && a.completed_at == b.completed_at
         && a.archived_at == b.archived_at
         && a.trashed_at == b.trashed_at
+        && a.last_progress_at == b.last_progress_at
+        && a.last_reviewed_at == b.last_reviewed_at
 }
 fn group_merge(
     local: &mut Vec<Entity>,
@@ -793,6 +882,7 @@ fn group_merge(
                 incoming_task: None,
                 local_group: None,
                 incoming_group: None,
+                planning: None,
             });
             map.insert(
                 e.id.clone(),
@@ -902,6 +992,7 @@ fn group_merge(
                 incoming_task: None,
                 local_group: None,
                 incoming_group: None,
+                planning: None,
             });
         }
     }
@@ -912,12 +1003,16 @@ fn build_plan(
     incoming: &Dataset,
     r: &PreviewRequest,
     high_water: i64,
+    format_version: i64,
 ) -> Result<(Dataset, Effect, Vec<Conflict>, LifecycleEffects), AppError> {
     let mut lifecycle = LifecycleEffects::default();
     if r.mode == Mode::Replace {
         if !r.resolutions.tasks.is_empty()
             || !r.resolutions.projects.is_empty()
             || !r.resolutions.tags.is_empty()
+            || !r.resolutions.plans.is_empty()
+            || !r.resolutions.assignments.is_empty()
+            || r.resolutions.settings.is_some()
         {
             return Err(AppError::new("IMPORT_RESOLUTION_INVALID"));
         }
@@ -967,7 +1062,9 @@ fn build_plan(
                 t.status == Status::Done && old.is_none_or(|x| x.status != Status::Done),
             );
         }
-        return Ok((incoming.clone(), effects, vec![], lifecycle));
+        let mut after = incoming.clone();
+        after.reviews = Default::default();
+        return Ok((after, effects, vec![], lifecycle));
     }
     let mut after = before.clone();
     let mut conflicts = Vec::new();
@@ -1014,6 +1111,14 @@ fn build_plan(
         t.tag_ids.sort();
         t.tag_ids.dedup();
         if let Some(old) = after.tasks.iter_mut().find(|b| b.id == t.id) {
+            if format_version == 1 {
+                t.work_mode = old.work_mode.clone();
+                t.waiting_reason = old.waiting_reason.clone();
+                t.follow_up_on = old.follow_up_on.clone();
+                t.estimate_minutes = old.estimate_minutes;
+                t.last_progress_at = old.last_progress_at.clone();
+                t.last_reviewed_at = old.last_reviewed_at.clone();
+            }
             let choice = choices.get(&t.id).copied();
             if semantic(old, &t) {
                 if choice.is_some() && !taxonomy_unresolved {
@@ -1059,6 +1164,7 @@ fn build_plan(
                     incoming_task: Some(t.clone()),
                     local_group: None,
                     incoming_group: None,
+                    planning: None,
                 }),
             }
         } else {
@@ -1082,7 +1188,41 @@ fn build_plan(
         return Err(AppError::new("IMPORT_RESOLUTION_INVALID"));
     }
     if conflicts.is_empty() {
+        crate::portability::merge_planning(
+            before,
+            incoming,
+            &mut after,
+            &r.resolutions,
+            format_version,
+            &mut conflicts,
+        )?;
+    }
+    if conflicts.is_empty() {
         after.validate()?;
+        (added, updated, unchanged, kept) = (0, 0, 0, 0);
+        for incoming in &incoming.tasks {
+            let final_task = after
+                .tasks
+                .iter()
+                .find(|t| t.id == incoming.id)
+                .ok_or_else(|| AppError::new("BACKUP_GRAPH_INVALID"))?;
+            if let Some(old) = before.tasks.iter().find(|t| t.id == incoming.id) {
+                if !semantic(old, final_task) {
+                    updated += 1;
+                } else if r
+                    .resolutions
+                    .tasks
+                    .iter()
+                    .any(|r| r.id == incoming.id && r.choice == Choice::KeepLocal)
+                {
+                    kept += 1;
+                } else {
+                    unchanged += 1;
+                }
+            } else {
+                added += 1;
+            }
+        }
     } else {
         let local = catalog(before);
         let source = catalog(incoming);
@@ -1139,6 +1279,8 @@ pub struct RecoveryCopy {
     pub path: String,
     pub outcome: String,
     pub ack: Option<MutationAck>,
+    pub format_version: Option<i64>,
+    pub schema_version: i64,
 }
 #[derive(Debug, Serialize)]
 pub struct RecoveryResponse {
@@ -1185,7 +1327,7 @@ impl Storage {
             digest: digest.clone(),
             file_name: file_name.clone(),
             exported_at: backup.exported_at.clone(),
-            format_version: 1,
+            format_version: backup.format_version,
             counts: Counts::of(&backup.data),
         };
         self.imports
@@ -1235,8 +1377,24 @@ impl Storage {
         self.imports.plans.retain(|_, p| p.preview.token != r.token);
         let (before, epoch, generation) = self.snapshot()?;
         let high_water = database::capture_high_water(self.ensure_open()?)?;
-        let (after, counts, conflicts, lifecycle) =
-            build_plan(&before, &selected.backup.data, &r, high_water)?;
+        let (after, counts, conflicts, lifecycle) = build_plan(
+            &before,
+            &selected.backup.data,
+            &r,
+            high_water,
+            selected.backup.format_version,
+        )?;
+        let mut planning = crate::portability::changes(&before, &after);
+        planning.plans.kept_local = r
+            .resolutions
+            .plans
+            .iter()
+            .filter(|p| matches!(p.choice, crate::portability::PlanChoice::KeepLocal))
+            .count();
+        planning.plans.unchanged = planning
+            .plans
+            .unchanged
+            .saturating_sub(planning.plans.kept_local);
         let plan_id = Uuid::new_v4().to_string();
         let preview = ImportPreview {
             plan_id: plan_id.clone(),
@@ -1250,6 +1408,15 @@ impl Storage {
             before: Counts::of(&before),
             after: Counts::of(&after),
             lifecycle,
+            format_version: selected.backup.format_version,
+            compatibility: if selected.backup.format_version == 1 {
+                Some(if r.mode==Mode::Replace {
+                "This v1 backup has no planning, Waiting or Someday metadata. Replace clears all plans, resets settings to 3/3/7, converts tasks to active and clears local review checkpoints."
+            }else{"This v1 backup omits M3 fields. Merge preserves existing work modes, blockers, estimates, progress, plans and settings; new tasks use active defaults."}.into())
+            } else {
+                None
+            },
+            planning,
         };
         self.imports.plans.insert(
             plan_id,
@@ -1301,7 +1468,7 @@ impl Storage {
                 || m.source_generation != generation
                 || m.request_hash != hash_string
                 || m.digest != digest(&copy)
-                || backup.data != data
+                || !portable_equal(&backup.data, &data)
                 || m.counts != Counts::of(&data)
             {
                 return Err(AppError::new("RECOVERY_COPY_FAILED"));
@@ -1438,6 +1605,18 @@ impl Storage {
                                 e.updated_at = commit_time.clone();
                             }
                         }
+                        for p in &mut after.day_plans {
+                            if before
+                                .day_plans
+                                .iter()
+                                .any(|b| b.date == p.date && !crate::portability::same_plan(b, p))
+                            {
+                                p.updated_at = commit_time.clone();
+                            }
+                        }
+                        if before.planning_settings != after.planning_settings {
+                            after.planning_settings.updated_at = commit_time.clone();
+                        }
                     }
                 }
                 after.validate()?;
@@ -1453,7 +1632,7 @@ impl Storage {
                     epoch.clone()
                 };
                 if plan.preview.mode == Mode::Replace {
-                    conn.execute_batch("DELETE FROM task_tags; DELETE FROM subtasks; DELETE FROM tasks; DELETE FROM projects; DELETE FROM tags; DELETE FROM sqlite_sequence WHERE name='tasks';").map_err(AppError::sql)?;
+                    conn.execute_batch("DELETE FROM review_marks; DELETE FROM review_runs; DELETE FROM plan_entries; DELETE FROM day_plans; DELETE FROM task_tags; DELETE FROM subtasks; DELETE FROM tasks; DELETE FROM projects; DELETE FROM tags; DELETE FROM sqlite_sequence WHERE name='tasks';").map_err(AppError::sql)?;
                     #[cfg(test)]
                     Self::crash_at("during_import");
                     database::write_diff(conn, &Dataset::default(), &after)?;
@@ -1535,6 +1714,15 @@ impl Storage {
             }
             let path = entry.path();
             let data = database::read_v1_recovery(&path)?;
+            let source = rusqlite::Connection::open_with_flags(
+                &path,
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+            )
+            .map_err(AppError::sql)?;
+            let schema_version: i64 = source
+                .query_row("PRAGMA user_version", [], |r| r.get(0))
+                .map_err(AppError::sql)?;
+            drop(source);
             let mut file = File::open(&path).map_err(|_| AppError::new("FILE_ACCESS_DENIED"))?;
             let mut hash = Sha256::new();
             let mut buffer = [0u8; 8192];
@@ -1568,6 +1756,8 @@ impl Storage {
                 path: path.to_string_lossy().into_owned(),
                 outcome: "preserved".into(),
                 ack: None,
+                format_version: None,
+                schema_version,
             });
         }
         Ok(copies)
@@ -1652,6 +1842,8 @@ impl Storage {
                 path: path.to_string_lossy().into_owned(),
                 outcome: outcome.into(),
                 ack,
+                format_version: Some(b.format_version),
+                schema_version: b.source.schema_version,
             });
         }
         copies.sort_by(|a, b| b.created_at.cmp(&a.created_at).then(a.id.cmp(&b.id)));
@@ -1666,11 +1858,62 @@ impl Storage {
             .find(|c| c.id == id)
             .ok_or_else(|| AppError::new("RECOVERY_COPY_NOT_FOUND"))?;
         let bytes = if known.reason == "pre_migration" {
-            serialize(database::read_v1_recovery(Path::new(&known.path))?)?.1
+            let data = database::read_v1_recovery(Path::new(&known.path))?;
+            if known.schema_version < 3 {
+                Self::serialize_legacy(data, known.schema_version)?
+            } else {
+                serialize(data)?.1
+            }
         } else {
             read_bounded(Path::new(&known.path))?
         };
         self.select_bytes(bytes, "Cue recovery copy".into())
+    }
+    pub(crate) fn serialize_legacy(
+        data: Dataset,
+        schema_version: i64,
+    ) -> Result<Vec<u8>, AppError> {
+        data.validate()?;
+        let mut value = serde_json::to_value(Backup {
+            format: "cue.backup".into(),
+            format_version: 1,
+            exported_at: timestamp(),
+            source: Source {
+                app_version: env!("CARGO_PKG_VERSION").into(),
+                schema_version,
+            },
+            data,
+        })
+        .map_err(|_| AppError::new("EXPORT_FAILED"))?;
+        let data = value["data"].as_object_mut().unwrap();
+        data.remove("dayPlans");
+        data.remove("planningSettings");
+        for t in data["tasks"].as_array_mut().unwrap() {
+            let t = t.as_object_mut().unwrap();
+            for key in [
+                "workMode",
+                "waitingReason",
+                "followUpOn",
+                "estimateMinutes",
+                "lastProgressAt",
+                "lastReviewedAt",
+            ] {
+                t.remove(key);
+            }
+        }
+        let mut output = BoundedOutput {
+            bytes: vec![],
+            exceeded: false,
+        };
+        serde_json::to_writer_pretty(&mut output, &value).map_err(|_| {
+            AppError::new(if output.exceeded {
+                "BACKUP_TOO_LARGE"
+            } else {
+                "EXPORT_FAILED"
+            })
+        })?;
+        parse(&output.bytes)?;
+        Ok(output.bytes)
     }
 }
 

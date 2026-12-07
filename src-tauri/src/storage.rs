@@ -34,6 +34,17 @@ pub struct Storage {
 }
 
 impl Storage {
+    pub(crate) fn has_legacy_recovery(&self) -> bool {
+        recovery_root(&self.path)
+            .ok()
+            .and_then(|root| std::fs::read_dir(root.join("backups").join("pre-migration")).ok())
+            .is_some_and(|entries| {
+                entries.filter_map(Result::ok).any(|e| {
+                    e.path().extension().is_some_and(|s| s == "sqlite3")
+                        && e.file_type().is_ok_and(|t| t.is_file())
+                })
+            })
+    }
     pub(crate) fn invalidate(&mut self) {
         self.connection = None;
     }
@@ -208,7 +219,7 @@ fn create_transaction(
             });
         }
         conn.execute(
-            "INSERT INTO tasks(id, title, created_at, updated_at, status, importance, revision) VALUES (?1, ?2, ?3, ?3, 'todo', 'none', 1)",
+            "INSERT INTO tasks(id, title, created_at, updated_at, status, importance, revision, work_mode, last_progress_at) VALUES (?1, ?2, ?3, ?3, 'todo', 'none', 1, 'active', ?3)",
             params![id, title, timestamp()],
         )
         .map_err(AppError::sql)?;

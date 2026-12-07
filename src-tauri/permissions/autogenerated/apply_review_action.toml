@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-apply-review-action"
+description = "Enables the apply_review_action command without any pre-configured scope."
+commands.allow = ["apply_review_action"]
+
+[[permission]]
+identifier = "deny-apply-review-action"
+description = "Denies the apply_review_action command without any pre-configured scope."
+commands.deny = ["apply_review_action"]

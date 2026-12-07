@@ -201,11 +201,170 @@ pub async fn list_catalog(
 pub async fn update_task(
     window: WebviewWindow,
     state: State<'_, SharedStorage>,
-    request: UpdateRequest,
+    request: serde_json::Value,
 ) -> Result<MutationAck, AppError> {
     authorize(&window, "update_task", true)?;
     work(state.inner().clone(), "update_task", true, move |s| {
-        s.update(request)
+        s.update_wire(request)
+    })
+    .await
+}
+#[tauri::command]
+pub async fn get_day_plan(
+    window: WebviewWindow,
+    state: State<'_, SharedStorage>,
+    request: crate::planning::DateRequest,
+) -> Result<crate::planning::PlanningSnapshot, AppError> {
+    authorize(&window, "get_day_plan", false)?;
+    work(state.inner().clone(), "get_day_plan", false, move |s| {
+        s.get_day_plan(request)
+    })
+    .await
+}
+#[tauri::command]
+pub async fn preview_day_plan(
+    window: WebviewWindow,
+    state: State<'_, SharedStorage>,
+    request: crate::planning::PreviewPlanRequest,
+) -> Result<crate::planning::DraftPreview, AppError> {
+    authorize(&window, "preview_day_plan", false)?;
+    work(state.inner().clone(), "preview_day_plan", false, move |s| {
+        s.preview_day_plan(request)
+    })
+    .await
+}
+#[tauri::command]
+pub async fn get_planning_overview(
+    window: WebviewWindow,
+    state: State<'_, SharedStorage>,
+    request: crate::planning::OverviewRequest,
+) -> Result<crate::planning::Overview, AppError> {
+    authorize(&window, "get_planning_overview", false)?;
+    work(
+        state.inner().clone(),
+        "get_planning_overview",
+        false,
+        move |s| s.planning_overview(request),
+    )
+    .await
+}
+#[tauri::command]
+pub async fn save_day_plan(
+    window: WebviewWindow,
+    state: State<'_, SharedStorage>,
+    request: crate::planning::SavePlanRequest,
+) -> Result<MutationAck, AppError> {
+    authorize(&window, "save_day_plan", true)?;
+    work(state.inner().clone(), "save_day_plan", true, move |s| {
+        s.save_day_plan(request)
+    })
+    .await
+}
+#[tauri::command]
+pub async fn set_task_work_mode(
+    window: WebviewWindow,
+    state: State<'_, SharedStorage>,
+    request: crate::planning::WorkModeRequest,
+) -> Result<MutationAck, AppError> {
+    authorize(&window, "set_task_work_mode", true)?;
+    work(
+        state.inner().clone(),
+        "set_task_work_mode",
+        true,
+        move |s| s.set_work_mode(request),
+    )
+    .await
+}
+#[tauri::command]
+pub async fn mark_task_progress(
+    window: WebviewWindow,
+    state: State<'_, SharedStorage>,
+    request: crate::planning::ProgressRequest,
+) -> Result<MutationAck, AppError> {
+    authorize(&window, "mark_task_progress", true)?;
+    work(
+        state.inner().clone(),
+        "mark_task_progress",
+        true,
+        move |s| s.progress(request),
+    )
+    .await
+}
+#[tauri::command]
+pub async fn save_planning_settings(
+    window: WebviewWindow,
+    state: State<'_, SharedStorage>,
+    request: crate::planning::SettingsRequest,
+) -> Result<MutationAck, AppError> {
+    authorize(&window, "save_planning_settings", true)?;
+    work(
+        state.inner().clone(),
+        "save_planning_settings",
+        true,
+        move |s| s.save_settings(request),
+    )
+    .await
+}
+#[tauri::command]
+pub async fn start_review(
+    window: WebviewWindow,
+    state: State<'_, SharedStorage>,
+    request: crate::review::StartRequest,
+) -> Result<MutationAck, AppError> {
+    authorize(&window, "start_review", true)?;
+    work(state.inner().clone(), "start_review", true, move |s| {
+        s.start_review(request)
+    })
+    .await
+}
+#[tauri::command]
+pub async fn get_review(
+    window: WebviewWindow,
+    state: State<'_, SharedStorage>,
+    request: crate::review::ReviewRequest,
+) -> Result<crate::review::ReviewPage, AppError> {
+    authorize(&window, "get_review", false)?;
+    work(state.inner().clone(), "get_review", false, move |s| {
+        s.get_review(request)
+    })
+    .await
+}
+#[tauri::command]
+pub async fn advance_review(
+    window: WebviewWindow,
+    state: State<'_, SharedStorage>,
+    request: crate::review::AdvanceRequest,
+) -> Result<MutationAck, AppError> {
+    authorize(&window, "advance_review", true)?;
+    work(state.inner().clone(), "advance_review", true, move |s| {
+        s.advance_review(request)
+    })
+    .await
+}
+#[tauri::command]
+pub async fn apply_review_action(
+    window: WebviewWindow,
+    state: State<'_, SharedStorage>,
+    request: crate::review::ActionRequest,
+) -> Result<MutationAck, AppError> {
+    authorize(&window, "apply_review_action", true)?;
+    work(
+        state.inner().clone(),
+        "apply_review_action",
+        true,
+        move |s| s.review_action(request),
+    )
+    .await
+}
+#[tauri::command]
+pub async fn finish_review(
+    window: WebviewWindow,
+    state: State<'_, SharedStorage>,
+    request: crate::review::FinishRequest,
+) -> Result<MutationAck, AppError> {
+    authorize(&window, "finish_review", true)?;
+    work(state.inner().clone(), "finish_review", true, move |s| {
+        s.finish_review(request)
     })
     .await
 }

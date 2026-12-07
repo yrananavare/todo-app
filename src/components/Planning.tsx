@@ -1,0 +1,409 @@
+import { useEffect, useRef, useState } from "react";
+import { m2Api, statusLabel, validDate, type Ack, type Mutation, type Query, type TaskSummary } from "../lib/m2";
+import { capacityText, emptyFilters, m3Api, type DraftPreview, type Overview, type PlanChange, type PlanningSnapshot, type PlanVector, type Section } from "../lib/m3";
+import { messages, safeError } from "../lib/tasks";
+
+export type M3Props = {
+  frozen: boolean; generation: number; active?: boolean; onDirty: (dirty: boolean) => void;
+  onEditDraft?: () => void;
+  onMutation: (intent: Mutation, done: (ack: Ack) => void) => void;
+  confirm: (title: string, body: string, action: string, commit: () => void) => void;
+  onEdit: (id: string) => void;
+};
+const queryBase: Query = { view: "all", projectId: null, search: "", status: null, importance: null, filterProjectId: null, tagIds: [], due: "any", sort: "newest", cursor: null };
+export function PlanningSummary({ snapshot }: { snapshot: PlanningSnapshot }) {
+  const c = snapshot.capacity, w = snapshot.wip;
+  return <section className="planning-summary" aria-label="Whole-plan and global totals">
+    <p>{c.entryCount} saved reservations across all plan sections; filters do not change these totals.</p>
+    <p className={c.overMinutes || c.unknownCount ? "warning-text" : ""}>{capacityText(c)}</p>
+    <p>{c.completedMinutes} completed planned minutes (still included). {c.unavailableCount} archived/trashed reservations included.</p>
+    <p className={c.focusCount > snapshot.settings.focusTarget ? "warning-text" : ""}>{c.focusCount} focus picks; target {snapshot.settings.focusTarget}. Additional picks are allowed.</p>
+    <p className={w.overLimit ? "warning-text" : ""}>Global WIP: {w.count} started, including {w.waitingCount} waiting{w.limit === null ? "; warning off" : `; advisory limit ${w.limit}`}. Never a task limit.</p>
+  </section>;
+}
+export function TaskFacts({ task, date, selectedDate }: { task: TaskSummary; date: string; selectedDate?: string }) {
+  return <div className="task-meta">
+    <p>{statusLabel[task.status]} · {task.workMode} · {task.estimateMinutes === null ? "Estimate unknown" : `${task.estimateMinutes} min`}
+      {task.plannedOn && ` · Already planned ${task.plannedOn}`}
+      {task.dueOn && ` · Deadline ${task.dueOn}${task.dueOn < date && task.status !== "done" && !task.archivedAt && !task.trashedAt ? " (overdue)" : selectedDate && selectedDate > date && task.dueOn <= selectedDate ? " (due by selected day)" : ""}`}</p>
+    {task.workMode === "waiting" && <><p>{task.status === "done" || task.archivedAt || task.trashedAt ? "Historical blocker" : "Blocked"}: <bdi>{task.waitingReason}</bdi></p>
+      <p>{task.status === "done" || task.archivedAt || task.trashedAt ? "Historical follow-up" : "Follow-up"}: {task.followUpOn ?? "No date"} (not a deadline or reminder)</p></>}
+  </div>;
+}
+const labels: Record<Section, string> = { ready: "Ready", waiting: "Waiting", completed: "Completed", unavailable: "Unavailable reservations",
+  carryovers: "Carryovers", deadlines: "Deadline attention", followups: "Due follow-ups" };
+export function Today({ date, frozen, generation, onEdit, onPlan }: {
+  date: string; frozen: boolean; generation: number; onEdit: (id: string) => void; onPlan: (date: string) => void;
+}) {
+  const [section, setSection] = useState<Section>("ready");
+  const [page, setPage] = useState<Overview | null>(null);
+  const [query, setQuery] = useState("");
+  const [composing, setComposing] = useState(false);
+  const [submitted, setSubmitted] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const serial = useRef(0);
+  const current = useRef({ page, section, submitted }); current.current = { page, section, submitted };
+  const load = async (append = false) => {
+    const token = ++serial.current; setBusy(true); setError(null);
+    const prior = current.current.page;
+    try {
+      const next = await m3Api.overview(date, current.current.section, current.current.submitted, emptyFilters, append ? prior?.nextCursor : null);
+      if (token !== serial.current) return;
+      if (append && prior && (next.epoch !== prior.epoch || next.generation !== prior.generation || next.localDate !== prior.localDate ||
+        next.tasks.some(t => prior.tasks.some(p => p.id === t.id)))) { void load(); return; }
+      setPage(append && prior ? { ...next, tasks: [...prior.tasks, ...next.tasks] } : next); setBusy(false);
+    } catch (e) { if (token === serial.current) { setBusy(false); setError(messages[safeError(e, false).code]); } }
+  };
+  useEffect(() => { void load(); return () => { serial.current++; }; }, [date, section, submitted, generation]);
+  useEffect(() => {
+    if (composing) return;
+    const handle = window.setTimeout(() => setSubmitted(query), 150);
+    return () => window.clearTimeout(handle);
+  }, [query, composing]);
+  useEffect(() => {
+    const refresh = () => { if (!frozen && document.visibilityState === "visible") void load(); };
+    const timer = window.setInterval(refresh, 60000); window.addEventListener("focus", refresh); document.addEventListener("visibilitychange", refresh);
+    return () => { window.clearInterval(timer); window.removeEventListener("focus", refresh); document.removeEventListener("visibilitychange", refresh); };
+  }, [frozen, date]);
+  const active = page?.localDate ?? date;
+  return <section aria-label="Today plan" aria-busy={busy}>
+    <div className="list-heading"><h2>Chosen for {date}</h2><button disabled={frozen} onClick={() => onPlan(date)}>Plan day</button></div>
+    {page && <PlanningSummary snapshot={page} />}
+    {page && <p>Separate attention lists: {page.attention.carryovers} carryovers, {page.attention.deadlines} deadline items, {page.attention.followups} due follow-ups;
+      {" "}{page.attention.distinctTasks} distinct tasks. Categories can overlap each other and chosen work.</p>}
+    {!page && <p>{busy ? "Loading your plan..." : "Plan not available."}</p>}
+    {page?.plan.entries.length === 0 && <p>Nothing chosen for today. Your Inbox and overdue work are still available.</p>}
+    {error && <div role="alert" className="notice warning"><p>{error} {page ? "Showing earlier results." : ""}</p><button disabled={busy || frozen} onClick={() => void load()}>Retry plan read</button></div>}
+    <div className="actions" aria-label="Today sections">{(Object.keys(labels) as Section[]).map(s =>
+      <button key={s} disabled={frozen} aria-pressed={section === s} onClick={() => setSection(s)}>{labels[s]}</button>)}</div>
+    <p>Carryovers, deadlines and follow-ups are separate attention lists. None is automatically selected for Today.</p>
+    <form onSubmit={e => { e.preventDefault(); if (!composing) setSubmitted(query); }}>
+      <label htmlFor="plan-search">Search title or notes in this section</label>
+      <input id="plan-search" value={query} disabled={frozen} onChange={e => setQuery(e.target.value)}
+        onCompositionStart={() => setComposing(true)} onCompositionEnd={() => setComposing(false)}
+        onKeyDown={e => { if (e.key === "Enter" && (composing || e.nativeEvent.isComposing || e.keyCode === 229)) e.preventDefault(); }} />
+      <button disabled={frozen}>Search section</button><button type="button" disabled={frozen} onClick={() => { setQuery(""); setSubmitted(""); }}>Clear search</button>
+    </form>
+    <h3>{labels[section]}{page && page.section === section && ` (${page.total})`}</h3>
+    {page && page.tasks.length === 0 && <p>{submitted ? `No matches in ${labels[section]}.` : `No items in ${labels[section]}.`}</p>}
+    <ul className="task-list">{page?.tasks.map(t => <li className="task-row" key={t.id}>
+      <button className="title-button" disabled={frozen || busy || !!error} onClick={() => onEdit(t.id)}><bdi>{t.title}</bdi></button>
+      {page.plan.entries.find(e => e.taskId === t.id)?.focus && <strong> Focus pick</strong>}
+      {(t.archivedAt || t.trashedAt) && <p>{t.trashedAt ? "In Trash" : "Archived"} · reservation still counts; content is not active work.</p>}
+      <TaskFacts task={t} date={active} />
+      {t.plannedOn && <button disabled={frozen} onClick={() => onPlan(t.plannedOn!)}>Inspect or remove from plan</button>}
+    </li>)}</ul>
+    {page?.nextCursor && <button disabled={frozen || busy || !!error} onClick={() => void load(true)}>Load more {labels[section].toLowerCase()}</button>}
+  </section>;
+}
+
+export function Planner(p: M3Props & { date: string; initialTaskId?: string | null; onCancel: () => void; submitPlan?: (change: PlanChange, snapshot: PlanningSnapshot, done: () => void) => void }) {
+  const [date, setDate] = useState(p.date);
+  const [dateInput, setDateInput] = useState(p.date);
+  const [base, setBase] = useState<PlanningSnapshot | null>(null);
+  const [draft, setDraft] = useState<PlanVector | null>(null);
+  const [budget, setBudget] = useState("");
+  const [sources, setSources] = useState<Record<string, PlanningSnapshot>>({});
+  const [details, setDetails] = useState<Record<string, TaskSummary>>({});
+  const [picker, setPicker] = useState<Awaited<ReturnType<typeof m2Api.query>> | null>(null);
+  const [search, setSearch] = useState("");
+  const [composing, setComposing] = useState(false);
+  const [submitted, setSubmitted] = useState("");
+  const [mode, setMode] = useState<"any" | "active" | "waiting" | "someday">("any");
+  const [visible, setVisible] = useState(100);
+  const [busy, setBusy] = useState(false);
+  const [initialBusy, setInitialBusy] = useState(false);
+  const [initialChoice, setInitialChoice] = useState<TaskSummary | null>(null);
+  const initialStaged = useRef(false);
+  const [error, setError] = useState<string | null>(null);
+  const [status, setStatus] = useState("");
+  const [latest, setLatest] = useState<PlanningSnapshot | null>(null);
+  const [comparison, setComparison] = useState<{ target: PlanningSnapshot; sources: Record<string, PlanningSnapshot>; details: Record<string, TaskSummary>; missing: string[] } | null>(null);
+  const [preview, setPreview] = useState<DraftPreview | null>(null);
+  const [previewError, setPreviewError] = useState("");
+  const [nativeDate, setNativeDate] = useState("");
+  const [dismissedDate, setDismissedDate] = useState("");
+  const serial = useRef(0), pickerSerial = useRef(0);
+  const ref = useRef({ base, draft, sources, details, budget, busy, frozen: p.frozen }); ref.current = { base, draft, sources, details, budget, busy: busy || initialBusy, frozen: p.frozen };
+  const budgetValue = budget === "" ? null : Number(budget);
+  const validBudget = budget === "" || (/^\d+$/.test(budget) && Number.isInteger(budgetValue) && budgetValue! <= 1440);
+  const dirty = !!base && !!draft && (budget !== (base.plan.budgetMinutes?.toString() ?? "") ||
+    JSON.stringify(draft.entries) !== JSON.stringify(base.plan.entries));
+  const install = async (snap: PlanningSnapshot, preserve = false) => {
+    const loaded: Record<string, TaskSummary> = {};
+    for (const section of ["ready", "waiting", "completed", "unavailable"] as const) {
+      let cursor: string | null = null;
+      do {
+        const page = await m3Api.overview(snap.plan.date, section, "", emptyFilters, cursor);
+        if (page.epoch !== snap.epoch || page.generation !== snap.generation || page.localDate !== snap.localDate) throw { code: "STALE_QUERY", diagnosticId: crypto.randomUUID(), writeOutcome: "notApplicable" };
+        page.tasks.forEach(t => { loaded[t.id] = t; }); cursor = page.nextCursor;
+      } while (cursor);
+    }
+    if (preserve) {
+      setDetails(old => ({ ...old, ...loaded })); setLatest(snap); return;
+    }
+    setBase(snap); setDraft({ date: snap.plan.date, budgetMinutes: snap.plan.budgetMinutes, entries: snap.plan.entries.map(e => ({ ...e })) });
+    setBudget(snap.plan.budgetMinutes?.toString() ?? ""); setSources({}); setDetails(loaded); setLatest(null); setComparison(null); setNativeDate(snap.localDate); setVisible(100);
+    p.onDirty(false);
+  };
+  const load = async () => {
+    const token = ++serial.current; setBusy(true); setError(null);
+    try { const snap = await m3Api.day(date); if (token !== serial.current) return; await install(snap); if (token === serial.current) setBusy(false); }
+    catch (e) { if (token === serial.current) { setBusy(false); setError(messages[safeError(e, false).code]); } }
+  };
+  useEffect(() => { void load(); return () => { serial.current++; pickerSerial.current++; }; }, [date]);
+  useEffect(() => { p.onDirty(dirty); }, [dirty]);
+  useEffect(() => { p.onEditDraft?.(); }, [draft, budget]);
+  useEffect(() => {
+    if (composing) return;
+    const timer = window.setTimeout(() => setSubmitted(search), 150); return () => window.clearTimeout(timer);
+  }, [search, composing]);
+  const loadPicker = async (append = false) => {
+    const token = ++pickerSerial.current;
+    try {
+      const result = await m2Api.query({ ...queryBase, search: submitted, workModes: mode === "any" ? [] : [mode], cursor: append ? picker?.nextCursor ?? null : null });
+      if (token !== pickerSerial.current) return;
+      if (append && picker && (result.epoch !== picker.epoch || result.generation !== picker.generation || result.localDate !== picker.localDate)) { void loadPicker(); return; }
+      setPicker(append && picker ? { ...result, tasks: [...picker.tasks, ...result.tasks] } : result);
+      setDetails(old => ({ ...Object.fromEntries(result.tasks.map(t => [t.id, t])), ...old }));
+    } catch (e) { if (token === pickerSerial.current) setError(messages[safeError(e, false).code]); }
+  };
+  useEffect(() => { if (base) void loadPicker(); return () => { pickerSerial.current++; }; }, [submitted, mode, base?.generation, p.generation]);
+  useEffect(() => {
+    const check = async () => {
+      const state = ref.current;
+      if (!state.base || state.frozen || state.busy || document.visibilityState !== "visible") return;
+      try {
+        const fresh = await m3Api.day(state.base.plan.date); setNativeDate(fresh.localDate);
+        if (fresh.generation !== state.base.generation || fresh.epoch !== state.base.epoch) setLatest(fresh);
+      } catch (e) { setError(messages[safeError(e, false).code]); }
+    };
+    void check();
+    const timer = window.setInterval(() => void check(), 60000);
+    window.addEventListener("focus", check); document.addEventListener("visibilitychange", check);
+    return () => { window.clearInterval(timer); window.removeEventListener("focus", check); document.removeEventListener("visibilitychange", check); };
+  }, [p.generation, date, p.frozen]);
+  const change = (): PlanChange | null => {
+    const s = ref.current;
+    if (!s.base || !s.draft) return null;
+    const moves = s.draft.entries.flatMap(e => {
+      const source = s.details[e.taskId]?.plannedOn;
+      return source && source !== s.base!.plan.date ? [{ taskId: e.taskId, fromDate: source, toDate: s.base!.plan.date }] : [];
+    });
+    const sourceDates = [...new Set(moves.map(m => m.fromDate))];
+    if (sourceDates.some(d => !s.sources[d])) return null;
+    const plans = [{ ...s.draft, budgetMinutes: s.budget === "" ? null : Number(s.budget) },
+      ...sourceDates.map(d => ({ date: d, budgetMinutes: s.sources[d].plan.budgetMinutes,
+        entries: s.sources[d].plan.entries.filter(e => !moves.some(m => m.taskId === e.taskId)) }))];
+    return { plans, guards: [{ date: s.base.plan.date, expectedRevision: s.base.plan.revision },
+      ...sourceDates.map(d => ({ date: d, expectedRevision: s.sources[d].plan.revision }))], moves,
+      activations: s.draft.entries.flatMap(e => s.details[e.taskId]?.workMode === "someday" ? [{ taskId: e.taskId, expectedTaskRevision: s.details[e.taskId].revision }] : []) };
+  };
+  useEffect(() => {
+    let active = true;
+    setPreview(null); setPreviewError("");
+    if (!base || !draft || !validBudget || latest || p.frozen) return;
+    const timer = window.setTimeout(() => {
+      const request = change(); if (!request) return;
+      void m3Api.preview(base.plan.date, base.epoch, base.generation, request).then(result => { if (active) setPreview(result); })
+        .catch(e => { if (active) setPreviewError(messages[safeError(e, false).code]); });
+    }, 150);
+    return () => { active = false; window.clearTimeout(timer); };
+  }, [base, draft, budget, sources, p.frozen, latest]);
+  const save = () => {
+    const s = ref.current;
+    if (!s.base || !s.draft || s.frozen || s.busy || latest) return;
+    if (!validBudget) { setError(messages.CAPACITY_INVALID); document.getElementById("plan-budget")?.focus(); return; }
+    const c = change(); if (!c) { setError(messages.PLAN_SOURCE_REQUIRED); return; }
+    const done = () => { setStatus(`Plan saved for ${s.base!.plan.date}${c.moves.length ? "; source plans updated atomically" : ""}.`); void load(); };
+    if (p.submitPlan) { p.submitPlan(c, s.base, done); return; }
+    p.onMutation({ command: "save_day_plan", request: { context: { operationId: crypto.randomUUID(), requestEpoch: s.base.epoch }, expectedGeneration: s.base.generation, ...c } }, done);
+  };
+  const saveRef = useRef(save); saveRef.current = save;
+  const cancel = () => {
+    if (p.frozen || busy) return;
+    if (dirty) p.confirm("Discard unsaved plan?", "The source and target plans remain unchanged.", "Discard plan draft", () => { p.onDirty(false); p.onCancel(); });
+    else p.onCancel();
+  };
+  const cancelRef = useRef(cancel); cancelRef.current = cancel;
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => {
+      if (p.active === false || e.isComposing || document.querySelector('dialog[open], [role="dialog"]')) return;
+      if (e.ctrlKey && !e.altKey && e.key.toLowerCase() === "s") { e.preventDefault(); saveRef.current(); }
+      if (e.key === "Escape") { e.preventDefault(); cancelRef.current(); }
+    };
+    document.addEventListener("keydown", key); return () => document.removeEventListener("keydown", key);
+  }, [p.active]);
+  const add = async (task: TaskSummary) => {
+    if (!base || !draft || busy || p.frozen || draft.entries.some(e => e.taskId === task.id)) return;
+    if ((task.status === "done" || task.archivedAt || task.trashedAt) && !base.plan.entries.some(e => e.taskId === task.id)) {
+      setError(messages.PLAN_TASK_UNAVAILABLE); return;
+    }
+    setError(null);
+    const commit = async () => {
+      setBusy(true);
+      try {
+        let focus = base.plan.entries.find(e => e.taskId === task.id)?.focus ?? false;
+        if (task.plannedOn && task.plannedOn !== base.plan.date) {
+          const source = await m3Api.day(task.plannedOn);
+          if (source.epoch !== base.epoch || source.generation !== base.generation) { setLatest(source); throw { code: "PLAN_CONFLICT", diagnosticId: crypto.randomUUID(), writeOutcome: "notApplicable" }; }
+          focus = source.plan.entries.find(e => e.taskId === task.id)?.focus ?? false;
+          setSources(old => ({ ...old, [task.plannedOn!]: source }));
+        }
+        setDetails(old => ({ ...old, [task.id]: task }));
+        setDraft(old => old && ({ ...old, entries: [...old.entries, { taskId: task.id, focus }] })); setBusy(false);
+      } catch (e) { setBusy(false); setError(messages[safeError(e, false).code]); }
+    };
+    if (task.plannedOn && task.plannedOn !== base.plan.date || task.workMode === "someday") p.confirm("Review plan consequences",
+      `${task.plannedOn ? `Move from ${task.plannedOn} to ${base.plan.date}. The source and target only change together when you Save plan. ` : ""}${task.workMode === "someday" ? "Activate this Someday task and add it to the plan in that same save. " : ""}Deadline and follow-up stay unchanged.`,
+      task.workMode === "someday" ? "Activate and add to draft" : "Move into draft", () => void commit());
+    else void commit();
+  };
+  useEffect(() => {
+    if (!p.initialTaskId || !base || initialStaged.current) return;
+    let active = true;
+    setInitialBusy(true);
+    void m2Api.detail(p.initialTaskId).then(detail => {
+      if (!active) return;
+      if (detail.epoch !== base.epoch || detail.generation !== base.generation) {
+        setError("The chosen task changed while the plan was opening. Compare the latest plan before adding it.");
+        void m3Api.day(base.plan.date).then(fresh => { if (active) setLatest(fresh); })
+          .catch(e => { if (active) setError(messages[safeError(e, false).code]); });
+        return;
+      }
+      const { notes: _, subtasks, ...fields } = detail.task;
+      setInitialChoice({ ...fields, subtaskCount: subtasks.length, completedSubtaskCount: subtasks.filter(s => s.completed).length });
+    }).catch(e => { if (active) setError(messages[safeError(e, false).code]); })
+      .finally(() => { if (active) setInitialBusy(false); });
+    return () => { active = false; };
+  }, [p.initialTaskId, base?.epoch, base?.generation]);
+  useEffect(() => {
+    if (!initialChoice || !base || busy || initialBusy || p.frozen || initialStaged.current) return;
+    initialStaged.current = true;
+    if (!draft?.entries.some(e => e.taskId === initialChoice.id)) void add(initialChoice);
+    setInitialChoice(null);
+  }, [initialChoice, base, busy, initialBusy, p.frozen]);
+  const reconcile = async () => {
+    if (!base || !draft) return;
+    setBusy(true); setError(null);
+    try {
+      const fresh = await m3Api.day(date);
+      const newSources: Record<string, PlanningSnapshot> = {};
+      const ids = [...new Set([...draft.entries.map(e => e.taskId), ...base.plan.entries.map(e => e.taskId)])];
+      const newDetails: Record<string, TaskSummary> = {};
+      const missing: string[] = [];
+      for (const id of ids) {
+        let d;
+        try { d = await m2Api.detail(id); }
+        catch (e) { if (safeError(e, false).code === "TASK_NOT_FOUND") { missing.push(id); continue; } throw e; }
+        if (d.epoch !== fresh.epoch || d.generation !== fresh.generation) throw { code: "STALE_QUERY", diagnosticId: crypto.randomUUID(), writeOutcome: "notApplicable" };
+        const { notes: _, subtasks, ...fields } = d.task;
+        newDetails[id] = { ...fields, subtaskCount: subtasks.length, completedSubtaskCount: subtasks.filter(s => s.completed).length };
+        if (d.task.plannedOn && d.task.plannedOn !== date && !newSources[d.task.plannedOn]) {
+          const source = await m3Api.day(d.task.plannedOn);
+          if (source.generation !== fresh.generation || source.epoch !== fresh.epoch) throw { code: "STALE_QUERY", diagnosticId: crypto.randomUUID(), writeOutcome: "notApplicable" };
+          newSources[source.plan.date] = source;
+        }
+      }
+      setLatest(fresh); setComparison({ target: fresh, sources: newSources, details: newDetails, missing }); setBusy(false);
+      setStatus("Fresh comparison loaded. Inspect every affected source and target before accepting these versions; nothing has been written.");
+    } catch (e) { setBusy(false); setError(messages[safeError(e, false).code]); }
+  };
+  const disabled = p.frozen || busy || initialBusy;
+  const pendingChange = draft ? change() : null;
+  return <section className="planner" aria-label="Plan day editor" aria-busy={busy}>
+    <h2>Plan day — {date}</h2>
+    {p.submitPlan && <p>This Save also acknowledges the selected review item. Include that item in the plan or explicitly remove its existing reservation; no unrelated task is silently acknowledged.</p>}
+    <form onSubmit={e => { e.preventDefault(); if (!validDate(dateInput)) { setError(messages.DATE_INVALID); return; }
+      const go = () => { setDate(dateInput); setStatus(""); };
+      if (dirty) p.confirm("Discard this unsaved plan?", "Changing the date does not move tasks. Only saved plans persist.", "Discard and change date", go); else go();
+    }}><label htmlFor="plan-date">Planned date (not a deadline)</label><input id="plan-date" value={dateInput} disabled={disabled} onChange={e => setDateInput(e.target.value)} />
+      <button disabled={disabled}>Review date</button></form>
+    {dateInput !== date && <p className="notice warning">Date navigation has not been applied. This draft and Save still belong to {date}. Choose Review date to switch deliberately.</p>}
+    {nativeDate && base && nativeDate !== base.localDate && dismissedDate !== nativeDate && <div className="notice warning">
+      The day changed. Your unsaved plan is still for {base.plan.date}.
+      <button disabled={disabled} onClick={() => setDismissedDate(nativeDate)}>Keep editing {base.plan.date}</button>
+      <button disabled={disabled} onClick={() => p.confirm("Review the new day?", "Discard any unsaved plan choices before changing the date.", "Review new day", () => { setDate(nativeDate); setDateInput(nativeDate); })}>Review {nativeDate}</button>
+    </div>}
+    {base && base.plan.date < (nativeDate || base.localDate) && <p>Past plan — changes edit recorded intentions, not a time log.</p>}
+    {base && <PlanningSummary snapshot={base} />}
+    {error && <div className="notice warning" role="alert"><p>{error} Your choices are still here.</p><button disabled={disabled} onClick={() => dirty ? void reconcile() : void load()}>Review fresh plan</button></div>}
+    {latest && <section className="notice warning" aria-label="Plan conflict"><h3>The plan changed while you were editing.</h3>
+      <p>Compare the current target and source plans, task eligibility, and your draft. There is no force overwrite.</p>
+      <details open><summary>Current saved plan</summary><pre>{JSON.stringify(latest.plan, null, 2)}</pre></details>
+      <details><summary>Your draft and reviewed sources</summary><pre>{JSON.stringify({ draft, sources: Object.values(sources).map(s => s.plan) }, null, 2)}</pre></details>
+      <button disabled={disabled} onClick={() => void reconcile()}>Compare latest plans and task eligibility</button>
+      {comparison && <><details open><summary>Current source plans and task eligibility</summary><pre>{JSON.stringify({ sources: Object.values(comparison.sources).map(s => s.plan), tasks: Object.values(comparison.details), noLongerAvailable: comparison.missing }, null, 2)}</pre></details>
+        {comparison.missing.some(id => draft?.entries.some(e => e.taskId === id)) && <p>Remove the no-longer-available task IDs from this draft before reapplying. No missing record is silently dropped.</p>}
+        <button disabled={disabled || comparison.missing.some(id => draft?.entries.some(e => e.taskId === id))}
+          onClick={() => p.confirm("Reapply reviewed draft?", "You have reviewed the current target, every source and task eligibility. Save remains explicit, with these exact versions.", "Use reviewed current plan versions", () => {
+            setBase(comparison.target); setSources(comparison.sources); setDetails(old => ({ ...old, ...comparison.details })); setLatest(null); setComparison(null);
+            setStatus("Reviewed current versions accepted. Inspect your retained draft, then Save plan explicitly.");
+          })}>Review and reapply draft</button></>}
+      <button disabled={disabled} onClick={() => p.confirm("Discard unsaved plan?", "Saved tasks and plans are unchanged.", "Discard and reload", () => void load())}>Discard and reload</button>
+    </section>}
+    {!base && <p>{busy ? "Loading your plan..." : "No plan loaded."}</p>}
+    {draft && <form onSubmit={e => { e.preventDefault(); save(); }}>
+      <p className="draft-state">{dirty ? "● Not saved" : "Saved plan loaded. An explicit no-change save is allowed."}</p>
+      <label htmlFor="plan-budget">Full-day capacity in minutes (optional; zero is valid)</label>
+      <input id="plan-budget" inputMode="numeric" value={budget} disabled={disabled} aria-invalid={!validBudget} onChange={e => setBudget(e.target.value)} />
+      <p>Completed, waiting, archived and trashed reservations still count. Unknown effort is not zero. Saved totals above are not an assertion that an unsaved draft fits.</p>
+      <section aria-label="Native draft preview" className="notice">
+        {preview ? <><p>Draft: {capacityText(preview.capacity)}</p>
+          <p>{preview.capacity.focusCount} live open focus picks; target {preview.settings.focusTarget}. {preview.capacity.focusCount > preview.settings.focusTarget ? "Above target; Save is still allowed." : ""}</p>
+          <p>{preview.capacity.completedMinutes} completed minutes and {preview.capacity.unavailableCount} unavailable reservations are included.</p></> :
+          <p>{previewError ? `Draft preview unavailable: ${previewError} Choices are retained; Save revalidates the entire graph.` : "Waiting for native draft validation..."}</p>}
+      </section>
+      <h3>Chosen work — complete ordered vector ({draft.entries.length})</h3>
+      <ol className="plan-entries">{draft.entries.slice(0, visible).map((entry, index) => {
+        const task = details[entry.taskId];
+        const move = (offset: number) => { const entries = [...draft.entries]; [entries[index], entries[index + offset]] = [entries[index + offset], entries[index]]; setDraft({ ...draft, entries }); };
+        return <li key={entry.taskId}>
+          <strong><bdi>{task?.title ?? entry.taskId}</bdi></strong>
+          {task && <><TaskFacts task={task} date={nativeDate || base!.localDate} selectedDate={date} />
+            {task.workMode === "someday" && <p>Will activate on Save plan.</p>}
+            {task.plannedOn && task.plannedOn !== date && <p>Move from {task.plannedOn} to {date}. Both dates save atomically.</p>}
+            {(task.archivedAt || task.trashedAt) && <p>Unavailable reservation. Removing its link does not delete the task.</p>}</>}
+          <label><input type="checkbox" checked={entry.focus} disabled={disabled} onChange={e => setDraft({ ...draft, entries: draft.entries.map(v => v.taskId === entry.taskId ? { ...v, focus: e.target.checked } : v) })} />Focus pick</label>
+          <div className="actions">
+            <button type="button" disabled={disabled || index === 0} aria-label={`Move plan item ${index + 1} up`} onClick={() => move(-1)}>Move up</button>
+            <button type="button" disabled={disabled || index === draft.entries.length - 1} aria-label={`Move plan item ${index + 1} down`} onClick={() => move(1)}>Move down</button>
+            <button type="button" disabled={disabled} onClick={() => setDraft({ ...draft, entries: draft.entries.filter(e => e.taskId !== entry.taskId) })}>Remove from plan</button>
+            <button type="button" disabled={disabled} onClick={() => p.onEdit(entry.taskId)}>Edit task / estimate</button>
+          </div>
+        </li>;
+      })}</ol>
+      {visible < draft.entries.length && <button type="button" disabled={disabled} onClick={() => setVisible(v => v + 100)}>Show next {Math.min(100, draft.entries.length - visible)} chosen tasks</button>}
+      <p>All {draft.entries.length} entries, including hidden rows, are included in Save. Picker filters never change the chosen order.</p>
+      {Object.values(sources).filter(s => pendingChange?.moves.some(m => m.fromDate === s.plan.date)).map(source => {
+        const proposed = pendingChange?.plans.find(p => p.date === source.plan.date);
+        const capacity = preview?.capacities.find(c => c.date === source.plan.date)?.after ?? source.capacity;
+        return <details key={source.plan.date}><summary>Reviewed source plan {source.plan.date} → target {date}</summary>
+          <p>Before: {capacityText(source.capacity)}</p><p>{preview ? `After this atomic save: ${capacityText(capacity)}` : "Waiting for native source-plan preview."}</p>
+          <h4>Original complete source vector</h4><pre>{JSON.stringify(source.plan, null, 2)}</pre>
+          <h4>Proposed complete source vector</h4><pre>{JSON.stringify(proposed, null, 2)}</pre>
+        </details>;
+      })}
+      <div className="actions"><button className="primary" disabled={disabled || !!latest} type="submit">Save plan</button>
+        <button type="button" disabled={disabled} onClick={cancel}>Cancel plan</button></div>
+    </form>}
+    <p role="status">{status}</p>
+    <section aria-label="Plan task picker"><h3>Choose work deliberately</h3>
+      <p>Deadline and selected day are independent. “Due by selected day” is not “overdue”; overdue labels always use native today. Planning does not change a deadline or resolve Waiting.</p>
+      <form onSubmit={e => { e.preventDefault(); if (!composing) setSubmitted(search); }}><label htmlFor="picker-search">Search title or notes to choose work</label>
+        <input id="picker-search" value={search} disabled={disabled} onChange={e => setSearch(e.target.value)}
+          onCompositionStart={() => setComposing(true)} onCompositionEnd={() => setComposing(false)}
+          onKeyDown={e => { if (e.key === "Enter" && (composing || e.nativeEvent.isComposing || e.keyCode === 229)) e.preventDefault(); }} /><button disabled={disabled}>Search picker</button></form>
+      <label htmlFor="picker-mode">Picker work mode</label><select id="picker-mode" value={mode} disabled={disabled} onChange={e => setMode(e.target.value as typeof mode)}>
+        <option value="any">All work modes</option><option value="active">Active</option><option value="waiting">Waiting</option><option value="someday">Someday</option></select>
+      <button disabled={disabled} onClick={() => { setSearch(""); setSubmitted(""); setMode("any"); }}>Clear picker filters</button>
+      <p>{picker?.total ?? "…"} matching tasks. Complete results are paged in blocks of 100.</p>
+      <ul className="task-list">{picker?.tasks.map(t => <li className="task-row" key={t.id}><bdi>{t.title}</bdi><TaskFacts task={t} date={picker.localDate} selectedDate={date} />
+        <button disabled={disabled || t.status === "done" || !!draft?.entries.some(e => e.taskId === t.id)} onClick={() => void add(t)}>
+          {draft?.entries.some(e => e.taskId === t.id) ? "Already chosen" : t.status === "done" ? "Completed — cannot newly add" : t.workMode === "someday" ? "Activate and add to plan" : t.plannedOn ? `Move from ${t.plannedOn}` : "Add to plan"}
+        </button></li>)}</ul>
+      {picker?.nextCursor && <button disabled={disabled} onClick={() => void loadPicker(true)}>Load more picker tasks</button>}
+    </section>
+  </section>;
+}

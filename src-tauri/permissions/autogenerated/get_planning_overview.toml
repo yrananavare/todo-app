@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-get-planning-overview"
+description = "Enables the get_planning_overview command without any pre-configured scope."
+commands.allow = ["get_planning_overview"]
+
+[[permission]]
+identifier = "deny-get-planning-overview"
+description = "Denies the get_planning_overview command without any pre-configured scope."
+commands.deny = ["get_planning_overview"]

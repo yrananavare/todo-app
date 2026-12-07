@@ -1,20 +1,119 @@
 {
+  "contractVersion": 3,
+  "milestone3": {
+    "invocation": "Every command takes {request:{...}}. Mutation context is flat. All nulls and consent booleans below are explicit. New integer fields are checked integral JSON-safe values. Reads never create a plan or a review.",
+    "commands": {
+      "get_day_plan": "{date:DateOnly} -> PlanningSnapshot",
+      "preview_day_plan": "{date:DateOnly,requestEpoch:UUID,expectedGeneration:Counter,change:PlanChange} -> {epoch:UUID,generation:Counter,date:DateOnly,capacity:Capacity,wip:Wip,settings:Settings,capacities:{date:DateOnly,before:Capacity|null,after:Capacity|null}[]}. Read-only native draft validation/arithmetic for target and affected source dates; never persists a plan, task activation, revision or receipt.",
+      "get_planning_overview": "{date:DateOnly,section:ready|waiting|completed|unavailable|carryovers|deadlines|followups,query:string,filters:Filters,cursor:UUID|null} -> PlanningOverview",
+      "save_day_plan": "Context + {expectedGeneration:Counter} + PlanChange -> MutationAck(effect:plan)",
+      "set_task_work_mode": "Context + {expectedGeneration:Counter,id:UUID,expectedRevision:Counter,workMode:WorkMode,waitingReason:string|null,followUpOn:DateOnly|null,confirmStopWork:boolean,confirmUnplan:boolean,planGuard:PlanGuard|null} -> MutationAck(effect:task_plan)",
+      "mark_task_progress": "Context + {expectedGeneration:Counter,id:UUID,expectedRevision:Counter} -> MutationAck(effect:task)",
+      "save_planning_settings": "Context + {expectedGeneration:Counter,expectedRevision:Counter,focusTarget:integer(1..99),wipLimit:integer(1..99)|null,staleAfterDays:integer(0..3650)} -> MutationAck(effect:settings)",
+      "start_review": "Context + {expectedGeneration:Counter,kind:daily|weekly,anchorOn:DateOnly,priorRun:ReviewGuard|null,confirmRestart:boolean} -> MutationAck(effect:review)",
+      "get_review": "{runId:UUID,step:integer,query:string,cursor:UUID|null} -> ReviewPage",
+      "advance_review": "Context + {expectedGeneration:Counter,runId:UUID,expectedRevision:Counter,step:integer} -> MutationAck(effect:review)",
+      "apply_review_action": "Context + {expectedGeneration:Counter,runId:UUID,expectedRevision:Counter,step:integer,entityKind:task|project,entityId:UUID,expectedEntityRevision:Counter,signature:SHA256,action:ReviewAction} -> MutationAck(effect:review)",
+      "finish_review": "Context + {expectedGeneration:Counter,runId:UUID,expectedRevision:Counter,confirmRemaining:boolean} -> MutationAck(effect:review)"
+    },
+    "types": {
+      "Context": "{operationId:UUID,requestEpoch:UUID}",
+      "WorkMode": "active|waiting|someday",
+      "Counter": "positive integer <= 9007199254740991",
+      "DateOnly": "actual Gregorian YYYY-MM-DD, years 0001..9999",
+      "PlanGuard": "{date:DateOnly,expectedRevision:Counter|null}",
+      "ReviewGuard": "{runId:UUID,expectedRevision:Counter}",
+      "PlanEntry": "{taskId:UUID,focus:boolean}",
+      "PlanVector": "{date:DateOnly,budgetMinutes:integer(0..1440)|null,entries:PlanEntry[]}",
+      "PlanChange": "{guards:PlanGuard[],plans:PlanVector[],moves:{taskId:UUID,fromDate:DateOnly,toDate:DateOnly}[],activations:{taskId:UUID,expectedTaskRevision:Counter}[]}",
+      "Plan": "PlanVector + {createdAt:Timestamp|null,updatedAt:Timestamp|null,revision:Counter|null}; all three null only for a virtual empty plan",
+      "Settings": "{focusTarget:integer(1..99),wipLimit:integer(1..99)|null,staleAfterDays:integer(0..3650),revision:Counter,updatedAt:Timestamp}",
+      "Capacity": "{knownMinutes:integer,completedMinutes:integer,unknownCount:integer,unavailableCount:integer,entryCount:integer,focusCount:integer,budgetMinutes:integer|null,overMinutes:integer,unallocatedMinutes:integer|null}",
+      "Wip": "{count:integer,waitingCount:integer,limit:integer|null,overLimit:boolean}",
+      "Attention": "{carryovers:integer,deadlines:integer,followups:integer,distinctTasks:integer}",
+      "PlanningSnapshot": "{epoch:UUID,generation:Counter,localDate:DateOnly,settings:Settings,plan:Plan,capacity:Capacity,wip:Wip,attention:Attention,reviewRuns:ReviewRun[],migrationDisclosure:boolean}",
+      "PlanningOverview": "PlanningSnapshot + {section:string,tasks:TaskSummary[],total:integer,nextCursor:UUID|null}",
+      "ReviewRun": "{id:UUID,kind:daily|weekly,anchorOn:DateOnly,step:integer,state:open|finished|abandoned,requestEpoch:UUID,startedAt:Timestamp,updatedAt:Timestamp,closedAt:Timestamp|null,revision:Counter}",
+      "ReviewCounts": "{total:integer,reviewed:integer,remaining:integer}",
+      "ReviewReason": "{kind:inbox|carryover|deadline|followup|stale|waiting|missing_next_action|someday|planned|clock,label:string,date:DateOnly|null,ageDays:integer|null,threshold:integer|null,clockWarning:boolean}. Clock warnings supplement actual category reasons, never manufacture a stale candidate.",
+      "ReviewCandidate": "{entityKind:task|project,entityId:UUID,revision:Counter,signature:SHA256,task:TaskSummary|null,project:NamedEntity|null,reasons:ReviewReason[],changedSinceReviewed:boolean}",
+      "ReviewPage": "{epoch:UUID,generation:Counter,localDate:DateOnly,settings:Settings,run:ReviewRun,step:integer,counts:ReviewCounts,steps:ReviewCounts[],remainingEntities:integer,noLongerAvailable:integer,candidates:ReviewCandidate[],total:integer,nextCursor:UUID|null,acknowledgedEntities:integer,planning:PlanningSnapshot}. planning is the anchor-date saved plan from this same snapshot, not an independent joined read. acknowledgedEntities counts distinct marked kind/ID pairs, not a productivity score or an action journal.",
+      "ReviewAction": "{kind:keep}|{kind:clarify,task:EditableTask,completeRemainingSubtasks:boolean,reopenForChecklist:boolean,confirmStopWork:boolean,confirmUnplan:boolean,planGuard:PlanGuard|null}|{kind:defer,choice:someday,confirmStopWork:boolean,confirmUnplan:boolean,planGuard:PlanGuard|null}|{kind:defer,choice:follow_up,followUpOn:DateOnly|null}|{kind:defer,choice:unplan,planGuard:PlanGuard}|{kind:archive}|{kind:complete,completeRemainingSubtasks:boolean}|{kind:resolve_waiting}|{kind:activate}|{kind:plan,change:PlanChange}|{kind:progress}|{kind:review_project}",
+      "PlanEffect": "{kind:plan,plans:{date:DateOnly,revision:Counter,changed:boolean}[],activatedTasks:{id:UUID,revision:Counter}[],changed:boolean}",
+      "TaskPlanEffect": "{kind:task_plan,taskId:UUID,revision:Counter,changed:boolean,plans:{date:DateOnly,revision:Counter,changed:boolean}[]}",
+      "SettingsEffect": "{kind:settings,revision:Counter,changed:boolean}",
+      "ReviewEffect": "{kind:review,runId:UUID,revision:Counter,state:open|finished|abandoned,remainingEntities:integer,changed:boolean}"
+    },
+    "existingExtensions": {
+      "EditableTask": "Required workMode, waitingReason, followUpOn, estimateMinutes (null or integer 1..1440).",
+      "update_task": "Required confirmStopWork:boolean, confirmUnplan:boolean, planGuard:PlanGuard|null. The legacy M2 payload can only replay an already committed matching receipt; otherwise REQUEST_VERSION_UNSUPPORTED.",
+      "TaskDetail": "Stored fields above plus lastProgressAt:Timestamp, lastReviewedAt:Timestamp|null. IPC also projects plannedOn:DateOnly|null and planRevision:Counter|null; portable tasks never contain these projections.",
+      "TaskSummary": "All M3 task fields except notes/subtasks, plus plannedOn and planRevision.",
+      "NamedEntity": "Adds actionableTasks:integer and waitingTasks:integer.",
+      "Filters": "Existing fields plus workModes:WorkMode[], planned:{kind:any|unplanned|before_today|today|after_today}|{kind:on_date,date:DateOnly}, followUp:any|due|future|none.",
+      "query_tasks": "Adds waiting and someday views; follow_up and progress sorts. Waiting uses native follow-up order; scope counts add waiting/someday.",
+      "browse_tasks": "Adds planning:{settings:Settings,wip:Wip,reviewRuns:ReviewRun[],migrationDisclosure:boolean} from the same snapshot."
+    },
+    "portability": {
+      "format": "Exports cue.backup formatVersion 2, source.schemaVersion 3. Stored task fields are workMode, waitingReason, followUpOn, estimateMinutes, lastProgressAt, lastReviewedAt. No plannedOn/planRevision or local checkpoints in portable tasks. v1 provenance remains formatVersion 1 in selections/previews.",
+      "Counts": "Existing {projects,tags,tasks,archived,trashed} plus {plans:integer,reservations:integer,unknownEstimates:integer}. Historical M2 manifests deserialize missing additional counts as zero, without rewriting the files.",
+      "Selection": "Same selected/cancelled union; formatVersion is 1|2, counts use extended Counts.",
+      "preview_import": "{token:UUID,mode:merge|replace,resolutions:{tasks:TaskResolution[],projects:GroupResolution[],tags:GroupResolution[],plans:PlanResolution[],assignments:AssignmentResolution[],settings:keep_local|use_backup|null}}",
+      "PlanResolution": "{date:DateOnly,choice:keep_local|use_backup|edit,plan:PlanVector|null}; plan is non-null only for edit and must use the same date.",
+      "AssignmentResolution": "{taskId:UUID,date:DateOnly|null,activate:boolean}; date chooses exactly one conflicting reservation, null explicitly removes all. activate is explicit Someday activation, never inferred. An incompatible v1 In-progress/Someday combination can explicitly activate and unplan or return to task choices.",
+      "Preview": "Existing ImportPreview plus {formatVersion:1|2,compatibility:string|null,planning:PlanningChanges}. conflicts includes task|project|tag|plan|settings|assignment. Old comparison fields are retained and explicitly null when not applicable; every conflict adds planning:PlanningConflict|null.",
+      "PlanningConflict": "{kind:plan,local:DayPlan,incoming:DayPlan,localCapacity:Capacity,incomingCapacity:Capacity}|{kind:settings,local:PlanningSettings,incoming:PlanningSettings}|{kind:assignment,dates:DateOnly[],workMode:WorkMode,started:boolean}",
+      "ConflictIdentity": "Task/group/assignment conflict id is UUID; plan id is the date; singleton settings id is 'planning'. reason is plan_content, settings_content or assignment_or_mode for the new kinds. Existing task/group reasons remain unchanged.",
+      "PlanningChanges": "{plans:{added,updated,unchanged,keptLocal},assignments:{added,moved,removed,focusChanged},settingsChanged:boolean,beforeReservations:integer,afterReservations:integer,beforeUnknown:integer,afterUnknown:integer,capacities:{date:DateOnly,before:Capacity|null,after:Capacity|null}[]}; every count is a nonnegative JSON-safe integer. capacities lists each affected date, including derived estimate/completion/unavailable changes without a plan revision change.",
+      "ImportAck": "The original durable kind:import acknowledgement shape remains byte-compatible: {kind:import,added,updated,unchanged,keptLocal,removed,groupChanges}. Top-level recoveryCopyId equals operationId. Extended planning effects are in the immutable preview; read the canonical full snapshot after acknowledgement. Replace changes epoch and clears local checkpoints; Merge retains epoch and signatures naturally invalidate changed candidates.",
+      "Recovery": "RecoveryCopy adds formatVersion:1|2|null and schemaVersion:Counter. SQLite migration copies have null formatVersion and their original 1/2 schemaVersion. JSON copies expose their actual portable version and informational source schema. Original files and receipt bytes are not rewritten.",
+      "ordering": "Resolve taxonomy before task comparisons, tasks before plans/settings, and chosen plans before assignment/mode conflicts. Every preview attempt revokes earlier plans for that selection. Never auto-select by revision or timestamp."
+    },
+    "examples": {
+      "save_day_plan": {
+        "request": {
+          "operationId": "00000000-0000-4000-8000-000000000020",
+          "requestEpoch": "00000000-0000-4000-8000-000000000001",
+          "expectedGeneration": 4,
+          "guards": [{"date": "2026-12-07", "expectedRevision": null}],
+          "plans": [{"date": "2026-12-07", "budgetMinutes": 150, "entries": [{"taskId": "00000000-0000-4000-8000-000000000002", "focus": true}]}],
+          "moves": [],
+          "activations": []
+        }
+      },
+      "set_task_work_mode": {
+        "request": {
+          "operationId": "00000000-0000-4000-8000-000000000021",
+          "requestEpoch": "00000000-0000-4000-8000-000000000001",
+          "expectedGeneration": 5,
+          "id": "00000000-0000-4000-8000-000000000002",
+          "expectedRevision": 1,
+          "workMode": "waiting",
+          "waitingReason": "Waiting for the draft",
+          "followUpOn": "2026-12-08",
+          "confirmStopWork": false,
+          "confirmUnplan": false,
+          "planGuard": null
+        }
+      }
+    }
+  },
   "context": "{operationId:string,requestEpoch:string}",
   "version": "{id:string,expectedRevision:number}",
   "commands": {
     "create_task_v2": "context + {title:string} -> MutationAck",
-    "update_task": "context + version + {expectedCatalogGeneration:number,task:EditableTask,completeRemainingSubtasks:boolean,reopenForChecklist:boolean} -> MutationAck",
+    "update_task": "context + version + {expectedCatalogGeneration:number,task:EditableTask,completeRemainingSubtasks:boolean,reopenForChecklist:boolean,confirmStopWork:boolean,confirmUnplan:boolean,planGuard:PlanGuard|null} -> MutationAck",
     "set_task_status": "context + version + {status:Status,completeRemainingSubtasks:boolean} -> MutationAck",
     "set_task_lifecycle": "context + version + {action:archive|unarchive|trash|restore} -> MutationAck",
     "save_project / save_tag": "context + {id:string,name:string,expectedRevision:number|null} -> MutationAck",
     "remove_project / remove_tag": "context + version + {expectedGeneration:number} -> MutationAck",
     "get_task": "{id:string} -> {task:TaskDetail,epoch:string,generation:number,catalog:{projects:NamedEntity[],tags:NamedEntity[]}}",
     "list_catalog": "{} -> {epoch:string,generation:number,projects:NamedEntity[],tags:NamedEntity[]}",
-    "query_tasks": "{view:inbox|all|upcoming|project|completed|archived|trash,projectId:string|null,query:string,filters:{statuses:Status[],importances:Importance[],projectIds:string[],noProject:boolean,tagIds:string[],due:any|none|overdue|past|today|future|next_seven|later},sort:newest|oldest|due|importance|title,cursor:string|null} -> Page",
-    "browse_tasks": "{query:query_tasks request,detailId:string|null} -> {page:Page,catalog:{epoch:string,generation:number,projects:NamedEntity[],tags:NamedEntity[]},detail:TaskDetail|null}",
+    "query_tasks": "{view:inbox|all|upcoming|project|completed|archived|trash|waiting|someday,projectId:string|null,query:string,filters:{statuses:Status[],importances:Importance[],projectIds:string[],noProject:boolean,tagIds:string[],due:any|none|overdue|past|today|future|next_seven|later,workModes:WorkMode[],planned:PlannedFilter,followUp:any|due|future|none},sort:newest|oldest|due|importance|title|follow_up|progress,cursor:string|null} -> Page",
+    "browse_tasks": "{query:query_tasks request,detailId:string|null} -> {page:Page,catalog:{epoch:string,generation:number,projects:NamedEntity[],tags:NamedEntity[]},detail:TaskDetail|null,planning:{settings:Settings,wip:Wip,reviewRuns:ReviewRun[],migrationDisclosure:boolean}}",
     "export_backup": "{} -> {status:cancelled}|{status:saved,path:string,digest:string,exportedAt:string,counts:Counts}",
-    "choose_import_file": "{} -> {status:cancelled}|{status:selected,token:string,digest:string,fileName:string,exportedAt:string,formatVersion:1,counts:Counts}",
-    "preview_import": "{token:string,mode:merge|replace,resolutions:{tasks:{id:string,choice:keep_local|use_backup}[],projects:GroupResolution[],tags:GroupResolution[]}} -> ImportPreview",
+    "choose_import_file": "{} -> {status:cancelled}|{status:selected,token:string,digest:string,fileName:string,exportedAt:string,formatVersion:1|2,counts:Counts}",
+    "preview_import": "{token:string,mode:merge|replace,resolutions:{tasks:{id:string,choice:keep_local|use_backup}[],projects:GroupResolution[],tags:GroupResolution[],plans:PlanResolution[],assignments:AssignmentResolution[],settings:keep_local|use_backup|null}} -> ImportPreview (see milestone3.portability for new conflict variants)",
     "apply_import": "context + {planId:string,expectedGeneration:number,replaceConfirmation:string|null} -> MutationAck + {recoveryCopyId:string}",
     "cancel_import": "{token:string} -> {cancelled:boolean}",
     "get_operation_status": "{requestEpoch:string,operationId:string} -> {status:committed,currentEpoch:string,ack:MutationAck}|{status:notFound,currentEpoch:string}",
@@ -22,19 +121,19 @@
     "preview_recovery_copy": "{id:string} -> selected import response"
   },
   "types": {
-    "EditableTask": "{title:string,notes:string,status:todo|in_progress|done,importance:none|low|medium|high,dueOn:string|null,projectId:string|null,tagIds:string[],subtasks:{id:string,title:string,completed:boolean}[]}",
-    "TaskDetail": "EditableTask + {id:string,revision:number,captureOrder:number,createdAt:string,updatedAt:string,completedAt:string|null,archivedAt:string|null,trashedAt:string|null}",
-    "NamedEntity": "{id:string,name:string,revision:number,createdAt:string,updatedAt:string,affectedTasks:number,openTasks:number,completedTasks:number}",
+    "EditableTask": "{title:string,notes:string,status:todo|in_progress|done,importance:none|low|medium|high,dueOn:string|null,projectId:string|null,tagIds:string[],subtasks:{id:string,title:string,completed:boolean}[],workMode:active|waiting|someday,waitingReason:string|null,followUpOn:DateOnly|null,estimateMinutes:integer(1..1440)|null}",
+    "TaskDetail": "EditableTask + {id:string,revision:number,captureOrder:number,createdAt:string,updatedAt:string,completedAt:string|null,archivedAt:string|null,trashedAt:string|null,lastProgressAt:Timestamp,lastReviewedAt:Timestamp|null,plannedOn:DateOnly|null,planRevision:Counter|null}. Portable tasks omit the two plan projections.",
+    "NamedEntity": "{id:string,name:string,revision:number,createdAt:string,updatedAt:string,affectedTasks:number,openTasks:number,completedTasks:number,actionableTasks:number,waitingTasks:number}",
     "TaskSummary": "TaskDetail without notes/subtasks + {subtaskCount:number,completedSubtaskCount:number}",
-    "Page": "{epoch:string,generation:number,localDate:string,tasks:TaskSummary[],total:number,viewTotals:{inbox:number,all:number,upcoming:number,completed:number,archived:number,trash:number,projects:Record<string,number>},nextCursor:string|null}",
-    "Counts": "{projects:number,tags:number,tasks:number,archived:number,trashed:number}",
+    "Page": "{epoch:string,generation:number,localDate:string,tasks:TaskSummary[],total:number,viewTotals:{inbox:number,all:number,upcoming:number,completed:number,archived:number,trash:number,waiting:number,someday:number,projects:Record<string,number>},nextCursor:string|null}",
+    "Counts": "{projects:number,tags:number,tasks:number,archived:number,trashed:number,plans:number,reservations:number,unknownEstimates:number}",
     "GroupResolution": "{id:string,choice:keep_local|use_backup|reuse|rename,targetId:string|null,name:string|null}",
     "ImportPreview": "{planId:string,token:string,mode:merge|replace,epoch:string,generation:number,canApply:boolean,counts:ImportEffect,conflicts:{kind:task|project|tag,id:string,localId:string|null,localName:string|null,incomingName:string,title:string|null,reason:string,restoresTrashed:boolean,localTask:TaskDetail|null,incomingTask:TaskDetail|null,localGroup:NamedEntity|null,incomingGroup:NamedEntity|null}[],before:Counts,after:Counts,lifecycle:{archived:number,trashed:number,restored:number,completed:number}}",
     "ImportEffect": "{kind:import,added:number,updated:number,unchanged:number,keptLocal:number,removed:number,groupChanges:{projects:{added:number,updated:number,removed:number},tags:{added:number,updated:number,removed:number}}}",
-    "MutationAck": "{operationId:string,requestEpoch:string,resultEpoch:string,committedGeneration:number,replayed:boolean,effect:{kind:task,taskId:string,revision:number,changed:boolean}|{kind:project|tag,id:string,affectedTasks:number}|ImportEffect,recoveryCopyId?:string}",
-    "RecoveryCopy": "{id:string,reason:pre_import|pre_migration,operationId:string|null,requestEpoch:string|null,sourceGeneration:number|null,createdAt:string,digest:string,counts:Counts,path:string,outcome:committed|notApplied|unknown|preserved,ack:MutationAck|null}"
+    "MutationAck": "{operationId:string,requestEpoch:string,resultEpoch:string,committedGeneration:number,replayed:boolean,effect:{kind:task,taskId:string,revision:number,changed:boolean}|{kind:project|tag,id:string,affectedTasks:number}|ImportEffect|PlanEffect|TaskPlanEffect|SettingsEffect|ReviewEffect,recoveryCopyId?:string}",
+    "RecoveryCopy": "{id:string,reason:pre_import|pre_migration,operationId:string|null,requestEpoch:string|null,sourceGeneration:number|null,createdAt:string,digest:string,counts:Counts,path:string,outcome:committed|notApplied|unknown|preserved,ack:MutationAck|null,formatVersion:1|2|null,schemaVersion:Counter}"
   },
-  "invocation": "All M2 commands take {request:{...}}. Context/version properties are flat in request: no context or version object. Legacy create_task and list_tasks keep M1 shapes.",
+  "invocation": "All current M2/M3 commands take {request:{...}}. Context/version properties are flat in request: no context or version object. milestone3 defines the additional commands and complete portable extensions. Legacy create_task and list_tasks keep M1 shapes; historical M2 receipt shapes remain readable.",
   "semantics": {
     "browseSnapshot": "browse_tasks returns page, catalog and optional requested task from one fully read/validated SQLite snapshot. The optional detail may be outside the page/view and is read only when requested; a missing requested task fails TASK_NOT_FOUND. The frontend validates all response shapes, equal page/catalog epoch and generation, and exactly the requested detail ID, then assigns that same authoritative identity/catalog to detail. No snapshot survives the call; normal external-change/graph/schema validation and cursor guards remain active. Existing standalone read commands remain supported.",
     "mutationRefresh": "A task mutation may request its affected task as the combined browse detail to announce its canonical state after it leaves the filtered page, including a receipt superseded by a later edit. An open independent editor instead retains its own pinned base and must explicitly review any new generation. A missing old detail after Replace triggers read-only recovery of the current page; it never retries a committed write. Replace clears obsolete view/search/filter state.",
@@ -46,7 +145,7 @@
     "upcoming": "Always sorts by ascending deadline (therefore Overdue, Today, Next 7 days, Later bucket order), then captureOrder descending. Caller sort is ignored for ordering in Upcoming.",
     "groupConflicts": "localGroup and incomingGroup are complete original-snapshot NamedEntity records, not inferred names or post-resolution revisions. affectedTasks includes archived/trash; openTasks/completedTasks count only live linked tasks. Task conflicts have null group fields.",
     "receipts": "apply_import has a top-level recoveryCopyId equal to operationId on MutationAck. Exact receipt replay and get_operation_status.ack retain this same field even after later edits/Replace/restart. Non-import acknowledgements omit recoveryCopyId and retain the request epoch. The adapter binds each acknowledgement to its requested effect kind and entity ID as well as operation/epoch identity. The UI consults currentEpoch and canonical reads before describing historical results as current.",
-    "migrationRecovery": "pre_migration has null operationId/requestEpoch/sourceGeneration/ack and outcome preserved (not an import outcome). Counts and original v1 records are read-only schema/graph verified; createdAt is the preserved SQLite file's last-write UTC timestamp. Digest hashes SQLite bytes. Preview converts verified v1 rows to canonical v2 defaults and a normal bounded JSON import selection without altering the SQLite copy; its selected digest hashes converted JSON and may differ from the listed SQLite digest. Above-limit copies remain listed and available for offline rollback, but JSON preview fails BACKUP_TOO_LARGE."
+    "migrationRecovery": "pre_migration has null operationId/requestEpoch/sourceGeneration/ack/formatVersion, the original schemaVersion (1 or 2), and outcome preserved (not an import outcome). Records are read-only schema/graph verified; createdAt is the preserved SQLite file's last-write UTC timestamp. Digest hashes SQLite bytes. Preview converts recognized v1/v2 snapshots to a bounded legacy portable-v1 selection, retaining format-aware Merge/Replace semantics without altering the SQLite copy. Its selected digest hashes converted JSON and may differ from the listed SQLite digest. Above-limit copies remain listed and available for offline rollback, but JSON preview fails BACKUP_TOO_LARGE."
   },
   "examples": {
     "update_task": {
@@ -64,12 +163,19 @@
           "dueOn": "2026-12-07",
           "projectId": "00000000-0000-4000-8000-000000000003",
           "tagIds": [],
+          "workMode": "active",
+          "waitingReason": null,
+          "followUpOn": null,
+          "estimateMinutes": null,
           "subtasks": [
             {"id": "00000000-0000-4000-8000-000000000004", "title": "Read draft", "completed": false}
           ]
         },
         "completeRemainingSubtasks": false,
-        "reopenForChecklist": false
+        "reopenForChecklist": false,
+        "confirmStopWork": false,
+        "confirmUnplan": false,
+        "planGuard": null
       }
     },
     "set_task_lifecycle": {
@@ -115,6 +221,9 @@
     "get_task_response": {
       "task": {
         "id": "00000000-0000-4000-8000-000000000002",
+        "workMode": "active", "waitingReason": null, "followUpOn": null, "estimateMinutes": null,
+        "lastProgressAt": "2026-12-06T12:00:00.000Z", "lastReviewedAt": null,
+        "plannedOn": null, "planRevision": null,
         "title": "Prepare review", "notes": "Bring draft", "status": "todo", "importance": "high",
         "dueOn": "2026-12-07", "projectId": "00000000-0000-4000-8000-000000000003", "tagIds": [],
         "subtasks": [{"id": "00000000-0000-4000-8000-000000000004", "title": "Read draft", "completed": false}],
@@ -127,7 +236,7 @@
         "projects": [{
           "id": "00000000-0000-4000-8000-000000000003", "name": "Review", "revision": 1,
           "createdAt": "2026-12-06T12:00:00.000Z", "updatedAt": "2026-12-06T12:00:00.000Z",
-          "affectedTasks": 1, "openTasks": 1, "completedTasks": 0
+          "affectedTasks": 1, "openTasks": 1, "completedTasks": 0, "actionableTasks": 1, "waitingTasks": 0
         }],
         "tags": []
       }
@@ -135,13 +244,20 @@
     "preview_import": {
       "request": {
         "token": "00000000-0000-4000-8000-000000000016", "mode": "merge",
-        "resolutions": {"tasks": [], "projects": [], "tags": []}
+        "resolutions": {"tasks": [], "projects": [], "tags": [], "plans": [], "assignments": [], "settings": null}
       }
     },
     "preview_import_response": {
       "planId": "00000000-0000-4000-8000-000000000014",
       "token": "00000000-0000-4000-8000-000000000016", "mode": "merge",
       "epoch": "00000000-0000-4000-8000-000000000001", "generation": 4, "canApply": false,
+      "formatVersion": 2, "compatibility": null,
+      "planning": {
+        "plans": {"added": 0, "updated": 0, "unchanged": 0, "keptLocal": 0},
+        "assignments": {"added": 0, "moved": 0, "removed": 0, "focusChanged": 0},
+        "settingsChanged": false, "beforeReservations": 0, "afterReservations": 0,
+        "beforeUnknown": 0, "afterUnknown": 0, "capacities": []
+      },
       "counts": {
         "kind": "import", "added": 0, "updated": 0, "unchanged": 1, "keptLocal": 0, "removed": 0,
         "groupChanges": {"projects": {"added": 0, "updated": 0, "removed": 0}, "tags": {"added": 0, "updated": 0, "removed": 0}}
@@ -150,20 +266,20 @@
         "kind": "project", "id": "00000000-0000-4000-8000-000000000003",
         "localId": "00000000-0000-4000-8000-000000000003", "localName": "Review",
         "incomingName": "Review launch", "title": null, "reason": "identity_name", "restoresTrashed": false,
-        "localTask": null, "incomingTask": null,
+        "localTask": null, "incomingTask": null, "planning": null,
         "localGroup": {
           "id": "00000000-0000-4000-8000-000000000003", "name": "Review", "revision": 1,
           "createdAt": "2026-12-06T12:00:00.000Z", "updatedAt": "2026-12-06T12:00:00.000Z",
-          "affectedTasks": 1, "openTasks": 1, "completedTasks": 0
+          "affectedTasks": 1, "openTasks": 1, "completedTasks": 0, "actionableTasks": 1, "waitingTasks": 0
         },
         "incomingGroup": {
           "id": "00000000-0000-4000-8000-000000000003", "name": "Review launch", "revision": 3,
           "createdAt": "2026-12-06T12:00:00.000Z", "updatedAt": "2026-12-06T12:02:00.000Z",
-          "affectedTasks": 1, "openTasks": 1, "completedTasks": 0
+          "affectedTasks": 1, "openTasks": 1, "completedTasks": 0, "actionableTasks": 1, "waitingTasks": 0
         }
       }],
-      "before": {"projects": 1, "tags": 0, "tasks": 1, "archived": 0, "trashed": 0},
-      "after": {"projects": 1, "tags": 0, "tasks": 1, "archived": 0, "trashed": 0},
+      "before": {"projects": 1, "tags": 0, "tasks": 1, "archived": 0, "trashed": 0, "plans": 0, "reservations": 0, "unknownEstimates": 0},
+      "after": {"projects": 1, "tags": 0, "tasks": 1, "archived": 0, "trashed": 0, "plans": 0, "reservations": 0, "unknownEstimates": 0},
       "lifecycle": {"archived": 0, "trashed": 0, "restored": 0, "completed": 0}
     },
     "list_recovery_copies": {"request": {}},
@@ -174,7 +290,8 @@
         "requestEpoch": "00000000-0000-4000-8000-000000000001", "sourceGeneration": 4,
         "createdAt": "2026-12-06T12:03:00.000Z",
         "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        "counts": {"projects": 1, "tags": 0, "tasks": 1, "archived": 0, "trashed": 0},
+        "counts": {"projects": 1, "tags": 0, "tasks": 1, "archived": 0, "trashed": 0, "plans": 0, "reservations": 0, "unknownEstimates": 0},
+        "formatVersion": 2, "schemaVersion": 3,
         "path": "C:\\CueExample\\backups\\pre-import\\00000000-0000-4000-8000-000000000013.cue.json",
         "outcome": "committed",
         "ack": {
@@ -193,7 +310,8 @@
         "operationId": null, "requestEpoch": null, "sourceGeneration": null,
         "createdAt": "2026-12-06T11:00:00.000Z",
         "digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-        "counts": {"projects": 0, "tags": 0, "tasks": 1, "archived": 0, "trashed": 0},
+        "counts": {"projects": 0, "tags": 0, "tasks": 1, "archived": 0, "trashed": 0, "plans": 0, "reservations": 0, "unknownEstimates": 0},
+        "formatVersion": null, "schemaVersion": 1,
         "path": "C:\\CueExample\\backups\\pre-migration\\00000000-0000-4000-8000-000000000017.sqlite3",
         "outcome": "preserved", "ack": null
       }]
@@ -203,11 +321,11 @@
       "status": "selected", "token": "00000000-0000-4000-8000-000000000018",
       "digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
       "fileName": "Cue recovery copy", "exportedAt": "2026-12-06T12:04:00.000Z", "formatVersion": 1,
-      "counts": {"projects": 0, "tags": 0, "tasks": 1, "archived": 0, "trashed": 0}
+      "counts": {"projects": 0, "tags": 0, "tasks": 1, "archived": 0, "trashed": 0, "plans": 0, "reservations": 0, "unknownEstimates": 0}
     }
   },
   "nativeTestCoverage": {
-    "evidence": "Rust tests on Windows ARM64, not manual native or optimized x64 acceptance. cargo test --lib backup::tests covers the mappings below. Inherited storage regressions use cargo test without a selector.",
+    "evidence": "The entries below preserve historical M2 evidence and reusable tests, not current M3 acceptance. See docs/milestone-3-acceptance.md for M3 results and open gates. Rust tests on Windows ARM64 are not manual native or optimized x64 acceptance. cargo test --lib backup::tests covers these mappings; inherited storage regressions use cargo test without a selector.",
     "exactIntegers": [
       "backup::tests::backup_parser_accepts_exact_integral_decimal_and_exponent_forms",
       "backup::tests::backup_parser_rejects_fractional_overflow_and_invalid_number_tokens",

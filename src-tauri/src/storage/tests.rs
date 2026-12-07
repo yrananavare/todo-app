@@ -166,7 +166,7 @@ fn unsupported_unknown_and_corrupt_files_are_preserved() {
             let conn = Connection::open(&store.path).unwrap();
             match kind {
                 "newer" => conn
-                    .execute_batch("CREATE TABLE future(x); PRAGMA user_version = 3")
+                    .execute_batch("CREATE TABLE future(x); PRAGMA user_version = 4")
                     .unwrap(),
                 "unknown" => conn.execute_batch("CREATE TABLE unknown(x)").unwrap(),
                 _ => conn
@@ -382,7 +382,7 @@ fn subprocess_crash_worker() {
         let conn = store.ensure_open().unwrap();
         conn.execute_batch("BEGIN IMMEDIATE").unwrap();
         conn.execute(
-            "INSERT INTO tasks(id,title,created_at,updated_at,status,importance,revision) VALUES (?1,?2,?3,?3,'todo','none',1)",
+            "INSERT INTO tasks(id,title,created_at,updated_at,status,importance,revision,work_mode,last_progress_at) VALUES (?1,?2,?3,?3,'todo','none',1,'active',?3)",
             params![
                 "00000000-0000-4000-8000-000000000001",
                 "pending",

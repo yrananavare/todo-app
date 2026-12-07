@@ -5,6 +5,7 @@ import { join, resolve } from "node:path";
 import { once } from "node:events";
 import { cpus, totalmem, release } from "node:os";
 import { createHash } from "node:crypto";
+import { completeNativeFileDialog, nativeWindowCommand } from "./native-windows.mjs";
 
 const [executableArg, outputArg, mode, previousArg] = process.argv.slice(2);
 if (!executableArg || !outputArg || (mode && (!["--reopen", "--review-gaps", "--resume-measurement"].includes(mode) || !previousArg))) {
@@ -111,37 +112,9 @@ async function waitFor(expression, timeout = 20000) {
   }
   throw new Error(`UI condition timed out: ${expression}`);
 }
-const native = async script => {
-  const child = spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", `
-    $ErrorActionPreference='Stop'
-    Add-Type -AssemblyName UIAutomationClient
-    Add-Type -AssemblyName UIAutomationTypes
-    Add-Type -TypeDefinition 'using System; using System.Text; using System.Runtime.InteropServices; public class CueM2Window {
-      [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h,uint m,IntPtr w,IntPtr l);
-      public delegate bool ChildCallback(IntPtr h,IntPtr p);
-      [DllImport("user32.dll")] public static extern bool EnumChildWindows(IntPtr h,ChildCallback c,IntPtr p);
-      [DllImport("user32.dll")] public static extern int GetDlgCtrlID(IntPtr h);
-      [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h,out uint p);
-      [DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern int GetClassName(IntPtr h,StringBuilder s,int n);
-      [DllImport("user32.dll",EntryPoint="SendMessageW")] public static extern IntPtr SendMessage(IntPtr h,uint m,IntPtr w,IntPtr l);
-      public static void TypeText(IntPtr h,string s) {
-        SendMessage(h,0x00B1,IntPtr.Zero,new IntPtr(-1));
-        SendMessage(h,0x0102,new IntPtr(8),new IntPtr(1));
-        foreach(char c in s) SendMessage(h,0x0102,new IntPtr(c),new IntPtr(1));
-      }
-    }'
-    $p=Get-Process -Id ${app.pid}; ${script}
-  `], { env: process.env, timeout: 20000 });
-  let stdout = "", stderr = "";
-  child.stdout.setEncoding("utf8"); child.stderr.setEncoding("utf8");
-  child.stdout.on("data", value => { stdout += value; });
-  child.stderr.on("data", value => { stderr += value; });
-  const [code, signal] = await once(child, "close");
-  if (code !== 0) throw new Error(`Native automation failed (${signal || code}): ${stderr}`);
-  return stdout.trim();
-};
+const native = script => nativeWindowCommand(app.pid, script);
 const closeClean = async () => {
-  await native("[void][CueM2Window]::PostMessage($p.MainWindowHandle,0x0010,[IntPtr]::Zero,[IntPtr]::Zero)");
+  await native("[void][CueAcceptanceWindow]::PostMessage($p.MainWindowHandle,0x0010,[IntPtr]::Zero,[IntPtr]::Zero)");
   for (let i = 0; i < 150 && app.exitCode === null; i++) await delay(50);
   assert.notEqual(app.exitCode, null, "Clean native close must exit");
   session.socket.close();
@@ -208,62 +181,7 @@ async function capture(title) {
   await fill("#task-title", title); await click("Add to Inbox");
   await waitFor(`document.querySelector('#task-title').value==='' && !document.querySelector('button[type=submit]').disabled`);
 }
-async function dialogFile(path, cancel = false) {
-  const literal = path.replace(/'/g, "''");
-  return native(`
-    $root=[System.Windows.Automation.AutomationElement]::RootElement
-    $condition=New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ProcessIdProperty,${app.pid})
-    $edit=$null; $dialog=$null
-    for($i=0;$i -lt 100;$i++){
-      $windows=$root.FindAll([System.Windows.Automation.TreeScope]::Children,$condition)
-      foreach($w in $windows){
-        if($w.Current.ClassName -ne '#32770'){continue}
-        foreach($id in @('FileNameControlHost','1148','1001')){
-          $candidate=$w.FindFirst([System.Windows.Automation.TreeScope]::Descendants,
-            (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::AutomationIdProperty,$id)))
-          if($candidate -ne $null){$edit=$candidate;$dialog=$w;break}
-        }
-        if($dialog -ne $null){break}
-      }
-      if($dialog -ne $null){break};Start-Sleep -Milliseconds 100
-    }
-    if($dialog -eq $null){
-      $inventory=@()
-      foreach($w in $windows){
-        $controls=$w.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition)
-        foreach($c in $controls){if($c.Current.AutomationId){$inventory+=($c.Current.ControlType.ProgrammaticName+':'+$c.Current.AutomationId)}}
-      }
-      throw ('Native file dialog not found; control IDs: '+($inventory -join ','))
-    }
-    $dialogHandle=[IntPtr]$dialog.Current.NativeWindowHandle
-    $owner=0
-    [void][CueM2Window]::GetWindowThreadProcessId($dialogHandle,[ref]$owner)
-    if($owner -ne ${app.pid}){throw 'File dialog ownership changed'}
-    ${cancel ? "" : `
-    $script:fileEdit=[IntPtr]::Zero
-    $script:fileEditCount=0
-    $findEdit=[CueM2Window+ChildCallback]{param($h,$unused)
-      $class=New-Object System.Text.StringBuilder 256
-      [void][CueM2Window]::GetClassName($h,$class,256)
-      if($class.ToString() -eq 'Edit' -and [CueM2Window]::GetDlgCtrlID($h) -in @(1001,1148)){$script:fileEdit=$h;$script:fileEditCount++}
-      return $true
-    }
-    [void][CueM2Window]::EnumChildWindows($dialogHandle,$findEdit,[IntPtr]::Zero)
-    if($script:fileEditCount -ne 1){throw 'A unique native file-name edit was not found within the owned dialog'}
-    [CueM2Window]::TypeText($script:fileEdit,'${literal}')
-    `}
-    $script:action=[IntPtr]::Zero
-    $findAction=[CueM2Window+ChildCallback]{param($h,$unused)
-      $class=New-Object System.Text.StringBuilder 256
-      [void][CueM2Window]::GetClassName($h,$class,256)
-      if($class.ToString() -eq 'Button' -and [CueM2Window]::GetDlgCtrlID($h) -eq ${cancel ? "2" : "1"}){$script:action=$h}
-      return $true
-    }
-    [void][CueM2Window]::EnumChildWindows($dialogHandle,$findAction,[IntPtr]::Zero)
-    if($script:action -eq [IntPtr]::Zero){throw 'Native file dialog action not found'}
-    [void][CueM2Window]::SendMessage($script:action,0x00F5,[IntPtr]::Zero,[IntPtr]::Zero)
-  `);
-}
+const dialogFile = (path, cancel = false) => completeNativeFileDialog(app.pid, path, cancel);
 const p95 = values => [...values].sort((a, b) => a - b)[Math.ceil(values.length * .95) - 1];
 const fixtureId = n => `00000000-0000-4000-8000-${n.toString(16).padStart(12, "0")}`;
 async function measureCompletion(id, values) {

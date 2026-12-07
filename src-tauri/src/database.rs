@@ -51,6 +51,19 @@ pub const TABLES: &[(&str, &str)] = &[
         "CREATE INDEX task_tags_tag ON task_tags(tag_id, task_id)",
     ),
 ];
+pub const TASKS_V3: &str = "CREATE TABLE tasks (sequence INTEGER PRIMARY KEY AUTOINCREMENT CHECK(sequence BETWEEN 1 AND 9007199254740991), id TEXT NOT NULL UNIQUE, title TEXT NOT NULL CHECK(length(title) BETWEEN 1 AND 240), notes TEXT NOT NULL DEFAULT '' CHECK(length(notes) <= 10000), status TEXT NOT NULL CHECK(status IN ('todo','in_progress','done')), importance TEXT NOT NULL CHECK(importance IN ('none','low','medium','high')), due_on TEXT, project_id TEXT REFERENCES projects(id) ON DELETE RESTRICT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, completed_at TEXT, archived_at TEXT, trashed_at TEXT, revision INTEGER NOT NULL CHECK(revision BETWEEN 1 AND 9007199254740991), work_mode TEXT NOT NULL CHECK(work_mode IN ('active','waiting','someday')), waiting_reason TEXT, follow_up_on TEXT, estimate_minutes INTEGER CHECK(estimate_minutes BETWEEN 1 AND 1440), last_progress_at TEXT NOT NULL, last_reviewed_at TEXT, CHECK((status = 'done' AND completed_at IS NOT NULL) OR (status <> 'done' AND completed_at IS NULL)), CHECK((work_mode = 'waiting' AND waiting_reason IS NOT NULL AND length(waiting_reason) BETWEEN 1 AND 1000) OR (work_mode <> 'waiting' AND waiting_reason IS NULL AND follow_up_on IS NULL)), CHECK(work_mode <> 'someday' OR status <> 'in_progress')) STRICT";
+pub fn schema(version: i64) -> Vec<(&'static str, &'static str)> {
+    if version == 1 {
+        return vec![("tasks", migrations::SCHEMA)];
+    }
+    let mut out = TABLES.to_vec();
+    if version == 3 {
+        out.iter_mut().find(|(n, _)| *n == "tasks").unwrap().1 = TASKS_V3;
+        out.extend_from_slice(crate::planning::TABLES);
+        out.extend_from_slice(crate::review::TABLES);
+    }
+    out
+}
 
 pub fn fingerprint<T: serde::Serialize>(kind: &str, request: &T) -> Result<Vec<u8>, AppError> {
     let bytes = serde_json::to_vec(&("cue.operation.v1", kind, request))
@@ -133,14 +146,10 @@ pub fn verify_schema(conn: &Connection, version: i64) -> Result<(), AppError> {
         .map_err(AppError::sql)?
         .collect::<Result<_, _>>()
         .map_err(AppError::sql)?;
-    let expected: BTreeMap<String, String> = if version == 1 {
-        [("tasks".to_owned(), compact(migrations::SCHEMA))].into()
-    } else {
-        TABLES
-            .iter()
-            .map(|(n, s)| (n.to_string(), compact(s)))
-            .collect()
-    };
+    let expected: BTreeMap<String, String> = schema(version)
+        .iter()
+        .map(|(n, s)| (n.to_string(), compact(s)))
+        .collect();
     if found
         .into_iter()
         .map(|(n, s)| (n, compact(&s)))
@@ -165,12 +174,17 @@ pub fn verify_schema(conn: &Connection, version: i64) -> Result<(), AppError> {
     Ok(())
 }
 fn create_schema(conn: &Connection) -> Result<(), AppError> {
-    for (_, sql) in TABLES {
+    for (_, sql) in schema(3) {
         conn.execute_batch(sql).map_err(AppError::sql)?;
     }
     conn.execute(
         "INSERT INTO dataset_meta VALUES(1,?1,1)",
         [Uuid::new_v4().to_string()],
+    )
+    .map_err(AppError::sql)?;
+    conn.execute(
+        "INSERT INTO planning_settings VALUES(1,3,3,7,1,?1)",
+        [crate::task::timestamp()],
     )
     .map_err(AppError::sql)?;
     Ok(())
@@ -209,16 +223,21 @@ pub(crate) fn read_v1_recovery(path: &Path) -> Result<Dataset, AppError> {
     let version: i64 = conn
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .map_err(AppError::sql)?;
-    if version != 1 {
+    if ![1, 2, 3].contains(&version) {
         return Err(AppError::new("RECOVERY_COPY_FAILED"));
     }
-    verify_schema(&conn, 1)?;
+    verify_schema(&conn, version)?;
     capture_high_water(&conn)?;
+    if version != 1 {
+        validate_control(&conn)?;
+        return read_dataset_version(&conn, version);
+    }
     let mut data = Dataset::default();
     for (order, old) in old_tasks(&conn)? {
         let mut t = TaskDetail::capture(old.id, old.title, order);
         t.created_at = old.created_at.clone();
         t.updated_at = old.created_at;
+        t.last_progress_at = t.created_at.clone();
         t.revision = old.revision;
         data.tasks.push(t);
     }
@@ -229,21 +248,24 @@ pub fn initialize(conn: &Connection) -> Result<(), AppError> {
     let v: i64 = conn
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .map_err(AppError::sql)?;
-    if v > 2 {
+    if v > 3 {
         let mut e = AppError::new("SCHEMA_TOO_NEW");
         e.details = Some(Box::new(crate::error::Details {
             database_path: None,
             found_schema_version: Some(v),
-            supported_schema_version: Some(2),
+            supported_schema_version: Some(3),
         }));
         return Err(e);
     }
-    if v == 2 {
-        verify_schema(conn, 2)?;
+    if v == 3 {
+        verify_schema(conn, 3)?;
         configure(conn)?;
         read_dataset(conn)?;
         validate_control(conn)?;
         return Ok(());
+    }
+    if v == 2 {
+        return migrate_v2(conn);
     }
     if v != 0 && v != 1 {
         return Err(AppError::new("SCHEMA_UNRECOGNIZED"));
@@ -297,6 +319,7 @@ pub fn initialize(conn: &Connection) -> Result<(), AppError> {
                 .open(&partial)
                 .and_then(|f| f.sync_all())
                 .map_err(|_| AppError::new("RECOVERY_COPY_FAILED"))?;
+            let copied_digest = file_digest(&partial)?;
             crate::backup::atomic_replace(&partial, &recovery)
                 .map_err(|_| AppError::new("RECOVERY_COPY_FAILED"))?;
             let dest =
@@ -304,6 +327,9 @@ pub fn initialize(conn: &Connection) -> Result<(), AppError> {
                     .map_err(AppError::sql)?;
             verify_schema(&dest, 1)?;
             if old_tasks(&dest)? != rows || capture_high_water(&dest)? != high_water {
+                return Err(AppError::new("RECOVERY_COPY_FAILED"));
+            }
+            if file_digest(&recovery)? != copied_digest {
                 return Err(AppError::new("RECOVERY_COPY_FAILED"));
             }
             drop(dest);
@@ -345,10 +371,12 @@ pub fn initialize(conn: &Connection) -> Result<(), AppError> {
         create_schema(conn)?;
         let (epoch, _) = meta(conn)?;
         let mut data = Dataset::default();
+        data.planning_settings.updated_at = crate::task::timestamp();
         for (order, old) in &original {
             let mut t = TaskDetail::capture(old.id.clone(), old.title.clone(), *order);
             t.created_at = old.created_at.clone();
             t.updated_at = old.created_at.clone();
+            t.last_progress_at = old.created_at.clone();
             t.revision = old.revision;
             data.tasks.push(t);
         }
@@ -390,13 +418,185 @@ pub fn initialize(conn: &Connection) -> Result<(), AppError> {
                 &ack,
             )?;
         }
-        conn.execute_batch("PRAGMA user_version=2")
+        conn.execute_batch("PRAGMA user_version=3")
             .map_err(AppError::sql)?;
-        verify_schema(conn, 2)?;
+        verify_schema(conn, 3)?;
         read_dataset(conn)?;
         Ok(())
     })?;
     Ok(())
+}
+type RawReceipt = (String, String, String, Vec<u8>, String);
+fn raw_controls(conn: &Connection) -> Result<Vec<RawReceipt>, AppError> {
+    let mut s=conn.prepare("SELECT request_epoch,operation_id,kind,request_hash,result_json FROM operation_receipts ORDER BY request_epoch,operation_id").map_err(AppError::sql)?;
+    s.query_map([], |r| {
+        Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+    })
+    .map_err(AppError::sql)?
+    .collect::<Result<_, _>>()
+    .map_err(AppError::sql)
+}
+fn migrate_v2(conn: &Connection) -> Result<(), AppError> {
+    verify_schema(conn, 2)?;
+    validate_control(conn)?;
+    let original = read_dataset_version(conn, 2)?;
+    let control = raw_controls(conn)?;
+    let identity = meta(conn)?;
+    let high_water = capture_high_water(conn)?;
+    let root = crate::storage::recovery_root(Path::new(
+        conn.path()
+            .ok_or_else(|| AppError::new("MIGRATION_FAILED"))?,
+    ))?
+    .join("backups")
+    .join("pre-migration");
+    std::fs::create_dir_all(&root).map_err(|_| AppError::new("RECOVERY_COPY_FAILED"))?;
+    let path = root.join(format!("{}.sqlite3", Uuid::new_v4()));
+    let partial = path.with_extension("partial");
+    let matches = |c: &Connection| -> Result<(), AppError> {
+        verify_schema(c, 2)?;
+        validate_control(c)?;
+        if read_dataset_version(c, 2)? != original
+            || raw_controls(c)? != control
+            || meta(c)? != identity
+            || capture_high_water(c)? != high_water
+        {
+            return Err(AppError::new("RECOVERY_COPY_FAILED"));
+        }
+        Ok(())
+    };
+    let preserved = (|| {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&partial)
+            .map_err(|_| AppError::new("RECOVERY_COPY_FAILED"))?;
+        let mut dest = Connection::open(&partial).map_err(AppError::sql)?;
+        let b = rusqlite::backup::Backup::new(conn, &mut dest).map_err(AppError::sql)?;
+        let mut blocked = None;
+        loop {
+            match b.step(100).map_err(AppError::sql)? {
+                rusqlite::backup::StepResult::Done => break,
+                rusqlite::backup::StepResult::More => blocked = None,
+                rusqlite::backup::StepResult::Busy | rusqlite::backup::StepResult::Locked => {
+                    if blocked
+                        .get_or_insert_with(std::time::Instant::now)
+                        .elapsed()
+                        >= Duration::from_millis(3000)
+                    {
+                        return Err(AppError::new("DATABASE_BUSY"));
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                _ => return Err(AppError::new("RECOVERY_COPY_FAILED")),
+            }
+        }
+        drop(b);
+        matches(&dest)?;
+        drop(dest);
+        std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&partial)
+            .and_then(|f| f.sync_all())
+            .map_err(|_| AppError::new("RECOVERY_COPY_FAILED"))?;
+        let hash = file_digest(&partial)?;
+        crate::backup::atomic_replace(&partial, &path)
+            .map_err(|_| AppError::new("RECOVERY_COPY_FAILED"))?;
+        let dest = Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .map_err(AppError::sql)?;
+        matches(&dest)?;
+        drop(dest);
+        if hash != file_digest(&path)? {
+            return Err(AppError::new("RECOVERY_COPY_FAILED"));
+        }
+        std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&path)
+            .and_then(|f| f.sync_all())
+            .map_err(|_| AppError::new("RECOVERY_COPY_FAILED"))?;
+        Ok(())
+    })();
+    if partial.exists() {
+        let _ = std::fs::remove_file(&partial);
+    }
+    preserved?;
+    #[cfg(test)]
+    crate::m3_tests::crash_at("after_migration_backup");
+    configure(conn)?;
+    transaction(conn, || {
+        matches(conn).map_err(|_| AppError::new("MIGRATION_FAILED"))?;
+        conn.execute_batch("DROP TABLE task_tags; DROP TABLE subtasks; DROP TABLE tasks;")
+            .map_err(AppError::sql)?;
+        #[cfg(test)]
+        crate::m3_tests::crash_at("during_migration_rebuild");
+        for (name, sql) in schema(3) {
+            if [
+                "tasks",
+                "task_tags",
+                "subtasks",
+                "tasks_project",
+                "tasks_due",
+                "task_tags_tag",
+            ]
+            .contains(&name)
+                || crate::planning::TABLES
+                    .iter()
+                    .chain(crate::review::TABLES)
+                    .any(|(n, _)| *n == name)
+            {
+                conn.execute_batch(sql).map_err(AppError::sql)?;
+            }
+        }
+        let mut after = original.clone();
+        after.planning_settings.updated_at = crate::task::timestamp();
+        let before = Dataset {
+            projects: original.projects.clone(),
+            tags: original.tags.clone(),
+            ..Dataset::default()
+        };
+        write_diff(conn, &before, &after)?;
+        conn.execute("DELETE FROM sqlite_sequence WHERE name='tasks'", [])
+            .map_err(AppError::sql)?;
+        conn.execute(
+            "INSERT INTO sqlite_sequence(name,seq) VALUES('tasks',?1)",
+            [high_water],
+        )
+        .map_err(AppError::sql)?;
+        conn.execute_batch("PRAGMA user_version=3")
+            .map_err(AppError::sql)?;
+        verify_schema(conn, 3)?;
+        validate_control(conn)?;
+        if read_dataset(conn)? != after
+            || raw_controls(conn)? != control
+            || meta(conn)? != identity
+            || capture_high_water(conn)? != high_water
+        {
+            return Err(AppError::new("MIGRATION_FAILED"));
+        }
+        #[cfg(test)]
+        crate::m3_tests::crash_at("before_migration_commit");
+        Ok(())
+    })?;
+    verify_schema(conn, 3)?;
+    read_dataset(conn)?;
+    Ok(())
+}
+fn file_digest(path: &Path) -> Result<Vec<u8>, AppError> {
+    use std::io::Read;
+    let mut file = std::fs::File::open(path).map_err(|_| AppError::new("RECOVERY_COPY_FAILED"))?;
+    let mut hash = Sha256::new();
+    let mut buffer = [0; 8192];
+    loop {
+        let n = file
+            .read(&mut buffer)
+            .map_err(|_| AppError::new("RECOVERY_COPY_FAILED"))?;
+        if n == 0 {
+            break;
+        }
+        hash.update(&buffer[..n]);
+    }
+    Ok(hash.finalize().to_vec())
 }
 pub fn meta(conn: &Connection) -> Result<(String, i64), AppError> {
     let (epoch, generation): (String, i64) = conn
@@ -442,6 +642,9 @@ fn validate_control(conn: &Connection) -> Result<(), AppError> {
     Ok(())
 }
 pub fn read_dataset(conn: &Connection) -> Result<Dataset, AppError> {
+    read_dataset_version(conn, 3)
+}
+fn read_dataset_version(conn: &Connection, version: i64) -> Result<Dataset, AppError> {
     let entities = |table: &str| -> Result<Vec<Entity>, AppError> {
         let mut stmt = conn
             .prepare(&format!(
@@ -476,8 +679,17 @@ pub fn read_dataset(conn: &Connection) -> Result<Dataset, AppError> {
         projects: entities("projects")?,
         tags: entities("tags")?,
         tasks: vec![],
+        ..Dataset::default()
     };
-    let mut stmt=conn.prepare("SELECT id,sequence,title,notes,status,importance,due_on,project_id,created_at,updated_at,completed_at,archived_at,trashed_at,revision FROM tasks ORDER BY sequence").map_err(AppError::sql)?;
+    let extension = if version == 3 {
+        "work_mode,waiting_reason,follow_up_on,estimate_minutes,last_progress_at,last_reviewed_at"
+    } else {
+        "'active',NULL,NULL,NULL,coalesce(completed_at,created_at),NULL"
+    };
+    let sql = format!(
+        "SELECT id,sequence,title,notes,status,importance,due_on,project_id,created_at,updated_at,completed_at,archived_at,trashed_at,revision,{extension} FROM tasks ORDER BY sequence"
+    );
+    let mut stmt = conn.prepare(&sql).map_err(AppError::sql)?;
     let rows = stmt
         .query_map([], |r| {
             let status: String = r.get(4)?;
@@ -500,6 +712,17 @@ pub fn read_dataset(conn: &Connection) -> Result<Dataset, AppError> {
                     revision: r.get(13)?,
                     tag_ids: vec![],
                     subtasks: vec![],
+                    work_mode: match r.get::<_, String>(14)?.as_str() {
+                        "active" => WorkMode::Active,
+                        "waiting" => WorkMode::Waiting,
+                        "someday" => WorkMode::Someday,
+                        _ => return Err(rusqlite::Error::InvalidQuery),
+                    },
+                    waiting_reason: r.get(15)?,
+                    follow_up_on: r.get(16)?,
+                    estimate_minutes: r.get(17)?,
+                    last_progress_at: r.get(18)?,
+                    last_reviewed_at: r.get(19)?,
                 },
                 status,
                 importance,
@@ -573,11 +796,20 @@ pub fn read_dataset(conn: &Connection) -> Result<Dataset, AppError> {
             completed: completed == 1,
         });
     }
+    if version == 3 {
+        crate::planning::read(conn, &mut data)?;
+        crate::review::read(conn, &mut data)?;
+        let (epoch, _) = meta(conn)?;
+        if data.reviews.runs.iter().any(|r| r.request_epoch != epoch) {
+            return Err(AppError::new("DATABASE_INVALID_DATA"));
+        }
+    }
     data.validate()
         .map_err(|_| AppError::new("DATABASE_INVALID_DATA"))?;
     Ok(data)
 }
 pub fn write_diff(conn: &Connection, before: &Dataset, after: &Dataset) -> Result<(), AppError> {
+    crate::planning::clear_changed_entries(conn, before, after)?;
     let tasks: BTreeMap<_, _> = after.tasks.iter().map(|t| (&t.id, t)).collect();
     for old in &before.tasks {
         if tasks.get(&old.id).is_none_or(|t| *t != old) {
@@ -651,8 +883,13 @@ pub fn write_diff(conn: &Connection, before: &Dataset, after: &Dataset) -> Resul
             Importance::Medium => "medium",
             Importance::High => "high",
         };
-        conn.execute("INSERT INTO tasks(sequence,id,title,notes,status,importance,due_on,project_id,created_at,updated_at,completed_at,archived_at,trashed_at,revision) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14) ON CONFLICT(id) DO UPDATE SET sequence=excluded.sequence,title=excluded.title,notes=excluded.notes,status=excluded.status,importance=excluded.importance,due_on=excluded.due_on,project_id=excluded.project_id,created_at=excluded.created_at,updated_at=excluded.updated_at,completed_at=excluded.completed_at,archived_at=excluded.archived_at,trashed_at=excluded.trashed_at,revision=excluded.revision",
-            params![t.capture_order,t.id,t.title,t.notes,status,importance,t.due_on,t.project_id,t.created_at,t.updated_at,t.completed_at,t.archived_at,t.trashed_at,t.revision]).map_err(AppError::sql)?;
+        let mode = match t.work_mode {
+            WorkMode::Active => "active",
+            WorkMode::Waiting => "waiting",
+            WorkMode::Someday => "someday",
+        };
+        conn.execute("INSERT INTO tasks(sequence,id,title,notes,status,importance,due_on,project_id,created_at,updated_at,completed_at,archived_at,trashed_at,revision,work_mode,waiting_reason,follow_up_on,estimate_minutes,last_progress_at,last_reviewed_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20) ON CONFLICT(id) DO UPDATE SET sequence=excluded.sequence,title=excluded.title,notes=excluded.notes,status=excluded.status,importance=excluded.importance,due_on=excluded.due_on,project_id=excluded.project_id,created_at=excluded.created_at,updated_at=excluded.updated_at,completed_at=excluded.completed_at,archived_at=excluded.archived_at,trashed_at=excluded.trashed_at,revision=excluded.revision,work_mode=excluded.work_mode,waiting_reason=excluded.waiting_reason,follow_up_on=excluded.follow_up_on,estimate_minutes=excluded.estimate_minutes,last_progress_at=excluded.last_progress_at,last_reviewed_at=excluded.last_reviewed_at",
+            params![t.capture_order,t.id,t.title,t.notes,status,importance,t.due_on,t.project_id,t.created_at,t.updated_at,t.completed_at,t.archived_at,t.trashed_at,t.revision,mode,t.waiting_reason,t.follow_up_on,t.estimate_minutes,t.last_progress_at,t.last_reviewed_at]).map_err(AppError::sql)?;
         for id in &t.tag_ids {
             conn.execute("INSERT INTO task_tags VALUES(?1,?2)", params![t.id, id])
                 .map_err(AppError::sql)?;
@@ -665,6 +902,8 @@ pub fn write_diff(conn: &Connection, before: &Dataset, after: &Dataset) -> Resul
             .map_err(AppError::sql)?;
         }
     }
+    crate::planning::write(conn, before, after)?;
+    crate::review::write(conn, before, after)?;
     Ok(())
 }
 pub fn receipt(
@@ -733,7 +972,11 @@ fn validate_ack(
             validate_id(task_id).map_err(|_| invalid())?;
             matches!(
                 kind,
-                "create_task" | "update_task" | "set_task_status" | "set_task_lifecycle"
+                "create_task"
+                    | "update_task"
+                    | "set_task_status"
+                    | "set_task_lifecycle"
+                    | "mark_task_progress"
             ) && (kind != "create_task" || task_id == id)
                 && (1..=MAX_SAFE).contains(revision)
         }
@@ -746,6 +989,48 @@ fn validate_ack(
             validate_id(id).is_ok()
                 && matches!(kind, "save_tag" | "remove_tag")
                 && valid_count(*affected_tasks)
+        }
+        Effect::Plan {
+            plans,
+            activated_tasks,
+            ..
+        } => {
+            kind == "save_day_plan"
+                && plans
+                    .iter()
+                    .all(|p| valid_date(&p.date) && (1..=MAX_SAFE).contains(&p.revision))
+                && activated_tasks
+                    .iter()
+                    .all(|t| validate_id(&t.id).is_ok() && (1..=MAX_SAFE).contains(&t.revision))
+        }
+        Effect::TaskPlan {
+            task_id,
+            revision,
+            plans,
+            ..
+        } => {
+            matches!(kind, "set_task_work_mode" | "update_task")
+                && validate_id(task_id).is_ok()
+                && (1..=MAX_SAFE).contains(revision)
+                && plans
+                    .iter()
+                    .all(|p| valid_date(&p.date) && (1..=MAX_SAFE).contains(&p.revision))
+        }
+        Effect::Settings { revision, .. } => {
+            kind == "save_planning_settings" && (1..=MAX_SAFE).contains(revision)
+        }
+        Effect::Review {
+            run_id,
+            revision,
+            remaining_entities,
+            ..
+        } => {
+            matches!(
+                kind,
+                "start_review" | "advance_review" | "finish_review" | "apply_review_action"
+            ) && validate_id(run_id).is_ok()
+                && (1..=MAX_SAFE).contains(revision)
+                && valid_count(*remaining_entities)
         }
         Effect::Import {
             added,

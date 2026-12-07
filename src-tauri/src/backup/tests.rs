@@ -20,7 +20,7 @@ fn capture(s: &mut Storage, title: &str) -> (CreateRequest, TaskDetail) {
         title: title.into(),
     };
     s.create_v2(r.clone()).unwrap();
-    let t = s.detail(r.operation_id.clone()).unwrap().task;
+    let t = s.detail(r.operation_id.clone()).unwrap().task.task;
     (r, t)
 }
 fn update(s: &mut Storage, t: &TaskDetail, edit: EditableTask) -> UpdateRequest {
@@ -34,6 +34,9 @@ fn update(s: &mut Storage, t: &TaskDetail, edit: EditableTask) -> UpdateRequest 
         task: edit,
         complete_remaining_subtasks: false,
         reopen_for_checklist: false,
+        confirm_stop_work: false,
+        confirm_unplan: false,
+        plan_guard: None,
     }
 }
 fn selected(s: &mut Storage, data: Dataset) -> String {
@@ -68,6 +71,7 @@ fn query(view: View) -> QueryRequest {
             no_project: false,
             tag_ids: vec![],
             due: Due::Any,
+            ..Filters::default()
         },
         sort: Sort::Newest,
         cursor: None,
@@ -92,7 +96,7 @@ fn browse_shares_one_validated_snapshot_with_catalog_and_off_page_detail() {
         .unwrap();
     assert_eq!(s.snapshot_reads, 1);
     assert_eq!(result.page.tasks[0].id, first.id);
-    assert_eq!(result.detail.unwrap(), second);
+    assert_eq!(result.detail.unwrap().task, second);
     assert_eq!(
         serde_json::to_value(result.page).unwrap(),
         serde_json::to_value(expected_page).unwrap()
@@ -386,11 +390,8 @@ fn backup_parser_accepts_exact_integral_decimal_and_exponent_forms() {
         format!("1.{}", "0".repeat(128)),
     ] {
         let text = canonical
-            .replace(
-                "\"formatVersion\":1",
-                &format!("\"formatVersion\":{lexical}"),
-            )
-            .replace("\"schemaVersion\":2", "\"schemaVersion\":20e-1")
+            .replace("\"formatVersion\":2", "\"formatVersion\":20e-1")
+            .replace("\"schemaVersion\":3", "\"schemaVersion\":30e-1")
             .replace("\"captureOrder\":1", &format!("\"captureOrder\":{lexical}"))
             .replace("\"revision\":1", &format!("\"revision\":{lexical}"));
         assert_eq!(parse(text.as_bytes()).unwrap().data, data, "{lexical}");
@@ -409,14 +410,29 @@ fn backup_parser_accepts_exact_integral_decimal_and_exponent_forms() {
         assert_eq!(parsed.data.projects[0].revision, MAX_SAFE);
         assert_eq!(parsed.data.tags[0].revision, MAX_SAFE);
     }
-    let too_new = canonical.replace("\"formatVersion\":1", "\"formatVersion\":2.0");
+    for version in ["2.0", "2e0", "20e-1", "0.2e1"] {
+        assert_eq!(
+            parse(
+                canonical
+                    .replace(
+                        "\"formatVersion\":2",
+                        &format!("\"formatVersion\":{version}")
+                    )
+                    .as_bytes()
+            )
+            .unwrap()
+            .data,
+            data
+        );
+    }
+    let too_new = canonical.replace("\"formatVersion\":2", "\"formatVersion\":3.0");
     assert_eq!(
         parse(too_new.as_bytes()).unwrap_err().code,
         "BACKUP_TOO_NEW"
     );
     let duplicate = canonical.replace(
-        "\"formatVersion\":1",
-        "\"formatVersion\":1.0,\"formatVersion\":1e0",
+        "\"formatVersion\":2",
+        "\"formatVersion\":2.0,\"formatVersion\":2e0",
     );
     assert_eq!(
         parse(duplicate.as_bytes()).unwrap_err().code,
@@ -477,12 +493,13 @@ fn lexical_integer_backups_import_atomically_and_export_canonical_integers() {
         let (backup, _) = serialize(incoming.clone()).unwrap();
         let canonical = serde_json::to_string(&backup).unwrap();
         let text = canonical
-            .replace("\"formatVersion\":1", "\"formatVersion\":1.0")
-            .replace("\"schemaVersion\":2", "\"schemaVersion\":2e0")
+            .replace("\"formatVersion\":2", "\"formatVersion\":2.0")
+            .replace("\"schemaVersion\":3", "\"schemaVersion\":3e0")
             .replace("\"captureOrder\":1", &format!("\"captureOrder\":{lexical}"))
             .replace("\"revision\":1", &format!("\"revision\":{lexical}"));
         incoming.tasks[0].capture_order = expected;
         incoming.tasks[0].revision = expected;
+        incoming.planning_settings.revision = expected;
         let path = tmp.path().join("integral.cue.json");
         fs::write(&path, text).unwrap();
         let token = match s
@@ -505,9 +522,9 @@ fn lexical_integer_backups_import_atomically_and_export_canonical_integers() {
         assert_eq!(stored, incoming);
         let (_, exported) = serialize(stored.clone()).unwrap();
         let export = String::from_utf8(exported.clone()).unwrap();
-        assert!(export.contains("\"formatVersion\": 1,"));
+        assert!(export.contains("\"formatVersion\": 2,"));
         assert!(export.contains(&format!("\"captureOrder\": {expected},")));
-        assert!(export.contains(&format!("\"revision\": {expected}\n")));
+        assert!(export.contains(&format!("\"revision\": {expected},")));
         assert_eq!(parse(&exported).unwrap().data, incoming);
         let copies = s.recoveries().unwrap().copies.len();
         for invalid in [
@@ -758,7 +775,17 @@ fn ipc_examples_use_actual_flat_request_and_response_types() {
     let _: RemoveEntityRequest = serde_json::from_value(request("remove_project")).unwrap();
     let _: ApplyRequest = serde_json::from_value(request("apply_import")).unwrap();
     let _: PreviewRequest = serde_json::from_value(request("preview_import")).unwrap();
-    let _: TaskDetail = serde_json::from_value(e["get_task_response"]["task"].clone()).unwrap();
+    let example_task = e["get_task_response"]["task"].clone();
+    let mut stored_task = example_task.clone();
+    let fields = stored_task.as_object_mut().unwrap();
+    let planned_on = fields.remove("plannedOn").unwrap();
+    let plan_revision = fields.remove("planRevision").unwrap();
+    let view = TaskView {
+        task: serde_json::from_value(stored_task).unwrap(),
+        planned_on: serde_json::from_value(planned_on).unwrap(),
+        plan_revision: serde_json::from_value(plan_revision).unwrap(),
+    };
+    assert_eq!(serde_json::to_value(view).unwrap(), example_task);
     let ack: MutationAck = serde_json::from_value(e["apply_import_response"].clone()).unwrap();
     assert_eq!(
         ack.recovery_copy_id.as_deref(),
@@ -838,6 +865,7 @@ fn final_taxonomy_names_allow_reviewed_swaps_and_explicit_tag_convergence() {
                 })
                 .collect(),
             projects: vec![],
+            ..Resolutions::default()
         };
         let p = s
             .preview(PreviewRequest {
@@ -922,7 +950,7 @@ fn positive_counter_exhaustion_is_atomic_but_unchanged_saves_are_allowed() {
             let old = database::read_dataset(conn).unwrap();
             database::transaction(conn, || database::write_diff(conn, &old, &before)).unwrap();
         }
-        let t = s.detail(t.id).unwrap().task;
+        let t = s.detail(t.id.clone()).unwrap().task;
         if kind == "order" {
             let epoch = s.catalog().unwrap().epoch;
             assert_eq!(
@@ -1191,7 +1219,7 @@ fn checklist_completion_reopen_and_trash_preserve_lifecycle() {
     });
     let request = update(&mut s, &t, edit);
     s.update(request).unwrap();
-    let t = s.detail(t.id).unwrap().task;
+    let t = s.detail(t.id.clone()).unwrap().task;
     let epoch = s.catalog().unwrap().epoch;
     let mut r = StatusRequest {
         operation_id: uuid(),
@@ -1207,7 +1235,7 @@ fn checklist_completion_reopen_and_trash_preserve_lifecycle() {
     );
     r.complete_remaining_subtasks = true;
     s.set_status(r).unwrap();
-    let t = s.detail(t.id).unwrap().task;
+    let t = s.detail(t.id.clone()).unwrap().task;
     assert!(t.completed_at.is_some() && t.subtasks[0].completed);
     let mut edit = t.editable();
     edit.subtasks[0].completed = false;
@@ -1215,7 +1243,7 @@ fn checklist_completion_reopen_and_trash_preserve_lifecycle() {
     assert_eq!(s.update(r.clone()).unwrap_err().code, "INCOMPLETE_SUBTASKS");
     r.reopen_for_checklist = true;
     s.update(r).unwrap();
-    let mut t = s.detail(t.id).unwrap().task;
+    let mut t = s.detail(t.id.clone()).unwrap().task;
     assert_eq!(t.status, Status::Todo);
     assert!(t.completed_at.is_none());
     for action in [Lifecycle::Archive, Lifecycle::Trash, Lifecycle::Restore] {
@@ -1227,7 +1255,7 @@ fn checklist_completion_reopen_and_trash_preserve_lifecycle() {
             action,
         })
         .unwrap();
-        t = s.detail(t.id).unwrap().task;
+        t = s.detail(t.id.clone()).unwrap().task;
     }
     assert!(t.archived_at.is_some() && t.trashed_at.is_none());
     assert_eq!(t.due_on.as_deref(), Some("2028-02-29"));
@@ -1308,7 +1336,7 @@ fn checklist_reopening_an_explicitly_open_draft_still_requires_consent() {
         assert_eq!(s.snapshot().unwrap(), before);
         request.reopen_for_checklist = true;
         s.update(request).unwrap();
-        let saved = s.detail(t.id).unwrap().task;
+        let saved = s.detail(t.id.clone()).unwrap().task;
         assert_eq!(saved.status, status);
         assert_eq!(saved.completed_at, None);
         assert_eq!(saved.revision, t.revision + 1);
@@ -1466,7 +1494,7 @@ fn parser_rejects_unknown_missing_keys_duplicates_depth_and_graph() {
         "BACKUP_DUPLICATE_KEY"
     );
     assert_eq!(
-        parse(br#"{"formatVersion":2}"#).unwrap_err().code,
+        parse(br#"{"formatVersion":3}"#).unwrap_err().code,
         "BACKUP_TOO_NEW"
     );
     assert!(parse(format!("{}0{}", "[".repeat(33), "]".repeat(33)).as_bytes()).is_err());
@@ -1872,7 +1900,7 @@ fn taxonomy_remove_covers_trash_archive_completed_and_preserves_tasks() {
             s.lifecycle(LifecycleRequest {
                 operation_id: uuid(),
                 request_epoch: epoch.clone(),
-                id: t.id,
+                id: t.id.clone(),
                 expected_revision: t.revision,
                 action: if i == 2 {
                     Lifecycle::Archive
@@ -1958,7 +1986,7 @@ fn checklist_reorder_and_stale_revision_do_not_partially_write() {
     let mut stale = update(&mut s, &t, edit);
     stale.expected_revision = t.revision;
     assert_eq!(s.update(stale).unwrap_err().code, "REVISION_CONFLICT");
-    let current = s.detail(t.id).unwrap().task;
+    let current = s.detail(t.id.clone()).unwrap().task;
     assert_eq!(
         current
             .subtasks

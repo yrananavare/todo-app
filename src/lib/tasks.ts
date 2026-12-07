@@ -74,6 +74,22 @@ export const messages = {
   REPLACE_CONFIRMATION_REQUIRED: "Type REPLACE to confirm this exact replacement.",
   QUERY_INVALID: "This query couldn't be prepared safely.",
   QUERY_TOO_LONG: "Use 200 characters or fewer when searching.",
+  WAITING_REASON_REQUIRED: "Describe what is blocking this task.",
+  WAITING_REASON_INVALID: "Use a nonblank blocking reason of up to 1,000 characters, with tabs/newlines but no other controls.",
+  ESTIMATE_INVALID: "Enter a whole-minute estimate from 1 to 1,440, or leave it unknown.",
+  CAPACITY_INVALID: "Enter a whole-minute capacity from 0 to 1,440, or leave it unset.",
+  PLANNING_SETTINGS_INVALID: "Check focus target (1–99), optional WIP limit (1–99), and stale threshold (0–3,650).",
+  PLAN_ENTRY_DUPLICATE: "A task can have only one planned date.",
+  PLAN_TASK_UNAVAILABLE: "Only live unfinished work can be newly planned or marked as progress.",
+  PLAN_SOURCE_REQUIRED: "Review and submit both the source and target plans for this move.",
+  SOMEDAY_PLAN_CONFLICT: "Explicitly activate Someday work before planning it, or remove its reservation.",
+  WORK_MODE_CONFIRMATION_REQUIRED: "Confirm the stop-work, clear-blocker and plan-removal consequences.",
+  PLAN_CONFLICT: "A plan changed while you were editing. Compare the saved plans before reapplying.",
+  SETTINGS_CONFLICT: "Planning settings changed. Compare the current values before reapplying.",
+  REVIEW_CONFLICT: "The review changed. Refresh its current checkpoint.",
+  REVIEW_CANDIDATE_CHANGED: "This item changed since review. Refresh and review its current content.",
+  REVIEW_REMAINING_CONFIRMATION_REQUIRED: "Confirm finishing with the displayed items still left to review.",
+  REQUEST_VERSION_UNSUPPORTED: "This change uses an older request format. Use the current Cue application; historical committed operations can still be checked.",
 } as const;
 export type ErrorCode = keyof typeof messages;
 export type AppError = {

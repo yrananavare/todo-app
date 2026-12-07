@@ -13,6 +13,8 @@
     "native:test-build": "node scripts/build-acceptance.mjs",
     "native:m2-test-build": "node scripts/build-acceptance.mjs --milestone-2",
     "native:m2-test": "node scripts/native-m2-acceptance.mjs",
+    "native:m3-test-build": "node scripts/build-acceptance.mjs --milestone-3",
+    "native:m3-test": "node scripts/native-m3-acceptance.mjs",
     "test:rust": "cargo test --manifest-path src-tauri/Cargo.toml",
     "preview": "vite preview",
     "tauri": "tauri"

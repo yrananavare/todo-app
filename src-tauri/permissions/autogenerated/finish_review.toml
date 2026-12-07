@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-finish-review"
+description = "Enables the finish_review command without any pre-configured scope."
+commands.allow = ["finish_review"]
+
+[[permission]]
+identifier = "deny-finish-review"
+description = "Denies the finish_review command without any pre-configured scope."
+commands.deny = ["finish_review"]

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-preview-day-plan"
+description = "Enables the preview_day_plan command without any pre-configured scope."
+commands.allow = ["preview_day_plan"]
+
+[[permission]]
+identifier = "deny-preview-day-plan"
+description = "Denies the preview_day_plan command without any pre-configured scope."
+commands.deny = ["preview_day_plan"]

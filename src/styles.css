@@ -138,6 +138,17 @@ input[type="checkbox"], input[type="radio"] { width: 20px; height: 20px; vertica
 .undo-message button { margin: 8px; }
 .load-more { width: 100%; margin-top: 16px; }
 pre { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; font-size: 13px; margin: 8px 0; }
+.planning-summary { display: grid; gap: 8px; padding: 16px; margin: 16px 0; background: var(--surface); border: 1px solid var(--control); border-radius: 12px; }
+.warning-text { color: var(--warning); font-weight: 600; }
+.draft-state { color: var(--accent); margin: 12px 0; font-weight: 600; }
+.plan-entries { padding-inline-start: 24px; }
+.plan-entries > li { padding: 16px 8px; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.plan-entries label { display: flex; align-items: center; min-height: 44px; }
+.planner > section, .review-finish { margin: 24px 0; }
+.review-steps { display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0; }
+.review-steps [aria-current="step"] { border: 2px solid var(--accent); }
+.review-finish { border-top: 1px solid var(--control); padding-top: 16px; }
+.planner [aria-label="Native draft preview"] { color: var(--text); background: var(--surface); }
 bdi { overflow-wrap: anywhere; }
 input[aria-invalid="true"], textarea[aria-invalid="true"] { border-color: var(--error); }
 @media (max-width: 1100px) {
@@ -172,7 +183,9 @@ input[aria-invalid="true"], textarea[aria-invalid="true"] { border-color: var(--
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
 @media (forced-colors: active) {
-  button, input, textarea, select, fieldset, dialog, .task-list, .notice, .editor { border-color: CanvasText; }
+  button, input, textarea, select, fieldset, dialog, .task-list, .notice, .editor, .planning-summary, .review-finish { border-color: CanvasText; }
+  .warning-text, .draft-state { color: CanvasText; }
+  .review-steps [aria-current="step"] { border-color: Highlight; }
   button.primary { background: ButtonFace; color: ButtonText; border-color: ButtonText; }
   :focus-visible { outline: 2px solid Highlight; }
 }

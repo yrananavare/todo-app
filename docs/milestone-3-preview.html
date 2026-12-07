@@ -1,0 +1,1004 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>Cue - Milestone 3 design reference</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --canvas:#f6f7f5; --surface:#fff; --text:#1e2926; --muted:#54655e;
+      --line:#d8e1dc; --control:#7e9087; --accent:#26614e; --on-accent:#fff;
+      --focus:#146b50; --error:#a12d35; --error-surface:#fceff0;
+      --warning:#785100; --warning-surface:#fff4d9;
+      font:16px/1.5 "Segoe UI",system-ui,sans-serif; background:var(--canvas); color:var(--text);
+    }
+    @media (prefers-color-scheme:dark) {
+      :root:not([data-theme="light"]) {
+        color-scheme:dark; --canvas:#111916; --surface:#1a2420; --text:#f0f5f1;
+        --muted:#b0c0b7; --line:#34463c; --control:#71897c; --accent:#90d6b1;
+        --on-accent:#11241a; --focus:#abe4c2; --error:#ffabb2; --error-surface:#3b2229;
+        --warning:#e8c86a; --warning-surface:#352f1e;
+      }
+    }
+    :root[data-theme="dark"] {
+      color-scheme:dark; --canvas:#111916; --surface:#1a2420; --text:#f0f5f1;
+      --muted:#b0c0b7; --line:#34463c; --control:#71897c; --accent:#90d6b1;
+      --on-accent:#11241a; --focus:#abe4c2; --error:#ffabb2; --error-surface:#3b2229;
+      --warning:#e8c86a; --warning-surface:#352f1e;
+    }
+    * { box-sizing:border-box; }
+    body { margin:0; }
+    button,input,select,textarea { font:inherit; min-width:0; }
+    button,a,input,select,textarea { touch-action:manipulation; }
+    button {
+      min-height:44px; padding:9px 14px; border:1px solid var(--control); border-radius:8px;
+      color:var(--text); background:var(--surface); cursor:pointer; font-weight:600;
+    }
+    button:hover:not(:disabled) { border-color:var(--accent); background:var(--canvas); }
+    button.primary { color:var(--on-accent); background:var(--accent); border-color:var(--accent); }
+    button.danger { color:var(--error); border-color:var(--error); }
+    button:disabled { opacity:.6; cursor:not-allowed; }
+    button.link { border-color:transparent; padding:6px 0; text-align:left; color:var(--accent); }
+    a { color:var(--accent); text-underline-offset:3px; overflow-wrap:anywhere; }
+    :focus-visible { outline:3px solid var(--focus); outline-offset:3px; }
+    h1,h2,h3,p { margin:0; }
+    h1 { font-size:30px; line-height:1.25; letter-spacing:-.025em; }
+    h2 { font-size:19px; line-height:1.35; }
+    h3 { font-size:16px; }
+    small,.meta,.helper { color:var(--muted); font-size:14px; }
+    .helper { margin-top:8px; }
+    .meta { margin-top:5px; overflow-wrap:anywhere; }
+    bdi { overflow-wrap:anywhere; white-space:pre-wrap; }
+    label { display:block; font-weight:600; font-size:14px; margin:12px 0 6px; }
+    input:not([type=checkbox]),select,textarea {
+      width:100%; min-height:44px; padding:9px 11px; border:1px solid var(--control);
+      border-radius:8px; background:var(--surface); color:var(--text);
+    }
+    textarea { min-height:90px; resize:vertical; }
+    input[type=checkbox] { width:20px; height:20px; accent-color:var(--accent); margin-right:8px; }
+    .check { display:flex; align-items:center; min-height:44px; margin:4px 0; }
+    .tools { padding:14px 24px; border-bottom:1px solid var(--control); background:var(--surface); }
+    .tools-top { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; }
+    .tools strong { font-size:14px; }
+    .tool-fields { display:flex; flex-wrap:wrap; gap:12px; align-items:end; margin-top:8px; }
+    .tool-fields > div { flex:1 1 180px; max-width:330px; min-width:0; }
+    .tool-fields label { margin-top:0; }
+    #viewport { width:100%; max-width:1440px; margin:24px auto; border:1px solid var(--line); border-radius:12px; overflow:hidden; }
+    #viewport.narrow { max-width:640px; }
+    #viewport.phone { max-width:320px; }
+    .app { display:grid; grid-template-columns:192px minmax(0,1fr); min-height:850px; }
+    aside { padding:28px 12px; border-right:1px solid var(--line); }
+    .brand { padding:0 12px 22px; font-size:23px; font-weight:650; letter-spacing:-.04em; }
+    .brand small { display:block; margin-top:4px; font-weight:400; letter-spacing:0; }
+    nav { display:grid; gap:5px; }
+    nav button { text-align:left; border-color:transparent; background:transparent; }
+    nav button[aria-current=page] { background:var(--surface); border-color:var(--control); }
+    .nav-group { margin:24px 12px 8px; color:var(--muted); font-size:12px; font-weight:600; text-transform:uppercase; letter-spacing:.07em; }
+    .nav-note { margin:24px 12px; font-size:12px; color:var(--muted); }
+    main { min-width:0; padding:28px 32px 36px; }
+    .heading { display:flex; justify-content:space-between; align-items:start; gap:16px; flex-wrap:wrap; margin-bottom:22px; }
+    .eyebrow { color:var(--muted); font-size:13px; margin-bottom:6px; }
+    .heading .helper { max-width:630px; }
+    .row,.actions { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
+    .row > input { flex:1 1 220px; }
+    .capture { margin:0 0 24px; }
+    .capture label { margin-top:0; }
+    .panel { padding:20px; border:1px solid var(--line); border-radius:12px; background:var(--surface); margin:18px 0; min-width:0; }
+    .panel > p { margin-top:8px; }
+    .summary { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:12px; margin:20px 0; }
+    .metric { padding:16px; background:var(--surface); border:1px solid var(--line); border-radius:10px; min-width:0; overflow-wrap:anywhere; }
+    .metric strong { display:block; font-size:19px; line-height:1.35; margin:5px 0; }
+    .metric .meta { margin:0; }
+    .notice { padding:16px; border:1px solid var(--control); border-radius:10px; background:var(--surface); margin:16px 0; overflow-wrap:anywhere; }
+    .notice.warning { color:var(--warning); background:var(--warning-surface); border-color:var(--warning); }
+    .notice.error { color:var(--error); background:var(--error-surface); border-color:var(--error); }
+    .notice p { margin-top:6px; font-size:14px; }
+    .notice .actions { margin-top:12px; }
+    .two { display:grid; grid-template-columns:minmax(0,1.4fr) minmax(0,1fr); gap:20px; align-items:start; }
+    .equal { grid-template-columns:repeat(2,minmax(0,1fr)); }
+    .section-heading { display:flex; align-items:baseline; gap:8px; flex-wrap:wrap; margin:22px 0 10px; }
+    .section-heading span { color:var(--muted); font-size:14px; }
+    .task-list { padding:0; list-style:none; border:1px solid var(--line); border-radius:12px; background:var(--surface); margin:0; overflow:hidden; }
+    .task { padding:16px; border-bottom:1px solid var(--line); }
+    .task:last-child { border:0; }
+    .task-top { display:flex; align-items:start; gap:10px; justify-content:space-between; }
+    .task-title { flex:1; min-width:0; }
+    .title-button { padding:0; border:0; background:transparent; display:block; text-align:left; font-weight:600; max-width:100%; overflow-wrap:anywhere; }
+    .task .actions { margin-top:10px; }
+    .task .actions button { font-size:14px; }
+    .pill { display:inline-block; padding:3px 8px; border:1px solid var(--control); border-radius:6px; font-size:12px; margin:4px 4px 0 0; }
+    .pill.focus { color:var(--accent); border-color:var(--accent); }
+    .pill.warning { color:var(--warning); border-color:var(--warning); }
+    .pill.done { color:var(--muted); }
+    .empty { padding:32px 20px; border:1px dashed var(--control); border-radius:12px; text-align:center; }
+    .empty p { margin-top:8px; color:var(--muted); }
+    .empty button { margin-top:16px; }
+    .form-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px 16px; }
+    fieldset { border:1px solid var(--line); border-radius:8px; margin:20px 0; padding:12px; min-width:0; }
+    legend { font-weight:600; padding:0 6px; }
+    .order { color:var(--muted); font-variant-numeric:tabular-nums; min-width:24px; }
+    .order-row { display:flex; gap:10px; align-items:start; }
+    .order-row > div:last-child { flex:1; min-width:0; }
+    .save-bar { padding:16px 0 0; border-top:1px solid var(--line); margin-top:24px; display:flex; justify-content:space-between; gap:12px; flex-wrap:wrap; }
+    .steps { display:flex; flex-wrap:wrap; gap:8px; list-style:none; padding:0; margin:20px 0; }
+    .steps button { font-size:13px; }
+    .steps button[aria-current=step] { border:2px solid var(--accent); color:var(--accent); }
+    .details { margin:18px 0; }
+    summary { cursor:pointer; min-height:44px; padding:10px 0; font-weight:600; }
+    .state-label { color:var(--muted); font-size:12px; margin-top:16px; }
+    .reviewed { border-left:3px solid var(--accent); padding-left:12px; }
+    .error-text { color:var(--error); margin:10px 0; }
+    .foot { padding:18px 24px; border-top:1px solid var(--line); font-size:12px; color:var(--muted); background:var(--surface); }
+    dialog { width:min(640px,calc(100vw - 28px)); max-height:calc(100vh - 28px); overflow:auto; padding:24px; border:1px solid var(--control); border-radius:12px; background:var(--surface); color:var(--text); }
+    dialog::backdrop { background:rgb(0 0 0 / 45%); }
+    dialog h2 { font-size:22px; }
+    dialog > p { margin-top:12px; }
+    .dialog-actions { display:flex; justify-content:end; flex-wrap:wrap; gap:8px; margin-top:24px; }
+    .sr-only { position:absolute; width:1px; height:1px; margin:-1px; padding:0; overflow:hidden; clip:rect(0,0,0,0); white-space:nowrap; border:0; }
+    #viewport.narrow .app,#viewport.phone .app { grid-template-columns:minmax(0,1fr); }
+    #viewport.narrow aside,#viewport.phone aside { border-right:0; border-bottom:1px solid var(--line); padding:16px; }
+    #viewport.narrow nav,#viewport.phone nav { display:flex; flex-wrap:wrap; }
+    #viewport.narrow .brand,#viewport.phone .brand { padding:0 0 12px; }
+    #viewport.narrow .nav-group,#viewport.phone .nav-group { margin:14px 0 6px; }
+    #viewport.narrow .nav-note,#viewport.phone .nav-note { display:none; }
+    #viewport.narrow .two,#viewport.phone .two { grid-template-columns:minmax(0,1fr); }
+    #viewport.phone main { padding:20px 14px; }
+    #viewport.phone .summary,#viewport.phone .form-grid { grid-template-columns:minmax(0,1fr); }
+    #viewport.phone .panel { padding:14px; }
+    #viewport.phone h1 { font-size:26px; }
+    @media(max-width:900px) {
+      .two { grid-template-columns:minmax(0,1fr); }
+      main { padding:24px; }
+    }
+    @media(max-width:700px) {
+      .tools { padding:14px 16px; }
+      #viewport { margin:12px auto; border-radius:0; }
+      .app { grid-template-columns:minmax(0,1fr); }
+      aside { border-right:0; border-bottom:1px solid var(--line); padding:16px; }
+      .brand { padding:0 0 12px; }
+      nav { display:flex; flex-wrap:wrap; }
+      nav button { font-size:14px; }
+      .nav-group { margin:14px 0 6px; }
+      .nav-note { display:none; }
+      main { padding:20px 16px; }
+    }
+    @media(max-width:460px) {
+      .summary,.form-grid { grid-template-columns:minmax(0,1fr); }
+      h1 { font-size:26px; }
+      .panel { padding:14px; }
+      .tool-fields > div { flex-basis:100%; max-width:none; }
+    }
+    @media(prefers-reduced-motion:reduce) { * { animation:none!important; transition:none!important; scroll-behavior:auto!important; } }
+    @media(forced-colors:active) {
+      button,input,select,textarea,fieldset,.panel,.metric,.notice,.task-list,.pill,dialog { border-color:CanvasText; }
+      button.primary { background:ButtonFace; color:ButtonText; border-color:ButtonText; }
+      :focus-visible { outline-color:Highlight; }
+    }
+    @media print {
+      .tools,aside,.capture,.save-bar,button { display:none!important; }
+      .app,.two,.summary { display:block!important; }
+      #viewport { max-width:none!important; border:0; margin:0; }
+      main { padding:0; }
+      .panel,.task { break-inside:avoid; }
+    }
+  </style>
+</head>
+<body>
+  <header class="tools">
+    <div class="tools-top">
+      <div><strong>DESIGN REFERENCE / MILESTONE 3</strong><p class="meta">Fictional data, memory only. No Cue database, files, network or AI.</p></div>
+      <div class="actions"><a href="milestone-3-requirements.md">Requirements</a><a href="milestone-3-design.md">Complete design</a></div>
+    </div>
+    <div class="tool-fields">
+      <div><label for="scenario">Screen state (resets fictional data)</label><select id="scenario"></select></div>
+      <div><label for="theme">Review theme</label><select id="theme"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></div>
+      <div><label for="width">Review width</label><select id="width"><option value="wide">Wide</option><option value="narrow">640 px</option><option value="phone">320 px</option></select></div>
+      <button id="reset" type="button">Reset reference</button>
+    </div>
+  </header>
+  <div id="viewport">
+    <div class="app">
+      <aside>
+        <div class="brand">Cue<small>Choose a little. See everything.</small></div>
+        <nav aria-label="Milestone 3 work views">
+          <button data-nav="today" type="button">Today</button>
+          <button data-nav="planner" type="button">Plan a day</button>
+          <button data-nav="waiting" type="button">Waiting</button>
+          <button data-nav="someday" type="button">Someday</button>
+        </nav>
+        <p class="nav-group">Review</p>
+        <nav aria-label="Guided reviews">
+          <button data-nav="daily" type="button">Daily planning</button>
+          <button data-nav="weekly" type="button">Weekly review</button>
+        </nav>
+        <p class="nav-group">Manage</p>
+        <nav aria-label="Planning tools">
+          <button data-nav="settings" type="button">Planning settings</button>
+          <button data-nav="backup" type="button">Backup compatibility</button>
+        </nav>
+        <p class="nav-note">M3 screens only. The existing Inbox, All tasks, Projects and lifecycle views remain in the application.</p>
+      </aside>
+      <main id="main"></main>
+    </div>
+    <footer class="foot">Design baseline 1.0 / 7 December 2026. Changes below exist only in this page and reset on reload. Native persistence, recovery, conflict enforcement and Windows acceptance are not demonstrated here.</footer>
+  </div>
+  <p id="announcement" class="sr-only" role="status" aria-live="polite"></p>
+  <dialog id="editor" aria-labelledby="editor-title"></dialog>
+  <dialog id="confirm" aria-labelledby="confirm-title">
+    <h2 id="confirm-title"></h2>
+    <p id="confirm-body"></p>
+    <div class="dialog-actions">
+      <button id="confirm-cancel" type="button">Keep editing</button>
+      <button id="confirm-extra" type="button" hidden>Save and continue</button>
+      <button id="confirm-yes" class="primary" type="button"></button>
+    </div>
+  </dialog>
+  <script>
+    "use strict";
+    const BASE_DATE = "2026-12-07";
+    const scenarios = [
+      ["normal","S06 / Saved reference"],["loading","S01 / Loading"],
+      ["empty","S02 / Empty day"],["no-results","S03 / No matches"],
+      ["dirty","S04 / Unsaved plan"],["saving","S05 / Saving"],
+      ["save-error","S07 / Not saved"],["unknown","S08 / Outcome unknown"],
+      ["refresh-failed","S09 / Saved; refresh failed"],["conflict","S10 / Changed plan"],
+      ["stale","S11 / Earlier results"],["overload","S12 / Advisory warnings"],
+      ["day-changed","S13 / Midnight with draft"],["blocked","S14 / Waiting"],
+      ["review-resumed","S15 / Resumed review"],["legacy","S16 / Legacy backup"],
+      ["storage","S17 / Storage unavailable"],["unavailable","S18 / Retained reservation"]
+    ];
+    const statuses = {todo:"Todo",in_progress:"In progress",done:"Done"};
+    const steps = {
+      daily:["Carryovers","Deadlines & follow-ups","Choose work","Finish"],
+      weekly:["Inbox","Deadlines & stale","Waiting","Projects","Someday","Plan & finish"]
+    };
+    const $ = selector => document.querySelector(selector);
+    const clone = value => JSON.parse(JSON.stringify(value));
+    const h = value => String(value ?? "").replace(/[&<>"']/g, char => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[char]));
+    const mk = (id,title,extra={}) => ({
+      id,title,notes:"",status:"todo",workMode:"active",waitingReason:null,followUpOn:null,
+      estimateMinutes:null,dueOn:null,projectId:null,archivedAt:null,trashedAt:null,
+      lastProgressAt:"2026-12-04T09:00:00.000Z",lastReviewedAt:null,subtasks:[],...extra
+    });
+    const fixture = {
+      tasks:[
+        mk("launch","Draft the launch checklist",{status:"in_progress",estimateMinutes:90,dueOn:"2026-12-08",projectId:"launch-project",subtasks:[{id:"outline",title:"Write the outline",completed:true},{id:"owners",title:"List the owners",completed:false}]}),
+        mk("checkup","Book an annual checkup",{estimateMinutes:30,projectId:"home"}),
+        mk("notes","Review the onboarding notes",{status:"in_progress",workMode:"waiting",waitingReason:"Waiting for feedback from the review team.",followUpOn:BASE_DATE,estimateMinutes:45,projectId:"launch-project"}),
+        mk("expenses","Send the expense report",{status:"done",estimateMinutes:25,dueOn:BASE_DATE,lastProgressAt:"2026-12-07T08:00:00.000Z"}),
+        mk("corner","Sketch ideas for a reading corner",{projectId:"home"}),
+        mk("travel","Compare travel dates",{status:"in_progress",estimateMinutes:60,lastProgressAt:"2026-11-30T09:00:00.000Z"}),
+        mk("renew","Renew the library card",{estimateMinutes:20,dueOn:"2026-12-05",projectId:"home"}),
+        mk("guide","Outline the getting-started guide",{estimateMinutes:90,projectId:"launch-project",lastProgressAt:"2026-11-28T09:00:00.000Z"}),
+        mk("watercolor","Try a watercolor lesson",{workMode:"someday"}),
+        mk("quote","Compare repair quotes",{workMode:"waiting",waitingReason:"The workshop is preparing a quote.",estimateMinutes:20,projectId:"home",lastProgressAt:"2026-11-22T09:00:00.000Z"}),
+        mk("garden","Revisit the garden layout",{workMode:"someday",dueOn:"2026-12-09",projectId:"garden-project"})
+      ],
+      projects:[{id:"launch-project",name:"Launch"},{id:"home",name:"Home"},{id:"garden-project",name:"Garden"}],
+      plans:{
+        "2026-12-07":{budgetMinutes:240,entries:[{taskId:"launch",focus:true},{taskId:"checkup",focus:false},{taskId:"notes",focus:true},{taskId:"expenses",focus:true},{taskId:"corner",focus:false}]},
+        "2026-12-05":{budgetMinutes:120,entries:[{taskId:"travel",focus:true}]}
+      },
+      settings:{focusTarget:3,wipLimit:3,staleAfterDays:7}
+    };
+    let data = clone(fixture);
+    let state = {
+      screen:"today",scenario:"normal",localDate:BASE_DATE,search:"",draft:null,settingsDirty:false,
+      review:{daily:{step:0,marks:[],finished:false},weekly:{step:0,marks:[],finished:false}},
+      backup:{version:"2",mode:"merge",plan:"",assignment:"",settings:"",confirmation:""},
+      editing:null,sequence:0,confirmAction:null,extraAction:null
+    };
+    const task = id => data.tasks.find(item => item.id === id);
+    const live = item => !item.archivedAt && !item.trashedAt;
+    const open = item => item.status !== "done";
+    const eligible = item => live(item) && open(item);
+    const locked = () => ["saving","unknown","storage"].includes(state.scenario);
+    const disabled = condition => condition ? " disabled" : "";
+    const projectName = item => data.projects.find(project => project.id === item.projectId)?.name || "Inbox";
+    const todayPlan = () => data.plans[state.localDate] || {budgetMinutes:null,entries:[]};
+    const planAt = date => data.plans[date] || {budgetMinutes:null,entries:[]};
+    function assigned(id) {
+      for (const [date,plan] of Object.entries(data.plans)) {
+        const entry = plan.entries.find(item => item.taskId === id);
+        if (entry) return {date,focus:entry.focus};
+      }
+      return null;
+    }
+    function dateLabel(date,long=false) {
+      return new Intl.DateTimeFormat("en-GB",{day:"numeric",month:long?"long":"short",year:"numeric",timeZone:"UTC"}).format(new Date(`${date}T12:00:00Z`));
+    }
+    function age(item) {
+      return Math.max(0,Math.round((Date.parse(`${state.localDate}T12:00:00Z`)-Date.parse(`${item.lastProgressAt.slice(0,10)}T12:00:00Z`))/86400000));
+    }
+    const isStale = item => eligible(item) && item.workMode !== "someday" && data.settings.staleAfterDays > 0 && age(item) >= data.settings.staleAfterDays;
+    const due = item => eligible(item) && item.dueOn && item.dueOn <= state.localDate;
+    const followDue = item => eligible(item) && item.workMode === "waiting" && item.followUpOn && item.followUpOn <= state.localDate;
+    const carryover = item => eligible(item) && assigned(item.id)?.date < state.localDate;
+    function announce(message) { $("#announcement").textContent = message; }
+    function focus(selector) { const element = $(selector); if (element) element.focus(); }
+    function button(action,label,id="",extra="") {
+      return `<button type="button" data-action="${action}" data-id="${h(id)}"${extra}>${label}</button>`;
+    }
+    function empty(title,text,action="") {
+      return `<div class="empty"><h3>${title}</h3><p>${text}</p>${action}</div>`;
+    }
+    function heading(title,text,action="") {
+      return `<div class="heading"><div><p class="eyebrow">LOCAL / MANUAL / YOUR CHOICE</p><h1 id="main-title" tabindex="-1">${title}</h1><p class="helper">${text}</p></div>${action}</div>`;
+    }
+    function capture() {
+      return `<form id="capture-form" class="capture"><label for="capture-title">Quick capture</label><div class="row"><input id="capture-title" name="title" placeholder="A title is enough" aria-describedby="capture-help"${disabled(locked())}><button class="primary"${disabled(locked())}>Add to Inbox</button></div><p id="capture-help" class="helper">Capturing never automatically adds work to today's plan.</p><p id="capture-error" class="error-text" role="alert"></p></form>`;
+    }
+    function capacity(plan) {
+      const items = plan.entries.map(entry => task(entry.taskId));
+      const known = items.reduce((sum,item) => sum + (item.estimateMinutes ?? 0),0);
+      const unknown = items.filter(item => item.estimateMinutes === null).length;
+      const done = items.filter(item => item.status === "done").reduce((sum,item) => sum + (item.estimateMinutes ?? 0),0);
+      const unavailable = items.filter(item => !live(item)).length;
+      const focusCount = plan.entries.filter(entry => entry.focus && eligible(task(entry.taskId))).length;
+      return {known,unknown,done,unavailable,focusCount};
+    }
+    function capacityMarkup(plan) {
+      const c = capacity(plan);
+      const wip = data.tasks.filter(item => live(item) && item.status === "in_progress");
+      const waiting = wip.filter(item => item.workMode === "waiting").length;
+      const over = plan.budgetMinutes !== null && c.known > plan.budgetMinutes;
+      const limit = data.settings.wipLimit;
+      let detail = c.unknown ? `${c.unknown} task${c.unknown === 1?"":"s"} unestimated; capacity is incomplete.` :
+        plan.budgetMinutes === null ? "No capacity set." : over ? `${c.known-plan.budgetMinutes} min over capacity.` : `${plan.budgetMinutes-c.known} min unallocated.`;
+      return `<div class="summary">
+        <div class="metric"><span class="meta">FULL-DAY LOAD</span><strong>${c.unknown?"At least ":""}${c.known}${plan.budgetMinutes === null?"":` / ${plan.budgetMinutes}`} min</strong><p class="meta">${detail}</p><p class="meta">${c.done} known completed minutes still count.${c.unavailable?` ${c.unavailable} unavailable reservation(s) included.`:""}</p></div>
+        <div class="metric"><span class="meta">FOCUS</span><strong>${c.focusCount} picks / target ${data.settings.focusTarget}</strong><p class="meta">${c.focusCount>data.settings.focusTarget?"Above target, not blocked.":"A guide, not a task limit."}</p><p class="meta">Completed picks do not use the target.</p></div>
+        <div class="metric"><span class="meta">GLOBAL WORK IN PROGRESS</span><strong>${wip.length} started${limit === null?"":` / limit ${limit}`}</strong><p class="meta">${waiting} waiting task${waiting === 1?"":"s"} included.</p><p class="meta">${limit === null?"Warning turned off.":wip.length>limit?"Above advisory limit; capture still works.":"Across every project and plan."}</p></div>
+      </div>${over || c.unknown || c.focusCount>data.settings.focusTarget || (limit !== null && wip.length>limit)?
+      `<div class="notice warning"><strong>${over?"This plan is over capacity.":c.unknown?"Some effort is still unknown.":"A focus or WIP guideline is exceeded."}</strong><p>${detail} You can still save, capture or deliberately choose more work. No deadline will change.</p></div>`:""}`;
+    }
+    function taskRow(item,context="list") {
+      const a = assigned(item.id);
+      const dateText = item.dueOn ? `Deadline ${dateLabel(item.dueOn)}` : "No deadline";
+      const effort = item.estimateMinutes === null ? "Estimate unknown" : `${item.estimateMinutes} min`;
+      let tags = `<span class="pill">${statuses[item.status]}</span>`;
+      if (a?.focus) tags += `<span class="pill focus">Focus</span>`;
+      if (item.workMode !== "active") tags += `<span class="pill${item.workMode==="waiting"?" warning":""}">${item.workMode==="waiting"?"Waiting":"Someday"}</span>`;
+      if (!live(item)) tags += `<span class="pill">${item.trashedAt?"In Trash":"Archived"} - reservation retained</span>`;
+      let actions = button("edit","Open details",item.id);
+      if (context === "plan") actions += eligible(item) ? button("complete",item.status==="done"?"Reopen":"Complete",item.id,disabled(locked())) : "";
+      if (context === "waiting") actions += button("resolve","Resolve waiting",item.id,disabled(locked()));
+      if (context === "someday") actions += button("activate","Activate",item.id,disabled(locked())) + button("add-today","Activate and plan",item.id,disabled(locked()));
+      if (context === "attention" && eligible(item)) actions += button("add-today",a?.date===state.localDate?"Review today's plan":a?`Move from ${dateLabel(a.date)}`:"Add to today",item.id,disabled(locked()));
+      if (!live(item) && a) actions += button("unplan","Remove from plan",item.id,disabled(locked()));
+      return `<li class="task" data-task="${h(item.id)}"><div class="task-top"><div class="task-title"><button type="button" class="title-button" data-action="edit" data-id="${h(item.id)}"><bdi>${h(item.title)}</bdi></button><div>${tags}</div></div></div>
+        <p class="meta">${h(projectName(item))} / ${effort} / ${dateText}</p>
+        ${a?`<p class="meta">Planned ${dateLabel(a.date)}</p>`:""}
+        ${item.workMode==="waiting"?`<p class="meta"><bdi>${h(item.waitingReason)}</bdi></p><p class="meta">${item.followUpOn?`${!eligible(item)?"Historical follow-up":item.followUpOn<=state.localDate?"Follow-up due":"Follow up"} ${dateLabel(item.followUpOn)}`:"No follow-up date set"}</p>`:""}
+        <div class="actions">${actions}</div></li>`;
+    }
+    function section(title,items,context="list",emptyText="Nothing here.",collapse=false) {
+      const body = items.length?`<ul class="task-list">${items.map(item=>taskRow(item,context)).join("")}</ul>`:`<p class="helper">${emptyText}</p>`;
+      return collapse?`<details class="details"><summary>${title} (${items.length})</summary>${body}</details>`:
+        `<section><div class="section-heading"><h2>${title}</h2><span>${items.length}</span></div>${body}</section>`;
+    }
+    function stateNotice() {
+      const notices = {
+        dirty:["warning","Not saved","These choices are a draft. Cancel restores the prior plan."],
+        saving:["","Saving plan...","Simulated pending state. The prior plan and exact draft remain visible; writes are gated."],
+        "save-error":["error","Plan wasn't saved. Your choices are still here.","Simulated known-not-committed failure. Correct or retry without losing the draft."],
+        unknown:["warning","We couldn't confirm this change.","Simulated unknown outcome. The exact intent is read-only; production checks or retries the same operation ID."],
+        "refresh-failed":["warning","Saved; the view could not refresh.","Simulated acknowledged write with failed read. Retry only the read, never create another mutation."],
+        stale:["warning","Showing earlier results.","Retain the visible list and drafts. Refresh a complete snapshot rather than mixing pages."],
+        "day-changed":["warning","The day changed. Your unsaved plan is still for 7 December.","Keep editing the original date, or explicitly review 8 December. Save must not silently change its target."],
+        "review-resumed":["","Continue your weekly review","The original review is resumed. Current candidates are recalculated; later changes are not hidden by old marks."]
+      };
+      const n = notices[state.scenario];
+      let result = n?`<div class="notice ${n[0]}" role="${n[0]==="error"?"alert":"status"}"><strong>${n[1]}</strong><p>${n[2]}</p>${["save-error","unknown","refresh-failed","stale"].includes(state.scenario)?`<div class="actions">${button("resolve-scenario","Show resolved reference state")}</div>`:""}</div>`:"";
+      if (state.scenario === "conflict") result = `<div class="notice warning"><strong>The plan changed while you were editing.</strong><p>Your draft remains intact. A new source or target revision must be reviewed; there is no Force overwrite.</p><div class="two equal"><div class="panel"><h3>Current reference</h3><p>240 min capacity. Travel is still planned for 5 December.</p></div><div class="panel"><h3>Your unsaved choices</h3><p>180 min capacity. Move Travel to 7 December.</p></div></div><div class="actions">${button("resolve-scenario","Review current reference")}</div></div>`;
+      return result;
+    }
+    function renderToday() {
+      const plan = todayPlan();
+      const items = plan.entries.map(entry=>task(entry.taskId));
+      const ready = items.filter(item=>eligible(item)&&item.workMode==="active");
+      const waiting = items.filter(item=>eligible(item)&&item.workMode==="waiting");
+      const doneItems = items.filter(item=>live(item)&&!open(item));
+      const unavailable = items.filter(item=>!live(item));
+      return heading("Today",`${dateLabel(state.localDate,true)}. Selected intentions, not a list of every deadline.`,button("plan","Plan day",""," class=\"primary\""+disabled(locked())))+
+        capture()+stateNotice()+capacityMarkup(plan)+
+        (items.length?`<div class="two"><div>${section("Ready",ready,"plan","Nothing actionable selected.")}</div><div>${section("Waiting - still blocked",waiting,"waiting","No blocked selections.")}</div></div>${section("Completed - included in the budget",doneItems,"list","No completed selections.",true)}${unavailable.length?section("Unavailable reservations",unavailable,"list","",false):""}`:
+        empty("Nothing chosen for today","Your Inbox, deadlines and carryovers are still available. A blank plan is not an empty task collection.",button("plan","Choose today's work")))+
+        `<div class="panel"><h2>Not automatically in your plan</h2><p class="helper">Review these separately. A date is never moved or substituted for another.</p><div class="two equal">${section("Carryovers",data.tasks.filter(carryover),"attention","No unfinished earlier assignments.")}${section("Deadlines",data.tasks.filter(due),"attention","No open deadlines due today or earlier.")}</div>${section("Follow-ups due",data.tasks.filter(followDue),"attention","No follow-ups due.")}</div>`;
+    }
+    function draftDirty() {
+      return Boolean(state.draft && JSON.stringify({budget:state.draft.budget,entries:state.draft.entries,activations:state.draft.activations}) !== state.draft.original);
+    }
+    function beginPlan(date=state.localDate) {
+      const plan = clone(planAt(date));
+      state.draft = {date,budget:plan.budgetMinutes === null?"":String(plan.budgetMinutes),entries:plan.entries,activations:[],original:""};
+      state.draft.original = JSON.stringify({budget:state.draft.budget,entries:state.draft.entries,activations:[]});
+      state.screen = "planner";
+    }
+    function plannerRow(entry,index) {
+      const item = task(entry.taskId);
+      const source = assigned(item.id);
+      const move = source && source.date !== state.draft.date;
+      return `<li class="task"><div class="order-row"><span class="order">${index+1}.</span><div><h3><bdi>${h(item.title)}</bdi></h3><p class="meta">${item.estimateMinutes===null?"Estimate unknown":`${item.estimateMinutes} min`} / ${statuses[item.status]} / ${h(item.workMode)}${!live(item)?" / Unavailable reservation":""}</p>
+        ${move?`<p class="meta">Will move from ${dateLabel(source.date)}; source plan changes only on Save.</p>`:""}
+        ${state.draft.activations.includes(item.id)?`<p class="meta">Will activate from Someday on Save.</p>`:""}
+        <div class="actions"><button type="button" id="focus-${h(item.id)}" data-action="focus" data-id="${h(item.id)}" aria-pressed="${entry.focus}"${disabled(locked())}>${entry.focus?"Focus selected":"Choose focus"}</button>
+        ${button("up","Move up",item.id,` id="up-${h(item.id)}" aria-label="Move ${h(item.title)} up"${disabled(locked()||index===0)}`)}
+        ${button("down","Move down",item.id,` id="down-${h(item.id)}" aria-label="Move ${h(item.title)} down"${disabled(locked()||index===state.draft.entries.length-1)}`)}
+        ${button("remove-entry","Remove from plan",item.id,disabled(locked()))}</div></div></div></li>`;
+    }
+    function renderPlanner() {
+      if (!state.draft) beginPlan();
+      const draft = state.draft;
+      const budget = draft.budget === ""?null:Number(draft.budget);
+      const candidates = data.tasks.filter(item=>eligible(item)&&!draft.entries.some(entry=>entry.taskId===item.id)&&item.title.toLocaleLowerCase().includes(state.search.toLocaleLowerCase()));
+      return heading("Plan a day","Choose work deliberately. Reordering, focus, capacity and date moves are saved together.")+stateNotice()+
+        `<form id="plan-form"><div class="form-grid"><div><label for="plan-date">Planned date - not a deadline</label><input id="plan-date" name="date" type="date" min="0001-01-01" max="9999-12-31" value="${draft.date}"${disabled(locked())}></div><div><label for="budget">Available minutes for the whole day (optional)</label><input id="budget" name="budget" type="number" min="0" max="1440" step="1" value="${h(draft.budget)}" placeholder="No capacity set" aria-describedby="budget-help"${disabled(locked())}><p id="budget-help" class="helper">Completed selections still count. Zero means no available time.</p></div></div>
+        ${draft.date<state.localDate?`<div class="notice"><strong>Past plan</strong><p>Changes edit recorded intentions, not a time log.</p></div>`:""}
+        <div id="plan-metrics">${capacityMarkup({entries:draft.entries,budgetMinutes:budget})}</div>
+        <p id="plan-error" class="error-text" role="alert"></p>
+        <div class="two"><section><div class="section-heading"><h2>Chosen work</h2><span>${draft.entries.length} entries / saved order</span></div>
+        ${draft.entries.length?`<ol class="task-list">${draft.entries.map(plannerRow).join("")}</ol>`:empty("No selections","Adding a task does not start it or change its deadline.")}
+        </section><section><div class="section-heading"><h2>Add to this plan</h2></div><label for="picker-search">Find a task by title (reference filter)</label><input id="picker-search" value="${h(state.search)}" placeholder="Search fictional tasks"${disabled(locked())}><p class="helper">This reference filters titles only. Production retains full native title/notes search.</p>
+        <ul class="task-list">${candidates.map(item=>`<li class="task"><h3><bdi>${h(item.title)}</bdi></h3><p class="meta">${h(item.workMode)} / ${assigned(item.id)?`Planned ${dateLabel(assigned(item.id).date)}`:"Unplanned"} / ${item.estimateMinutes===null?"Estimate unknown":`${item.estimateMinutes} min`}</p><div class="actions">${button("pick",item.workMode==="someday"?"Activate and add":assigned(item.id)?"Move into this plan":"Add to plan",item.id,disabled(locked()))}${button("edit","Details",item.id)}</div></li>`).join("")}</ul>${!candidates.length?`<p class="helper">No matching unselected tasks.</p>`:""}</section></div>
+        <div class="save-bar"><div><strong id="draft-status">${draftDirty()?"Not saved":"No unsaved changes"}</strong><p class="helper">All changes here are fictional and memory-only.</p></div><div class="actions">${button("cancel-plan","Cancel","",disabled(locked()))}<button class="primary"${disabled(locked()||state.scenario==="conflict")}>Save plan</button></div></div></form>`;
+    }
+    function renderWaiting() {
+      const items = data.tasks.filter(item=>eligible(item)&&item.workMode==="waiting"&&item.title.toLocaleLowerCase().includes(state.search.toLocaleLowerCase()));
+      return heading("Waiting","Blocked work remains visible. A follow-up is a check-in intention, not a deadline.")+stateNotice()+
+        `<div class="panel"><strong>${data.tasks.filter(item=>live(item)&&item.status==="in_progress"&&item.workMode==="waiting").length} started waiting tasks count toward WIP</strong><p class="helper">Resolving a blocker keeps the task's Todo or In progress state.</p><label for="list-search">Search Waiting by title (reference filter)</label><input id="list-search" value="${h(state.search)}">${state.search?button("clear-search","Clear search"):""}</div>`+
+        (!items.length?empty("No matches in Waiting",state.search?"Clear your filter to see the fictional waiting tasks.":"No live waiting tasks."):
+        section("Follow-up due",items.filter(item=>item.followUpOn&&item.followUpOn<=state.localDate),"waiting","Nothing due.")+
+        section("Future follow-up",items.filter(item=>item.followUpOn&&item.followUpOn>state.localDate),"waiting","No future follow-ups.")+
+        section("No follow-up date",items.filter(item=>!item.followUpOn),"waiting","Every waiting item has a date."));
+    }
+    function renderSomeday() {
+      return heading("Someday","A separate place for deferred work. A retained deadline still means a real commitment.")+
+        section("Deferred tasks",data.tasks.filter(item=>eligible(item)&&item.workMode==="someday"),"someday","No Someday tasks.");
+    }
+    function candidates(kind,step) {
+      if (kind==="daily") {
+        if (step===0) return data.tasks.filter(carryover);
+        if (step===1) return data.tasks.filter(item=>due(item)||followDue(item));
+        if (step===2) return todayPlan().entries.map(entry=>task(entry.taskId)).filter(eligible);
+        return [];
+      }
+      if (step===0) return data.tasks.filter(item=>eligible(item)&&item.workMode==="active"&&!item.projectId);
+      if (step===1) return data.tasks.filter(item=>due(item)||isStale(item));
+      if (step===2) return data.tasks.filter(item=>eligible(item)&&item.workMode==="waiting");
+      if (step===3) return data.projects.filter(project=>!data.tasks.some(item=>item.projectId===project.id&&eligible(item)&&item.workMode==="active")).map(project=>({id:project.id,title:project.name,project:true}));
+      if (step===4) return data.tasks.filter(item=>eligible(item)&&item.workMode==="someday");
+      return [];
+    }
+    function signature(item) {
+      if (item.project) return JSON.stringify({id:item.id,name:item.title,actionable:data.tasks.filter(t=>t.projectId===item.id&&eligible(t)&&t.workMode==="active").map(t=>t.id)});
+      const {lastReviewedAt,...content} = item;
+      return JSON.stringify({content,assignment:assigned(item.id),stale:isStale(item),staleThreshold:data.settings.staleAfterDays,due:due(item),follow:followDue(item)});
+    }
+    function reviewed(kind,step,item) {
+      return state.review[kind].marks.some(mark=>mark.step===step&&mark.id===item.id&&mark.signature===signature(item));
+    }
+    function reviewRemaining(kind) {
+      const remaining=new Set();
+      steps[kind].slice(0,-1).forEach((_,step)=>{
+        candidates(kind,step).filter(item=>!reviewed(kind,step,item)).forEach(item=>remaining.add(`${item.project?"project":"task"}:${item.id}`));
+      });
+      return remaining.size;
+    }
+    function reviewRow(item,kind,step) {
+      const done = reviewed(kind,step,item);
+      const reason = item.project?"No live active next action. Waiting, Someday and completed-only work do not satisfy this check.":
+        [due(item)?`Deadline ${dateLabel(item.dueOn)}`:"",isStale(item)?`No progress recorded for ${age(item)} days; threshold ${data.settings.staleAfterDays} days`:"",item.workMode==="waiting"?`Waiting: ${item.waitingReason}`:"",carryover(item)?`Still assigned to ${dateLabel(assigned(item.id).date)}`:""].filter(Boolean).join(". ")||"Review this commitment deliberately.";
+      const actions = done?`<span class="pill focus">Reviewed in this step</span>`:
+        button("review-keep",item.project?"Reviewed project":"Keep",item.id,disabled(locked()))+
+        (item.project?button("project-capture","Add next action",item.id):
+          button("review-edit","Clarify",item.id,disabled(locked()))+button("review-defer","Defer",item.id,disabled(locked()))+
+          button("review-archive","Archive",item.id,disabled(locked()))+button("review-complete","Complete",item.id,disabled(locked())));
+      return `<li class="task${done?" reviewed":""}"><h3><bdi>${h(item.title)}</bdi></h3><p class="meta">${h(reason)}</p><div class="actions">${actions}</div></li>`;
+    }
+    function renderReview(kind) {
+      const run = state.review[kind];
+      const step = run.step;
+      const items = candidates(kind,step);
+      const pending = items.filter(item=>!reviewed(kind,step,item));
+      const complete = items.filter(item=>reviewed(kind,step,item));
+      const remaining = reviewRemaining(kind);
+      const last = step===steps[kind].length-1;
+      if (run.finished) return heading(kind==="daily"?"Daily planning finished":"Weekly review finished","Only explicitly acknowledged actions were applied in this reference.")+
+        `<div class="panel"><h2>${remaining} items remain across review categories</h2><p>Finishing does not claim every task is resolved. There is no productivity score or automatic task update.</p><div class="actions">${button("restart-review","Start a fresh review",kind)}</div></div>`+capacityMarkup(todayPlan());
+      return heading(kind==="daily"?"Daily planning":"Weekly review","User-opened guidance, one explicit action at a time. Continue later without losing acknowledged progress.",button("pause-review","Continue later"))+
+        stateNotice()+`<ol class="steps" aria-label="Review steps">${steps[kind].map((name,index)=>`<li><button type="button" data-action="review-step" data-id="${index}"${index===step?' aria-current="step"':""}>${index+1}. ${h(name)}</button></li>`).join("")}</ol>`+
+        `<section class="panel"><h2>${step+1}. ${steps[kind][step]}</h2><p class="helper">${items.length} total / ${complete.length} reviewed / ${pending.length} remaining in this step. Threshold: ${data.settings.staleAfterDays===0?"stale flags off":`${data.settings.staleAfterDays} days without progress`}.</p>
+        ${last?`<p>Inspect the saved plan and finish when ready. Unchosen deadlines, skipped tasks and blocked work remain visible.</p>${capacityMarkup(todayPlan())}<div class="actions">${button("plan","Review today's plan")}</div>`:
+        pending.length?`<ul class="task-list">${pending.map(item=>reviewRow(item,kind,step)).join("")}</ul>`:empty("Nothing left in this step","This is not a claim that the entire collection is empty.")}
+        ${complete.length?`<details><summary>Reviewed (${complete.length})</summary><ul class="task-list">${complete.map(item=>reviewRow(item,kind,step)).join("")}</ul></details>`:""}
+        ${kind==="daily"&&step===2?`<div class="actions">${button("plan","Choose work and capacity")}</div>`:""}</section>
+        <div class="save-bar"><p class="helper">${remaining} distinct items remain across categories; a task can have more than one review reason.</p><div class="actions">${step>0?button("review-step","Previous",String(step-1)):""}${last?button("finish-review",remaining?`Finish with ${remaining} items left`:"Finish review",kind,' class="primary"'+disabled(locked())):button("review-step","Next step",String(step+1),' class="primary"')}</div></div>`;
+    }
+    function renderSettings() {
+      return heading("Planning settings","Advisory guidance, not productivity rules. These values are part of the planned portable dataset.")+
+        `<form id="settings-form" class="panel"><label for="focus-target">Focus target</label><input id="focus-target" name="focus" type="number" min="1" max="99" step="1" value="${data.settings.focusTarget}" required><p class="helper">Default 3. Extra focus picks are still allowed.</p>
+        <label for="wip-limit">Advisory WIP limit (blank turns warning off)</label><input id="wip-limit" name="wip" type="number" min="1" max="99" step="1" value="${data.settings.wipLimit??""}"><p class="helper">Started waiting tasks count. This never blocks capture or starting work.</p>
+        <label for="stale-days">Days without progress before a stale flag</label><input id="stale-days" name="stale" type="number" min="0" max="3650" step="1" value="${data.settings.staleAfterDays}" required><p class="helper">Selected default: 7. Zero turns stale flags off, not deadlines or follow-ups.</p>
+        <div class="notice"><strong>What counts as progress?</strong><p>Start, reopen, checklist completion, task completion or explicitly Mark progress. Renaming, retagging, planning, changing a blocker or keeping a task in review does not reset this clock.</p></div>
+        <p id="settings-error" role="alert" class="error-text"></p><div class="save-bar"><span id="settings-status">No unsaved changes</span><div class="actions">${button("cancel-settings","Cancel")}<button class="primary"${disabled(locked())}>Save settings</button></div></div></form>`;
+    }
+    function renderBackup() {
+      const b = state.backup;
+      const legacy = b.version==="1";
+      const replace = b.mode==="replace";
+      const applicable = replace ? b.confirmation==="REPLACE" : legacy || Boolean(b.plan&&b.assignment&&b.settings);
+      return heading("Backup compatibility","Design fixture only: this page never opens, reads, exports or imports a real file.")+
+        `<div class="panel"><p class="eyebrow">U11 / FICTIONAL IMPORT PREVIEW</p><h2>cue-example.cue.json</h2><div class="form-grid"><div><label for="backup-version">Reference format</label><select id="backup-version"><option value="2"${!legacy?" selected":""}>v2 - tasks, plans and settings</option><option value="1"${legacy?" selected":""}>v1 - legacy M2 tasks only</option></select></div><div><label for="backup-mode">Import mode</label><select id="backup-mode"><option value="merge"${!replace?" selected":""}>Merge</option><option value="replace"${replace?" selected":""}>Replace all</option></select></div></div><p class="helper">3 incoming tasks / ${legacy?"no plan or settings fields":"2 date plans / planning settings"} / nothing applied</p></div>`+
+        (legacy?`<div class="notice warning"><strong>${replace?"This old file has no planning, Waiting or Someday metadata.":"Legacy Merge preserves local M3-only fields."}</strong><p>${replace?"Replace will clear all saved plans and review checkpoints and reset settings to focus 3, WIP 3, stale 7. Converted tasks use active mode and unknown effort.": "Existing local work modes, blockers, estimates, progress, plans and settings are retained when absent from v1. Only new tasks receive defaults. Invalid combined states still need a choice."}</p></div>`:"")+
+        (!legacy&&!replace?`<div class="panel"><h2>Resolve plans after tasks and groups</h2><label for="plan-choice">7 December plan differs</label><select id="plan-choice"><option value="">Choose explicitly</option><option value="local"${b.plan==="local"?" selected":""}>Keep local plan - 240 minutes</option><option value="backup"${b.plan==="backup"?" selected":""}>Use backup plan - 180 minutes</option></select>
+        <label for="assignment-choice">Travel is assigned to 5 and 7 December</label><select id="assignment-choice"><option value="">Choose exactly one outcome</option><option value="old"${b.assignment==="old"?" selected":""}>Keep 5 December; remove 7 December reservation</option><option value="new"${b.assignment==="new"?" selected":""}>Keep 7 December; remove 5 December reservation</option><option value="none"${b.assignment==="none"?" selected":""}>Remove both reservations; keep the task</option></select>
+        <label for="settings-choice">Planning settings differ</label><select id="settings-choice"><option value="">Choose explicitly</option><option value="local"${b.settings==="local"?" selected":""}>Keep local: focus 3 / WIP 3 / stale 7</option><option value="backup"${b.settings==="backup"?" selected":""}>Use fictional backup: focus 3 / WIP 4 / stale 14</option></select><p class="helper">These isolated reference choices illustrate the conflict surfaces, not the native whole-graph merge algorithm.</p></div>`:"")+
+        `<div class="panel"><h2>Recovery before any data change</h2><p>A complete, verified pre-import v2 copy and manifest are mandatory. Recovery failure blocks Apply. An intervening edit invalidates this entire preview.</p>${replace?`<label for="replace-confirm">Type REPLACE to review this destructive-action state</label><input id="replace-confirm" value="${h(b.confirmation)}" autocomplete="off"><p class="helper">A real Replace also creates a new dataset epoch and clears local review checkpoints.</p>`:""}<div class="actions">${button("simulate-import","Show applicable design state","",' class="primary"'+disabled(!applicable||locked()))}${button("cancel-backup","Cancel preview")}</div><p class="helper">No files, recovery copies or Cue data will be changed by this reference.</p></div>`;
+    }
+    function render(focusSelector="") {
+      document.querySelectorAll("[data-nav]").forEach(element=>{
+        if (element.dataset.nav===state.screen) element.setAttribute("aria-current","page");
+        else element.removeAttribute("aria-current");
+      });
+      let content;
+      if (state.scenario==="loading") content=heading("Today","Loading reference state.")+`<div class="panel" role="status">Loading your plan... This is not an empty collection.</div>`;
+      else if (state.scenario==="storage") content=heading("Your data is preserved","No empty list, reset or destructive repair.")+`<div class="notice error" role="alert"><strong>This database needs a compatible Cue build or recovery.</strong><p>Simulated unsupported/corrupt storage. Writes are unavailable. Preserve the original data directory and use the documented compatible recovery route.</p><div class="actions">${button("resolve-scenario","Return to the working reference")}</div></div>`;
+      else content = state.screen==="today"?renderToday():state.screen==="planner"?renderPlanner():state.screen==="waiting"?renderWaiting():state.screen==="someday"?renderSomeday():state.screen==="settings"?renderSettings():state.screen==="backup"?renderBackup():renderReview(state.screen);
+      $("#main").innerHTML=content+`<p class="state-label">${h(scenarios.find(([key])=>key===state.scenario)?.[1]||"Design reference")} / Native behavior is specified in the complete design.</p>`;
+      if (focusSelector) focus(focusSelector);
+    }
+    function validDate(value) {
+      return /^(?!0000)\d{4}-\d{2}-\d{2}$/.test(value) &&
+        Number.isFinite(Date.parse(`${value}T00:00:00Z`)) &&
+        new Date(`${value}T00:00:00Z`).toISOString().slice(0,10)===value;
+    }
+    function integerInput(value,min,max,optional=false) {
+      if (optional&&value==="") return null;
+      if (!/^\d+$/.test(value)) return undefined;
+      const number=Number(value);
+      return Number.isSafeInteger(number)&&number>=min&&number<=max?number:undefined;
+    }
+    function titleError(value) {
+      if (!value.trim()) return "Enter a title.";
+      if (Array.from(value.trim()).length>240) return "Use 240 characters or fewer.";
+      if (/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/u.test(value.trim())) return "Use a single-line title without control characters.";
+      return null;
+    }
+    function fieldError(container,message,field) {
+      const box=$(container);
+      if (box) box.textContent=message;
+      if (field) { const input=$(field); input?.setAttribute("aria-invalid","true"); input?.focus(); }
+      return false;
+    }
+    function confirm(title,text,label,action,extra=null,cancelLabel="Cancel") {
+      $("#confirm-title").textContent=title;
+      $("#confirm-body").textContent=text;
+      $("#confirm-yes").textContent=label;
+      $("#confirm-cancel").textContent=cancelLabel;
+      $("#confirm-extra").hidden=!extra;
+      if (extra) $("#confirm-extra").textContent=extra.label;
+      state.confirmAction=action;
+      state.extraAction=extra?.action||null;
+      if (!$("#confirm").open) $("#confirm").showModal();
+      focus("#confirm-cancel");
+    }
+    $("#confirm-cancel").addEventListener("click",()=>$("#confirm").close());
+    $("#confirm-yes").addEventListener("click",()=>{ const action=state.confirmAction; $("#confirm").close(); action?.(); });
+    $("#confirm-extra").addEventListener("click",()=>{ const action=state.extraAction; $("#confirm").close(); action?.(); });
+    function guardNavigation(next) {
+      if (locked()) {
+        announce("This simulated pending or unknown state keeps its exact intent. Use the reference scenario control to leave it.");
+        return;
+      }
+      const dirty=state.screen==="planner"?draftDirty():state.screen==="settings"&&state.settingsDirty;
+      if (!dirty) { next(); return; }
+      confirm("Leave unsaved choices?","Your draft is not saved. Discard only this draft, or save it before continuing.",
+        "Discard draft",()=>{ state.draft=null; state.settingsDirty=false; next(); },
+        {label:"Save and continue",action:()=>{ if (saveCurrent(false)) next(); }},"Keep editing");
+    }
+    function navigate(screen) {
+      if (screen===state.screen) return;
+      guardNavigation(()=>{
+        state.search="";
+        state.screen=screen;
+        if (screen==="planner") beginPlan();
+        render("#main-title");
+      });
+    }
+    function commitPlan(show=true) {
+      if (locked()||state.scenario==="conflict") return false;
+      if (state.scenario==="save-error") return fieldError("#plan-error","Simulated failure: nothing was saved. Your choices remain here.");
+      const draft=state.draft;
+      const budget=integerInput(draft.budget,0,1440,true);
+      if (budget===undefined) return fieldError("#plan-error","Use a whole number from 0 to 1440, or leave capacity blank.","#budget");
+      if (!validDate(draft.date)) return fieldError("#plan-error","Choose a valid calendar date.","#plan-date");
+      const next=clone(data);
+      const targetIds=new Set(draft.entries.map(entry=>entry.taskId));
+      for (const [date,plan] of Object.entries(next.plans)) {
+        if (date!==draft.date) plan.entries=plan.entries.filter(entry=>!targetIds.has(entry.taskId));
+      }
+      for (const id of draft.activations) {
+        const item=next.tasks.find(item=>item.id===id);
+        item.workMode="active";
+        item.waitingReason=null;
+        item.followUpOn=null;
+      }
+      next.plans[draft.date]={budgetMinutes:budget,entries:clone(draft.entries)};
+      data=next;
+      const savedDate=draft.date;
+      state.draft=null;
+      state.scenario="normal";
+      $("#scenario").value="normal";
+      announce(`Plan for ${dateLabel(savedDate)} updated in this prototype only. Nothing was written to Cue.`);
+      if (show) { state.screen="today"; render("#main-title"); }
+      return true;
+    }
+    function saveSettings(show=true) {
+      if (locked()) return false;
+      const form=$("#settings-form");
+      if (!form) return false;
+      const values=new FormData(form);
+      const f=integerInput(values.get("focus"),1,99);
+      const w=integerInput(values.get("wip"),1,99,true);
+      const s=integerInput(values.get("stale"),0,3650);
+      if (f===undefined) return fieldError("#settings-error","Use a focus target from 1 to 99.","#focus-target");
+      if (w===undefined) return fieldError("#settings-error","Use a WIP limit from 1 to 99, or leave it blank.","#wip-limit");
+      if (s===undefined) return fieldError("#settings-error","Use 0 to 3650 days.","#stale-days");
+      data.settings={focusTarget:f,wipLimit:w,staleAfterDays:s};
+      state.settingsDirty=false;
+      announce("Planning settings updated in this prototype only.");
+      if (show) render("#main-title");
+      return true;
+    }
+    function saveCurrent(show=true) {
+      return state.screen==="planner"?commitPlan(show):state.screen==="settings"?saveSettings(show):true;
+    }
+    function addDraft(id) {
+      if (locked()||state.draft.entries.some(entry=>entry.taskId===id)) return;
+      const item=task(id);
+      const apply=()=>{
+        const old=assigned(id);
+        state.draft.entries.push({taskId:id,focus:old?.focus||false});
+        if (item.workMode==="someday") state.draft.activations.push(id);
+        render(`#focus-${id}`);
+      };
+      if (item.workMode==="someday") confirm("Activate and add to plan?","This explicitly returns the task to active work. Its real deadline does not change. The change is staged until Save plan.","Activate and add",apply);
+      else apply();
+    }
+    function openPlanWith(id,date=state.localDate) {
+      guardNavigation(()=>{
+        state.search="";
+        beginPlan(date);
+        if (id&&!state.draft.entries.some(entry=>entry.taskId===id)) addDraft(id);
+        render("#main-title");
+      });
+    }
+    function reviewContext(outcome) {
+      return ["daily","weekly"].includes(state.screen)?{kind:state.screen,step:state.review[state.screen].step,outcome}:null;
+    }
+    function markReviewed(id,context) {
+      if (!context) return;
+      const run=state.review[context.kind];
+      const project=data.projects.find(item=>item.id===id);
+      const item=project?{id:project.id,title:project.name,project:true}:task(id);
+      if (!item) return;
+      if (!item.project) item.lastReviewedAt=`${state.localDate}T09:00:00.000Z`;
+      run.marks=run.marks.filter(mark=>!(mark.id===id&&mark.step===context.step));
+      run.marks.push({id,step:context.step,signature:signature(item),outcome:context.outcome});
+    }
+    function changed(message,id,context=null) {
+      markReviewed(id,context);
+      render("#main-title");
+      announce(`${message} In this reference only; Cue was not changed.`);
+    }
+    function completeTask(id,context=null) {
+      if (locked()) return;
+      const item=task(id);
+      const apply=()=>{
+        item.status=item.status==="done"?"todo":"done";
+        if (item.status==="done") item.subtasks.forEach(child=>{ child.completed=true; });
+        item.lastProgressAt=`${state.localDate}T09:00:00.000Z`;
+        changed("Task status changed; its plan and estimated load are retained.",id,context);
+      };
+      const remaining=item.subtasks.filter(child=>!child.completed).length;
+      if (item.status!=="done"&&remaining) confirm(`Complete task and ${remaining} remaining checklist item${remaining===1?"":"s"}?`,"Completing the parent explicitly completes the remaining checklist. Its reservation and full-day estimate stay in the plan.","Complete task and checklist",apply);
+      else apply();
+    }
+    function deferSomeday(id,context=null) {
+      const item=task(id);
+      const a=assigned(id);
+      confirm("Move to Someday?",`${item.status==="in_progress"?"This stops started work and sets Todo. ":""}${a?`The ${dateLabel(a.date)} plan reservation will be removed. `:""}${item.workMode==="waiting"?"The blocking reason and follow-up will be cleared. ":""}The real deadline, estimate and task content remain.`, "Move to Someday",()=>{
+        if (item.status==="in_progress") item.status="todo";
+        item.workMode="someday"; item.waitingReason=null; item.followUpOn=null;
+        if (a) data.plans[a.date].entries=data.plans[a.date].entries.filter(entry=>entry.taskId!==id);
+        changed("Deferred with the shown consequences.",id,context);
+      },context?{label:"Choose a planned date instead",action:()=>openPlanWith(id)}:null);
+    }
+    function editorSnapshot() {
+      const form=$("#editor-form");
+      return form?JSON.stringify([...new FormData(form).entries()]):"";
+    }
+    function editorDirty() { return Boolean(state.editing&&editorSnapshot()!==state.editing.original); }
+    function closeEditor() {
+      $("#editor").close();
+      state.editing=null;
+      focus("#main-title");
+    }
+    function cancelEditor() {
+      if (editorDirty()) confirm("Discard unsaved task changes?","The canonical fictional task is unchanged until Save.","Discard changes",closeEditor,null,"Keep editing");
+      else closeEditor();
+    }
+    function openEditor(id,context=null) {
+      const item=task(id);
+      const a=assigned(id);
+      const readOnly=Boolean(item.trashedAt)||locked();
+      $("#editor").innerHTML=`<h2 id="editor-title">Task details</h2><p class="helper">U03 / M2 editing extended with planning and work modes.</p>
+        <form id="editor-form"><fieldset${disabled(readOnly)}><legend>${item.trashedAt?"In Trash - content is read-only":"Edit task"}</legend>
+        <label for="edit-title">Title</label><input id="edit-title" name="title" value="${h(item.title)}" required aria-describedby="editor-error">
+        <label for="edit-notes">Notes</label><textarea id="edit-notes" name="notes">${h(item.notes)}</textarea>
+        <div class="form-grid"><div><label for="edit-status">Status</label><select id="edit-status" name="status">${Object.entries(statuses).map(([value,label])=>`<option value="${value}"${item.status===value?" selected":""}>${label}</option>`).join("")}</select></div>
+        <div><label for="edit-mode">Work mode</label><select id="edit-mode" name="mode">${["active","waiting","someday"].map(value=>`<option value="${value}"${item.workMode===value?" selected":""}>${value==="active"?"Active":value==="waiting"?"Waiting":"Someday"}</option>`).join("")}</select></div>
+        <div><label for="edit-deadline">Deadline - a real commitment</label><input id="edit-deadline" name="due" type="date" min="0001-01-01" max="9999-12-31" value="${item.dueOn||""}"></div>
+        <div><label for="edit-estimate">Estimated minutes (optional)</label><input id="edit-estimate" name="estimate" type="number" min="1" max="1440" step="1" value="${item.estimateMinutes??""}" placeholder="Unknown"></div></div>
+        <div id="waiting-fields"${item.workMode!=="waiting"?" hidden":""}><label for="edit-reason">What is blocking this task?</label><textarea id="edit-reason" name="reason">${h(item.waitingReason||"")}</textarea><label for="edit-followup">Follow-up - when to check, not a deadline</label><input id="edit-followup" name="follow" type="date" min="0001-01-01" max="9999-12-31" value="${item.followUpOn||""}"></div>
+        <label for="edit-project">Project</label><select id="edit-project" name="project"><option value="">No project / Inbox when active and open</option>${data.projects.map(project=>`<option value="${h(project.id)}"${item.projectId===project.id?" selected":""}>${h(project.name)}</option>`).join("")}</select>
+        ${item.subtasks.length?`<fieldset><legend>Checklist</legend>${item.subtasks.map(child=>`<label class="check"><input type="checkbox" name="child-${h(child.id)}"${child.completed?" checked":""}>${h(child.title)}</label>`).join("")}</fieldset>`:""}
+        </fieldset><div class="notice"><strong>Planned date is a separate intention</strong><p>${a?`Assigned to ${dateLabel(a.date)}. Change this through Plan a day; this editor never writes a competing planned-date field.`:"Not assigned to a plan."}</p><p>Last progress: ${dateLabel(item.lastProgressAt.slice(0,10))}${isStale(item)?` / ${age(item)} days, threshold ${data.settings.staleAfterDays}`:""}. Cosmetic edits do not reset this clock.</p></div>
+        <p id="editor-error" class="error-text" role="alert"></p><div class="dialog-actions">
+        ${eligible(item)&&item.workMode!=="someday"?button("progress","Mark progress",id,` id="mark-progress"${disabled(readOnly)}`):""}
+        ${button("editor-cancel",readOnly?"Close":"Cancel")}<button class="primary"${disabled(readOnly)}>Save task</button></div></form>`;
+      state.editing={id,context,original:""};
+      state.editing.original=editorSnapshot();
+      $("#editor").showModal();
+      focus(readOnly?"#editor [data-action=editor-cancel]":"#edit-title");
+    }
+    function saveEditor() {
+      if (locked()||!state.editing) return;
+      const original=task(state.editing.id);
+      if (original.trashedAt) return;
+      const values=new FormData($("#editor-form"));
+      const edited=clone(original);
+      const text=String(values.get("title")).trim();
+      const error=titleError(text);
+      if (error) return fieldError("#editor-error",error,"#edit-title");
+      const notes=String(values.get("notes")).replace(/\r\n?/g,"\n");
+      if (Array.from(notes).length>10000||/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/u.test(notes)) return fieldError("#editor-error","Use at most 10,000 characters and no unsupported controls in notes.","#edit-notes");
+      const estimate=integerInput(values.get("estimate"),1,1440,true);
+      if (estimate===undefined) return fieldError("#editor-error","Use 1 to 1440 whole minutes, or leave the estimate unknown.","#edit-estimate");
+      const deadline=String(values.get("due"));
+      const follow=String(values.get("follow"));
+      if (deadline&&!validDate(deadline)) return fieldError("#editor-error","Use a valid deadline date.","#edit-deadline");
+      edited.title=text; edited.notes=notes; edited.estimateMinutes=estimate; edited.dueOn=deadline||null;
+      edited.status=String(values.get("status")); edited.workMode=String(values.get("mode"));
+      edited.projectId=String(values.get("project"))||null;
+      edited.waitingReason=null; edited.followUpOn=null;
+      if (edited.workMode==="waiting") {
+        const reason=String(values.get("reason")).replace(/\r\n?/g,"\n").trim();
+        if (!reason||Array.from(reason).length>1000||/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/u.test(reason)) return fieldError("#editor-error","Waiting needs a valid blocking reason of 1 to 1,000 characters.","#edit-reason");
+        if (follow&&!validDate(follow)) return fieldError("#editor-error","Use a valid follow-up date.","#edit-followup");
+        edited.waitingReason=reason; edited.followUpOn=follow||null;
+      }
+      edited.subtasks=edited.subtasks.map(child=>({...child,completed:values.has(`child-${child.id}`)}));
+      const a=assigned(edited.id);
+      const context=state.editing.context;
+      const apply=()=>{
+        if (edited.workMode==="someday"&&edited.status==="in_progress") edited.status="todo";
+        const progressed=(edited.status!==original.status&&["done","in_progress"].includes(edited.status))||
+          (original.status==="done"&&edited.status!=="done")||
+          edited.subtasks.some(child=>child.completed&&!original.subtasks.find(old=>old.id===child.id)?.completed);
+        if (progressed) edited.lastProgressAt=`${state.localDate}T09:00:00.000Z`;
+        if (edited.workMode==="someday") {
+          if (a) data.plans[a.date].entries=data.plans[a.date].entries.filter(entry=>entry.taskId!==edited.id);
+        }
+        data.tasks[data.tasks.findIndex(item=>item.id===edited.id)]=edited;
+        closeEditor();
+        changed("Task updated with explicitly reviewed effects.",edited.id,context);
+      };
+      const checklist=()=>{
+        if (original.status==="done"&&edited.subtasks.some(child=>!child.completed)) {
+          confirm("Reopen to change the checklist?","The task cannot remain Done with an incomplete checklist. Its plan stays assigned.","Reopen and save",()=>{edited.status="todo";apply();});
+        } else if (edited.status==="done"&&edited.subtasks.some(child=>!child.completed)) {
+          confirm("Complete the remaining checklist?","Saving Done also completes all remaining checklist items.","Complete and save",()=>{edited.subtasks.forEach(child=>{child.completed=true;});apply();});
+        } else apply();
+      };
+      if (edited.workMode==="someday"&&(a||edited.status==="in_progress"||original.workMode==="waiting")) {
+        confirm("Save and move to Someday?",`${edited.status==="in_progress"?"Started work will become Todo. ":""}${a?`The ${dateLabel(a.date)} reservation will be removed. `:""}Blocking fields will be cleared. The deadline will remain exactly as shown in the editor.`,"Save these changes",checklist);
+      } else if (original.workMode==="waiting"&&edited.workMode!=="waiting") {
+        confirm("Clear the waiting details?","The blocking reason and follow-up are cleared. Status and planned date remain as explicitly shown.","Save and clear waiting",checklist);
+      } else checklist();
+    }
+    $("#editor").addEventListener("cancel",event=>{ event.preventDefault(); cancelEditor(); });
+    $("#editor").addEventListener("submit",event=>{ event.preventDefault(); saveEditor(); });
+    $("#editor").addEventListener("input",()=>{
+      const progress=$("#mark-progress");
+      if (progress) progress.disabled=editorDirty()||locked();
+    });
+    $("#editor").addEventListener("change",event=>{
+      if (event.target.id==="edit-mode") {
+        $("#waiting-fields").hidden=event.target.value!=="waiting";
+        $("#edit-reason").required=event.target.value==="waiting";
+      }
+      const progress=$("#mark-progress");
+      if (progress) progress.disabled=editorDirty()||locked();
+    });
+    document.addEventListener("click",event=>{
+      const target=event.target.closest("button");
+      if (!target||target.disabled) return;
+      if (target.dataset.nav) { navigate(target.dataset.nav); return; }
+      const action=target.dataset.action;
+      const id=target.dataset.id;
+      if (!action) return;
+      if (action==="plan") openPlanWith(null);
+      else if (action==="add-today") openPlanWith(id);
+      else if (action==="pick") addDraft(id);
+      else if (action==="focus") { const entry=state.draft.entries.find(entry=>entry.taskId===id); entry.focus=!entry.focus; render(`#focus-${id}`); }
+      else if (action==="up"||action==="down") {
+        const entries=state.draft.entries;
+        const from=entries.findIndex(entry=>entry.taskId===id);
+        const to=from+(action==="up"?-1:1);
+        if (to>=0&&to<entries.length) [entries[from],entries[to]]=[entries[to],entries[from]];
+        render(`#${action}-${id}`);
+      } else if (action==="remove-entry") {
+        state.draft.entries=state.draft.entries.filter(entry=>entry.taskId!==id);
+        state.draft.activations=state.draft.activations.filter(value=>value!==id);
+        render("#main-title");
+      } else if (action==="cancel-plan") guardNavigation(()=>{state.draft=null;state.screen="today";render("#main-title");});
+      else if (action==="edit") openEditor(id);
+      else if (action==="editor-cancel") cancelEditor();
+      else if (action==="complete") completeTask(id);
+      else if (action==="progress") {
+        if (editorDirty()) return;
+        task(id).lastProgressAt=`${state.localDate}T09:00:00.000Z`;
+        closeEditor(); changed("Progress explicitly recorded; waiting and dates were not changed.",id);
+      } else if (action==="resolve") confirm("Resolve waiting?","Clear the blocking reason and follow-up. Keep the current Todo/In progress state, deadline and plan.","Resolve waiting",()=>{
+        const item=task(id); item.workMode="active";item.waitingReason=null;item.followUpOn=null;changed("Waiting resolved.",id);
+      });
+      else if (action==="activate") { task(id).workMode="active"; changed("Task activated, not automatically planned.",id); }
+      else if (action==="unplan") {
+        const a=assigned(id);
+        confirm("Remove only the reservation?",`The ${dateLabel(a.date)} plan load will change. Task content, lifecycle and deadline will not. Restoring the task later will not recreate a separately removed reservation.`,"Remove from plan",()=>{
+          data.plans[a.date].entries=data.plans[a.date].entries.filter(entry=>entry.taskId!==id);changed("Reservation removed, task preserved.",id);
+        });
+      } else if (action==="clear-search") {state.search="";render("#list-search");}
+      else if (action==="resolve-scenario") {
+        state.scenario="normal";$("#scenario").value="normal";render("#main-title");announce("Showing the resolved reference state; no native operation was attempted.");
+      } else if (action==="review-step") {state.review[state.screen].step=Number(id);render("#main-title");}
+      else if (action==="review-keep") {markReviewed(id,reviewContext("keep"));render("#main-title");announce("Reviewed, not recorded as progress. This is a local reference checkpoint only.");}
+      else if (action==="review-edit") openEditor(id,reviewContext("clarify"));
+      else if (action==="review-defer") deferSomeday(id,reviewContext("defer"));
+      else if (action==="review-complete") completeTask(id,reviewContext("complete"));
+      else if (action==="review-archive") {
+        const context=reviewContext("archive");
+        confirm("Archive this task?",assigned(id)?"The task leaves active views, but its labelled plan reservation and estimate remain until explicitly removed.":"The task leaves active views. Its content and status are preserved.","Archive",()=>{
+          task(id).archivedAt=`${state.localDate}T09:00:00.000Z`;changed("Archived without completing or deleting.",id,context);
+        });
+      } else if (action==="project-capture") {
+        state.screen="today";render("#capture-title");announce("Capture a concrete next action in Inbox, then explicitly assign the project in task details.");
+      } else if (action==="pause-review") {state.screen="today";render("#main-title");announce("Reference review paused at its last acknowledged step.");}
+      else if (action==="finish-review") {
+        const remaining=reviewRemaining(id);
+        const finish=()=>{state.review[id].finished=true;render("#main-title");announce("Review finished; unresolved commitments are still visible.");};
+        if (remaining) confirm(`Finish with ${remaining} items left?`,"Skipped items are not marked reviewed or completed. Earlier acknowledged actions remain applied in this reference.","Finish with remaining items",finish);
+        else finish();
+      } else if (action==="restart-review") confirm("Start a fresh review?","Earlier task actions stay applied. Only this reference's review checkpoint is restarted.","Start fresh",()=>{
+        state.review[id]={step:0,marks:[],finished:false};render("#main-title");
+      });
+      else if (action==="cancel-settings") guardNavigation(()=>{state.settingsDirty=false;state.screen="today";render("#main-title");});
+      else if (action==="cancel-backup") {state.backup={version:"2",mode:"merge",plan:"",assignment:"",settings:"",confirmation:""};state.screen="today";render("#main-title");}
+      else if (action==="simulate-import") confirm("Applicable design state","A real implementation would now verify the recovery copy and generation, then commit the full graph and receipt atomically. This reference cannot do that and will not change any tasks or files.","Return to preview",()=>{announce("Design state reviewed. Nothing was imported.");});
+    });
+    $("#main").addEventListener("submit",event=>{
+      event.preventDefault();
+      if (event.target.id==="plan-form") commitPlan();
+      else if (event.target.id==="settings-form") saveSettings();
+      else if (event.target.id==="capture-form") {
+        if (locked()) return;
+        const title=$("#capture-title").value.trim();
+        const error=titleError(title);
+        if (error) return fieldError("#capture-error",error,"#capture-title");
+        data.tasks.push(mk(`capture-${++state.sequence}`,title,{lastProgressAt:`${state.localDate}T09:00:00.000Z`}));
+        $("#capture-title").value="";
+        $("#capture-error").textContent="";
+        announce("Added to the fictional Inbox only, not today's plan. Reload resets this reference.");
+        focus("#capture-title");
+      }
+    });
+    function refreshSearch(input) {
+      state.search=input.value;
+      const id=input.id;
+      const caret=input.selectionStart;
+      render(`#${id}`);
+      if (caret!==null) $(`#${id}`).setSelectionRange(caret,caret);
+    }
+    $("#main").addEventListener("input",event=>{
+      const input=event.target;
+      if (input.id==="budget") {
+        state.draft.budget=input.value;
+        $("#draft-status").textContent=draftDirty()?"Not saved":"No unsaved changes";
+        const value=integerInput(input.value,0,1440,true);
+        if (value!==undefined) $("#plan-metrics").innerHTML=capacityMarkup({entries:state.draft.entries,budgetMinutes:value});
+      } else if (["picker-search","list-search"].includes(input.id)) refreshSearch(input);
+      else if (input.closest("#settings-form")) {state.settingsDirty=true;$("#settings-status").textContent="Not saved";}
+      else if (input.id==="replace-confirm") {
+        state.backup.confirmation=input.value;
+        $("[data-action=simulate-import]").disabled=input.value!=="REPLACE"||locked();
+      }
+    });
+    $("#main").addEventListener("change",event=>{
+      const input=event.target;
+      if (input.id==="plan-date") {
+        const date=input.value;
+        input.value=state.draft.date;
+        if (!validDate(date)) return fieldError("#plan-error","Choose a valid calendar date.","#plan-date");
+        guardNavigation(()=>{beginPlan(date);render("#plan-date");});
+      } else {
+        const map={"backup-version":"version","backup-mode":"mode","plan-choice":"plan","assignment-choice":"assignment","settings-choice":"settings"};
+        const key=map[input.id];
+        if (key) {
+          state.backup[key]=input.value;
+          if (key==="version"||key==="mode") Object.assign(state.backup,{plan:"",assignment:"",settings:"",confirmation:""});
+          render(`#${input.id}`);
+        }
+      }
+    });
+    function resetScenario(name="normal") {
+      data=clone(fixture);
+      state.screen="today";state.scenario=name;state.localDate=BASE_DATE;state.search="";state.draft=null;state.settingsDirty=false;state.editing=null;
+      state.review={daily:{step:0,marks:[],finished:false},weekly:{step:0,marks:[],finished:false}};
+      state.backup={version:"2",mode:"merge",plan:"",assignment:"",settings:"",confirmation:""};
+      if ($("#editor").open) $("#editor").close();
+      if ($("#confirm").open) $("#confirm").close();
+      if (name==="empty") data.plans[BASE_DATE].entries=[];
+      if (name==="no-results") {state.screen="waiting";state.search="no matching title";}
+      if (["dirty","saving","save-error","unknown","conflict","day-changed"].includes(name)) {
+        beginPlan(BASE_DATE);state.draft.budget="180";
+        if (name==="conflict") state.draft.entries.push({taskId:"travel",focus:true});
+      }
+      if (name==="overload") {
+        data.plans[BASE_DATE].budgetMinutes=150;
+        data.plans[BASE_DATE].entries.forEach(entry=>{entry.focus=true;});
+        task("guide").status="in_progress";
+      }
+      if (name==="day-changed") state.localDate="2026-12-08";
+      if (name==="blocked") state.screen="waiting";
+      if (name==="review-resumed") {state.screen="weekly";state.review.weekly.step=1;}
+      if (name==="legacy") {state.screen="backup";state.backup.version="1";state.backup.mode="replace";}
+      if (name==="unavailable") {
+        data.tasks.push(mk("archived","File the old project notes",{status:"done",estimateMinutes:15,archivedAt:"2026-12-07T08:00:00.000Z"}));
+        data.plans[BASE_DATE].entries.push({taskId:"archived",focus:false});
+      }
+      $("#scenario").value=name;
+      render();
+    }
+    $("#scenario").innerHTML=scenarios.map(([value,label])=>`<option value="${value}">${label}</option>`).join("");
+    $("#scenario").addEventListener("change",event=>resetScenario(event.target.value));
+    $("#reset").addEventListener("click",()=>resetScenario());
+    $("#theme").addEventListener("change",event=>{
+      if (event.target.value==="system") delete document.documentElement.dataset.theme;
+      else document.documentElement.dataset.theme=event.target.value;
+    });
+    $("#width").addEventListener("change",event=>{$("#viewport").className=event.target.value==="wide"?"":event.target.value;});
+    document.addEventListener("keydown",event=>{
+      if ((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==="s") {
+        event.preventDefault();
+        if ($("#confirm").open) return;
+        if ($("#editor").open) $("#editor-form")?.requestSubmit();
+        else if (state.screen==="planner") $("#plan-form")?.requestSubmit();
+        else if (state.screen==="settings") $("#settings-form")?.requestSubmit();
+      } else if ((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==="n"&&!$("#editor").open&&!$("#confirm").open) {
+        event.preventDefault();
+        if ($("#capture-title")) focus("#capture-title");
+        else guardNavigation(()=>{state.screen="today";render("#capture-title");});
+      } else if ((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==="f"&&!$("#editor").open&&!$("#confirm").open) {
+        const search=$("#picker-search")||$("#list-search");
+        if (search) {event.preventDefault();search.focus();}
+      }
+      if (event.key==="Enter"&&event.isComposing&&event.target.id==="capture-title") event.preventDefault();
+    });
+    resetScenario();
+  </script>
+</body>
+</html>

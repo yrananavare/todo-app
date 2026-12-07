@@ -58,6 +58,8 @@ pub(crate) fn mutate<T: serde::Serialize>(
                 )
                 .map_err(AppError::sql)?;
             }
+            #[cfg(test)]
+            crate::m3_tests::crash_at("after_domain");
             let ack = MutationAck {
                 operation_id: id.into(),
                 request_epoch: epoch.into(),
@@ -68,9 +70,15 @@ pub(crate) fn mutate<T: serde::Serialize>(
                 recovery_copy_id: None,
             };
             database::insert_receipt(conn, kind, epoch, id, &hash, &ack)?;
+            #[cfg(test)]
+            crate::m3_tests::crash_at("before_receipt_commit");
             Ok(ack)
         })
     })();
+    #[cfg(test)]
+    if result.is_ok() {
+        crate::m3_tests::crash_at("after_mutation_commit");
+    }
     if result.is_err() {
         store.invalidate();
     }
@@ -88,7 +96,7 @@ pub(crate) fn mutate<T: serde::Serialize>(
     }
     result
 }
-fn task_mut<'a>(
+pub(crate) fn task_mut<'a>(
     data: &'a mut Dataset,
     id: &str,
     revision: i64,
@@ -108,7 +116,17 @@ fn task_mut<'a>(
     }
     Ok(t)
 }
-fn finish_task(t: &mut TaskDetail, before: TaskDetail) -> Result<Effect, AppError> {
+pub(crate) fn finish_task(t: &mut TaskDetail, before: TaskDetail) -> Result<Effect, AppError> {
+    if (t.status != before.status
+        && (t.status == Status::InProgress
+            || t.status == Status::Done
+            || before.status == Status::Done))
+        || t.subtasks
+            .iter()
+            .any(|s| s.completed && before.subtasks.iter().any(|b| b.id == s.id && !b.completed))
+    {
+        t.last_progress_at = timestamp();
+    }
     let changed = *t != before;
     if changed {
         t.revision = checked_next(t.revision, "REVISION_EXHAUSTED")?;
@@ -120,7 +138,7 @@ fn finish_task(t: &mut TaskDetail, before: TaskDetail) -> Result<Effect, AppErro
         changed,
     })
 }
-fn completion(
+pub(crate) fn completion(
     e: &mut EditableTask,
     old: &TaskDetail,
     complete: bool,
@@ -141,6 +159,65 @@ fn completion(
         }
     }
     Ok(())
+}
+pub(crate) fn apply_update(data: &mut Dataset, r: &UpdateRequest) -> Result<Effect, AppError> {
+    if r.task
+        .project_id
+        .as_ref()
+        .is_some_and(|id| !data.projects.iter().any(|e| &e.id == id))
+        || r.task
+            .tag_ids
+            .iter()
+            .any(|id| !data.tags.iter().any(|e| &e.id == id))
+    {
+        return Err(AppError::new("REFERENCE_MISSING"));
+    }
+    task_mut(data, &r.id, r.expected_revision, false)?;
+    let plans = crate::planning::mode_consequences(
+        data,
+        &r.id,
+        &r.task.work_mode,
+        r.confirm_stop_work,
+        r.confirm_unplan,
+        r.plan_guard.as_ref(),
+    )?;
+    let t = task_mut(data, &r.id, r.expected_revision, false)?;
+    let before = t.clone();
+    let mut edit = r.task.clone();
+    edit.normalize()?;
+    if edit.work_mode == WorkMode::Someday
+        && before.work_mode != WorkMode::Someday
+        && before.status == Status::InProgress
+    {
+        edit.status = Status::Todo;
+    }
+    if edit.work_mode == WorkMode::Someday && edit.status == Status::InProgress {
+        return Err(AppError::new("WORK_MODE_CONFIRMATION_REQUIRED"));
+    }
+    completion(
+        &mut edit,
+        t,
+        r.complete_remaining_subtasks,
+        r.reopen_for_checklist,
+    )?;
+    t.set_editable(edit);
+    if t.status != before.status {
+        t.completed_at = if t.status == Status::Done {
+            Some(timestamp())
+        } else {
+            None
+        };
+    }
+    let effect = finish_task(t, before)?;
+    if plans.is_empty() {
+        return Ok(effect);
+    }
+    Ok(Effect::TaskPlan {
+        task_id: t.id.clone(),
+        revision: t.revision,
+        changed: true,
+        plans,
+    })
 }
 impl Storage {
     pub fn catalog(&mut self) -> Result<CatalogResponse, AppError> {
@@ -163,7 +240,7 @@ impl Storage {
             .cloned()
             .ok_or_else(|| AppError::new("TASK_NOT_FOUND"))?;
         Ok(DetailResponse {
-            task,
+            task: TaskView::of(&task, &data),
             epoch,
             generation,
             catalog: catalog(&data),
@@ -209,36 +286,7 @@ impl Storage {
                 if generation != r.expected_catalog_generation {
                     return Err(AppError::new("CATALOG_CHANGED"));
                 }
-                if r.task
-                    .project_id
-                    .as_ref()
-                    .is_some_and(|id| !data.projects.iter().any(|e| &e.id == id))
-                    || r.task
-                        .tag_ids
-                        .iter()
-                        .any(|id| !data.tags.iter().any(|e| &e.id == id))
-                {
-                    return Err(AppError::new("REFERENCE_MISSING"));
-                }
-                let t = task_mut(data, &r.id, r.expected_revision, false)?;
-                let before = t.clone();
-                let mut edit = r.task.clone();
-                completion(
-                    &mut edit,
-                    t,
-                    r.complete_remaining_subtasks,
-                    r.reopen_for_checklist,
-                )?;
-                let new_status = edit.status.clone();
-                t.set_editable(edit);
-                if new_status != before.status {
-                    t.completed_at = if new_status == Status::Done {
-                        Some(timestamp())
-                    } else {
-                        None
-                    };
-                }
-                finish_task(t, before)
+                apply_update(data, &r)
             },
         )
     }
@@ -252,6 +300,9 @@ impl Storage {
             |data, _, _| {
                 let t = task_mut(data, &r.id, r.expected_revision, false)?;
                 let before = t.clone();
+                if t.work_mode == WorkMode::Someday && r.status == Status::InProgress {
+                    return Err(AppError::new("WORK_MODE_CONFIRMATION_REQUIRED"));
+                }
                 let mut edit = t.editable();
                 edit.status = r.status.clone();
                 completion(&mut edit, t, r.complete_remaining_subtasks, false)?;
@@ -263,6 +314,7 @@ impl Storage {
                         None
                     };
                 }
+
                 finish_task(t, before)
             },
         )

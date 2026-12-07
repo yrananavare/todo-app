@@ -23,6 +23,18 @@ fn main() {
             "get_operation_status",
             "list_recovery_copies",
             "preview_recovery_copy",
+            "preview_day_plan",
+            "get_day_plan",
+            "get_planning_overview",
+            "save_day_plan",
+            "set_task_work_mode",
+            "mark_task_progress",
+            "save_planning_settings",
+            "start_review",
+            "get_review",
+            "advance_review",
+            "apply_review_action",
+            "finish_review",
         ]),
     ))
     .expect("Cue build configuration is invalid");

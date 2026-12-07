@@ -1,0 +1,248 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:cue:backup:v2",
+  "title": "Cue portable backup v2 - Milestone 3",
+  "description": "Structural contract for the implemented M3 portable format. Structural validation is necessary but not sufficient: enforce strict duplicate-key parsing, canonical Unicode, actual Gregorian dates, valid timestamps, graph identity/reference/assignment invariants, and the 25 MiB/depth-32 limits described in milestone-3-design.md.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["format", "formatVersion", "exportedAt", "source", "data"],
+  "properties": {
+    "format": { "const": "cue.backup" },
+    "formatVersion": { "const": 2 },
+    "exportedAt": { "$ref": "#/$defs/timestamp" },
+    "source": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["appVersion", "schemaVersion"],
+      "properties": {
+        "appVersion": { "type": "string" },
+        "schemaVersion": { "$ref": "#/$defs/counter" }
+      }
+    },
+    "data": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["projects", "tags", "tasks", "dayPlans", "planningSettings"],
+      "properties": {
+        "projects": { "type": "array", "items": { "$ref": "#/$defs/project" } },
+        "tags": { "type": "array", "items": { "$ref": "#/$defs/tag" } },
+        "tasks": { "type": "array", "items": { "$ref": "#/$defs/task" } },
+        "dayPlans": { "type": "array", "items": { "$ref": "#/$defs/dayPlan" } },
+        "planningSettings": { "$ref": "#/$defs/planningSettings" }
+      }
+    }
+  },
+  "$defs": {
+    "uuid": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+    },
+    "counter": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+    "date": {
+      "type": "string",
+      "format": "date",
+      "pattern": "^(?!0000)[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$"
+    },
+    "timestamp": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^(?!0000)[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]\\.[0-9]{3}Z$"
+    },
+    "nullableDate": { "anyOf": [{ "$ref": "#/$defs/date" }, { "type": "null" }] },
+    "nullableTime": { "anyOf": [{ "$ref": "#/$defs/timestamp" }, { "type": "null" }] },
+    "title": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 240,
+      "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]+$"
+    },
+    "notes": {
+      "type": "string",
+      "maxLength": 10000,
+      "pattern": "^[^\\u0000-\\u0008\\u000b-\\u001f\\u007f-\\u009f]*$"
+    },
+    "reason": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1000,
+      "pattern": "^[^\\u0000-\\u0008\\u000b-\\u001f\\u007f-\\u009f]+$"
+    },
+    "project": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "name", "createdAt", "updatedAt", "revision"],
+      "properties": {
+        "id": { "$ref": "#/$defs/uuid" },
+        "name": { "allOf": [{ "$ref": "#/$defs/title" }, { "maxLength": 80 }] },
+        "createdAt": { "$ref": "#/$defs/timestamp" },
+        "updatedAt": { "$ref": "#/$defs/timestamp" },
+        "revision": { "$ref": "#/$defs/counter" }
+      }
+    },
+    "tag": {
+      "allOf": [
+        { "$ref": "#/$defs/project" },
+        { "properties": { "name": { "maxLength": 40 } } }
+      ]
+    },
+    "subtask": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "title", "completed"],
+      "properties": {
+        "id": { "$ref": "#/$defs/uuid" },
+        "title": { "$ref": "#/$defs/title" },
+        "completed": { "type": "boolean" }
+      }
+    },
+    "task": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id", "captureOrder", "title", "notes", "status", "importance",
+        "dueOn", "projectId", "tagIds", "subtasks", "createdAt", "updatedAt",
+        "completedAt", "archivedAt", "trashedAt", "revision", "workMode",
+        "waitingReason", "followUpOn", "estimateMinutes", "lastProgressAt", "lastReviewedAt"
+      ],
+      "properties": {
+        "id": { "$ref": "#/$defs/uuid" },
+        "captureOrder": { "$ref": "#/$defs/counter" },
+        "title": { "$ref": "#/$defs/title" },
+        "notes": { "$ref": "#/$defs/notes" },
+        "status": { "enum": ["todo", "in_progress", "done"] },
+        "importance": { "enum": ["none", "low", "medium", "high"] },
+        "dueOn": { "$ref": "#/$defs/nullableDate" },
+        "projectId": { "anyOf": [{ "$ref": "#/$defs/uuid" }, { "type": "null" }] },
+        "tagIds": { "type": "array", "items": { "$ref": "#/$defs/uuid" }, "uniqueItems": true },
+        "subtasks": { "type": "array", "items": { "$ref": "#/$defs/subtask" } },
+        "createdAt": { "$ref": "#/$defs/timestamp" },
+        "updatedAt": { "$ref": "#/$defs/timestamp" },
+        "completedAt": { "$ref": "#/$defs/nullableTime" },
+        "archivedAt": { "$ref": "#/$defs/nullableTime" },
+        "trashedAt": { "$ref": "#/$defs/nullableTime" },
+        "revision": { "$ref": "#/$defs/counter" },
+        "workMode": { "enum": ["active", "waiting", "someday"] },
+        "waitingReason": { "anyOf": [{ "$ref": "#/$defs/reason" }, { "type": "null" }] },
+        "followUpOn": { "$ref": "#/$defs/nullableDate" },
+        "estimateMinutes": { "anyOf": [{ "type": "integer", "minimum": 1, "maximum": 1440 }, { "type": "null" }] },
+        "lastProgressAt": { "$ref": "#/$defs/timestamp" },
+        "lastReviewedAt": { "$ref": "#/$defs/nullableTime" }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "status": { "const": "done" } } },
+          "then": {
+            "properties": {
+              "completedAt": { "$ref": "#/$defs/timestamp" },
+              "subtasks": { "items": { "properties": { "completed": { "const": true } } } }
+            }
+          },
+          "else": { "properties": { "completedAt": { "type": "null" } } }
+        },
+        {
+          "if": { "properties": { "workMode": { "const": "waiting" } } },
+          "then": { "properties": { "waitingReason": { "$ref": "#/$defs/reason" } } },
+          "else": {
+            "properties": {
+              "waitingReason": { "type": "null" },
+              "followUpOn": { "type": "null" }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "workMode": { "const": "someday" } } },
+          "then": { "properties": { "status": { "enum": ["todo", "done"] } } }
+        }
+      ]
+    },
+    "planEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["taskId", "focus"],
+      "properties": {
+        "taskId": { "$ref": "#/$defs/uuid" },
+        "focus": { "type": "boolean" }
+      }
+    },
+    "dayPlan": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["date", "budgetMinutes", "entries", "createdAt", "updatedAt", "revision"],
+      "properties": {
+        "date": { "$ref": "#/$defs/date" },
+        "budgetMinutes": { "anyOf": [{ "type": "integer", "minimum": 0, "maximum": 1440 }, { "type": "null" }] },
+        "entries": { "type": "array", "items": { "$ref": "#/$defs/planEntry" } },
+        "createdAt": { "$ref": "#/$defs/timestamp" },
+        "updatedAt": { "$ref": "#/$defs/timestamp" },
+        "revision": { "$ref": "#/$defs/counter" }
+      }
+    },
+    "planningSettings": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["focusTarget", "wipLimit", "staleAfterDays", "revision", "updatedAt"],
+      "properties": {
+        "focusTarget": { "type": "integer", "minimum": 1, "maximum": 99, "default": 3 },
+        "wipLimit": { "anyOf": [{ "type": "integer", "minimum": 1, "maximum": 99 }, { "type": "null" }], "default": 3 },
+        "staleAfterDays": { "type": "integer", "minimum": 0, "maximum": 3650, "default": 7 },
+        "revision": { "$ref": "#/$defs/counter" },
+        "updatedAt": { "$ref": "#/$defs/timestamp" }
+      }
+    }
+  },
+  "examples": [
+    {
+      "format": "cue.backup",
+      "formatVersion": 2,
+      "exportedAt": "2026-12-07T09:00:00.000Z",
+      "source": { "appVersion": "milestone-3-design", "schemaVersion": 3 },
+      "data": {
+        "projects": [],
+        "tags": [],
+        "tasks": [
+          {
+            "id": "11111111-1111-4111-8111-111111111111",
+            "captureOrder": 1,
+            "title": "Draft the launch checklist",
+            "notes": "",
+            "status": "todo",
+            "importance": "high",
+            "dueOn": "2026-12-09",
+            "projectId": null,
+            "tagIds": [],
+            "subtasks": [],
+            "createdAt": "2026-12-07T08:00:00.000Z",
+            "updatedAt": "2026-12-07T08:00:00.000Z",
+            "completedAt": null,
+            "archivedAt": null,
+            "trashedAt": null,
+            "revision": 1,
+            "workMode": "active",
+            "waitingReason": null,
+            "followUpOn": null,
+            "estimateMinutes": 45,
+            "lastProgressAt": "2026-12-07T08:00:00.000Z",
+            "lastReviewedAt": null
+          }
+        ],
+        "dayPlans": [
+          {
+            "date": "2026-12-07",
+            "budgetMinutes": 120,
+            "entries": [{ "taskId": "11111111-1111-4111-8111-111111111111", "focus": true }],
+            "createdAt": "2026-12-07T08:30:00.000Z",
+            "updatedAt": "2026-12-07T08:30:00.000Z",
+            "revision": 1
+          }
+        ],
+        "planningSettings": {
+          "focusTarget": 3,
+          "wipLimit": 3,
+          "staleAfterDays": 7,
+          "revision": 1,
+          "updatedAt": "2026-12-07T08:00:00.000Z"
+        }
+      }
+    }
+  ]
+}

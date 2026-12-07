@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-mark-task-progress"
+description = "Enables the mark_task_progress command without any pre-configured scope."
+commands.allow = ["mark_task_progress"]
+
+[[permission]]
+identifier = "deny-mark-task-progress"
+description = "Denies the mark_task_progress command without any pre-configured scope."
+commands.deny = ["mark_task_progress"]
