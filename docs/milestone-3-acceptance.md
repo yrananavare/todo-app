@@ -44,17 +44,15 @@ was changed for testing.
 
 | Check | Observed result |
 |---|---|
-| `npm.cmd test -- --reporter=dot --maxWorkers=2` | 10 files, 158 tests passed before the final IPC-example regression was added. One React `act` warning appeared in the existing close-guard test; no failed test. |
-| `npm.cmd test -- src\lib\m2.test.ts --reporter=dot --maxWorkers=2` | 18 passed, including the additional contract-example regression. It first failed on stale M2 sample shapes, then passed after the examples were corrected. Runtime behavior did not need changing. |
-| `npm.cmd test -- scripts\native-acceptance.test.mjs scripts\build-acceptance.test.mjs --reporter=dot --maxWorkers=2` | 24 passed after making the default build M3 and refusing the historical M2 build identity. Included in the earlier full-suite total, not 24 extra tests. |
-| `npm.cmd run typecheck`; `npm.cmd run build` | Passed. Typecheck was repeated after the contract-example change; production build also ran inside both native builds. |
-| `cargo test --manifest-path src-tauri\Cargo.toml` | 78 passed, 1 explicitly ignored standalone optimized profiling test; no failures. Includes file-backed migration, atomicity and subprocess crash cases. |
-| `cargo test --manifest-path src-tauri\Cargo.toml --lib backup::tests::ipc_examples_use_actual_flat_request_and_response_types -- --exact` | Passed after extending the example check to the native task-view serialization with plan projections. |
-| `cargo fmt --manifest-path src-tauri\Cargo.toml --check` | Passed, including the final test-only change. |
-| `cargo clippy --manifest-path src-tauri\Cargo.toml --all-targets -- -D warnings` | Passed for the integrated runtime. |
-| Structural v2 validation | Both real 10,000-task final/reopened exports passed AJV draft-2020-12 validation with `ajv-formats`. Temporary `npm exec` tooling was used because Python was unavailable; project dependencies were unchanged. Native graph validation remains authoritative beyond structural schema checks. |
-| `npm.cmd run native:m3-test-build` | Optimized, bundled, isolated M3 executable produced. |
-| `npm.cmd run native:build` | Optimized normal-use executable produced, product `Cue`; **not launched**. No normal-use migration was performed. |
+| `npm.cmd test -- --reporter=dot --maxWorkers=2` | 10 files, 164 tests passed, including the IPC-example regression and post-review UI/adapter regressions (invalid raw estimate text/dirty guard, v1 Someday+In progress merge preview & conflict actions, clean-planner auto-reload, unavailable focus guard, review follow-up validation, Data management `aria-current`). One React `act` warning appeared in the existing close-guard test; no failed test. |
+| `npm.cmd test -- scripts\native-acceptance.test.mjs scripts\build-acceptance.test.mjs --reporter=dot --maxWorkers=2` | 24 passed after making the default build M3 and refusing the historical M2 build identity. Included in the full-suite total, not 24 extra tests. |
+| `npm.cmd run typecheck`; `npm.cmd run build` | Passed after all review fixes; production build also ran inside both native builds. |
+| `cargo test --manifest-path src-tauri\Cargo.toml` | 80 passed, 1 explicitly ignored standalone optimized profiling test; no failures. Includes file-backed migration, atomicity, subprocess crash, review ordering, Someday+Done status preservation, historical follow-up scoping, and v2 merge accounting cases. |
+| `cargo fmt --manifest-path src-tauri\Cargo.toml --check` | Passed. |
+| `cargo clippy --manifest-path src-tauri\Cargo.toml --all-targets -- -D warnings` | Passed with zero warnings. |
+| Structural v2 validation | Run-4 final/reopened 10,000-task exports passed AJV draft-2020-12 validation with `ajv-formats` using temporary `npm exec` tooling; project dependencies were unchanged. Native graph validation remains authoritative beyond structural schema checks. |
+| `npm.cmd run native:m3-test-build` | Optimized, bundled, isolated M3 executable rebuilt after review fixes. |
+| `npm.cmd run native:build` | Optimized normal-use executable rebuilt after review fixes, product `Cue`; **not launched**. No normal-use migration was performed. |
 
 The normal-use executable is `src-tauri\target\release\cue.exe`. Close an
 older same-identity Cue before deliberately launching it; otherwise the
@@ -75,8 +73,8 @@ The [M3 file-backed suite](../src-tauri/src/m3_tests.rs) includes:
 |---|---|
 | Plans/capacity/paging | `virtual_plan_empty_save_noop_retry_and_restart_keep_exact_identity`; `capacity_sections_wip_and_filters_use_whole_snapshot_not_loaded_rows`; `moves_require_complete_guarded_vectors_and_commit_once_or_not_at_all`; `complete_1001_entry_plan_and_queries_page_without_omitting_hidden_reservations` |
 | Modes/lifecycle/bounds | `waiting_and_someday_consequences_are_independent_and_atomic`; `archived_and_trash_reservations_survive_lifecycle_until_explicitly_removed`; `new_field_bounds_and_strict_requests_reject_without_partial_writes` |
-| Reviews | `stale_boundaries_review_keep_changed_marks_and_finish_counts_are_durable`; `review_action_and_checkpoint_roll_back_together_and_strict_defer_decodes`; `missing_project_actions_cover_empty_completed_waiting_someday_and_archived` |
-| Portability | `portable_v2_roundtrip_and_v1_merge_presence_preserve_m3_content`; `merge_resolves_date_plans_cross_date_assignments_settings_and_someday_explicitly`; `invalid_portable_graph_keys_assignments_and_modes_fail_the_entire_file` |
+| Reviews | `stale_boundaries_review_keep_changed_marks_and_finish_counts_are_durable`; `review_action_and_checkpoint_roll_back_together_and_strict_defer_decodes`; `missing_project_actions_cover_empty_completed_waiting_someday_and_archived`; `review_candidate_order_puts_dated_before_undated_and_preserves_plan_positions_and_project_names` |
+| Portability | `portable_v2_roundtrip_and_v1_merge_presence_preserve_m3_content`; `merge_resolves_date_plans_cross_date_assignments_settings_and_someday_explicitly`; `invalid_portable_graph_keys_assignments_and_modes_fail_the_entire_file`; `someday_done_and_historical_followups_and_v2_merge_accounting_are_exact` |
 | Upgrade/crash safety | `v2_migration_preserves_high_water_epoch_and_byte_exact_legacy_receipts`; `plan_and_migration_crashes_leave_original_or_complete_committed_graphs` |
 
 Inherited [backup tests](../src-tauri/src/backup/tests.rs) and
@@ -200,23 +198,25 @@ Evidence is preserved outside Git under this implementation session:
 
 ```text
 %USERPROFILE%\.copilot\session-state\5adde3af-893c-4cf3-9887-e43749cb40a2\files\
-  native-m3-run-4\native-m3-acceptance.json
-  native-m3-reopen-4\native-m3-acceptance.json
+  native-m3-run-5\native-m3-acceptance.json
+  native-m3-reopen-6\native-m3-acceptance.json
+  native-m3-reopen-5\native-m3-acceptance.json  (rebuilt exe reopening preserved run-4)
+  native-m3-run-4\native-m3-acceptance.json     (prior baseline run + preserved profile)
 ```
 
 | Property | Recorded value |
 |---|---|
 | Platform | Windows `10.0.26200`, executable/host ARM64, Cobalt 100, approximately 64 GiB RAM. `baselineMatchesX64=false`. |
 | Build | Optimized bundled `src-tauri\target\acceptance-m3\release\cue.exe`; no Vite server required. |
-| Executable SHA-256 | `69f3b9a6dc1754409d66c6069c755f1b4b6711019ee4585f801ea2992f8264c6` |
+| Executable SHA-256 | `362b64f7aa60b9bf8e20e32084b54dbd45458981cf50eba45a0de943e6dcffc5` (run 5 / reopens 5-6; prior run 4 was `69f3b9a6dc1754409d66c6069c755f1b4b6711019ee4585f801ea2992f8264c6`) |
 | Fixture | 10,000 tasks, 100 plans, mixed modes/lifecycle, bounded notes, two tags/checklist children per task; 11,113,565 serialized bytes. |
 | Large plan | 1,001 reservations; the real UI displayed the first 100 and saved budget 301 without losing any off-page assignment/focus/order. |
-| Final portable graph SHA-256 | `5e81520d24ee287dd4ef7717b597d2bafead60b222bae6c7a4e0e0c8b8bdc985` |
+| Final portable graph SHA-256 | `a0845a2ec035d2289468fe6205874367003c094681898276f78f62a0f376da33` (run 5 / reopen 6); rebuilt binary also verified run 4's preserved graph `5e81520d24ee287dd4ef7717b597d2bafead60b222bae6c7a4e0e0c8b8bdc985` in reopen 5. |
 | Separate reopen | Same 10,000-task complete graph hash. This is canonical portable `data` equality, not a claim that database bytes never change. |
-| Review restart | Earlier in run 4, acknowledged weekly checkpoint and full portable graph survived a clean native restart. Later Replace intentionally cleared local review runs, so the final checkpoint field is null. |
+| Review restart | Earlier in run 5 (and run 4), acknowledged weekly checkpoint and full portable graph survived a clean native restart. Later Replace intentionally cleared local review runs, so the final checkpoint field is null. |
 | Isolation/cleanup | Only the owned M3 profile was used. Port 9433 was loopback/process-local, apps closed afterward, and no listener remained. Normal-use/M1/M2 profiles were not opened as test inputs. |
 
-Run 4 records successful migration/content/order/high-water/receipt checks;
+Run 5 (and prior run 4) records successful migration/content/order/high-water/receipt checks;
 full-day capacity/unknown estimates/WIP; moves/carryovers/date independence;
 lifecycle reservations; Someday consent; weekly next actions/staleness; native
 planner/settings/Waiting/review controls; restart; v1 Merge preservation;
@@ -254,11 +254,11 @@ generation change. Neither was a partial committed mutation.
 
 ### Supplemental timings, not the acceptance baseline
 
-| Measurement | Observed |
+| Measurement | Observed (run 5) |
 |---|---|
-| Replace 10,000 tasks, including recovery verification/replay/receipt reads | 2,490.54 ms |
-| Export 10,000 tasks, including real Save dialog automation | 2,652.94 ms |
-| Planning overview IPC at 10,000 tasks/1,001 reservations, p95 | 119.19 ms |
+| Replace 10,000 tasks, including recovery verification/replay/receipt reads | 2,583.54 ms |
+| Export 10,000 tasks, including real Save dialog automation | 2,808.73 ms |
+| Planning overview IPC at 10,000 tasks/1,001 reservations, p95 | 119.10 ms |
 
 The IPC measurement retains 100 raw samples after five warmups. It includes
 CDP/native IPC/serialization but **excludes trusted input and usable render**.

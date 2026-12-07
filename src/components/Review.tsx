@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from "react";
+import { validDate } from "../lib/m2";
 import { dailySteps, m3Api, weeklySteps, type Candidate, type PlanningSnapshot, type ReviewAction, type ReviewKind, type ReviewPage } from "../lib/m3";
 import { messages, safeError, type AppError } from "../lib/tasks";
 import { Planner, PlanningSummary, TaskFacts, type M3Props } from "./Planning";
 export type ReviewEditing = { candidate: Candidate; page: ReviewPage };
-export function Review(p: M3Props & { kind: ReviewKind; date: string; onClarify: (value: ReviewEditing) => void; onCapture: () => void; onPause: () => void }) {
+export function Review(p: M3Props & { kind: ReviewKind; date: string; onClarify: (value: ReviewEditing) => void; onCapture: () => void; onPause: () => void; onOpenProject?: (projectId: string) => void }) {
   const [snapshot, setSnapshot] = useState<PlanningSnapshot | null>(null);
   const [page, setPage] = useState<ReviewPage | null>(null);
   const [busy, setBusy] = useState(false);
@@ -13,6 +14,7 @@ export function Review(p: M3Props & { kind: ReviewKind; date: string; onClarify:
   const [submitted, setSubmitted] = useState("");
   const [planner, setPlanner] = useState<{ candidate: Candidate | null } | null>(null);
   const [follow, setFollow] = useState<Record<string, string>>({});
+  const [followError, setFollowError] = useState<Record<string, string>>({});
   const [message, setMessage] = useState("");
   const serial = useRef(0);
   const ref = useRef({ page, submitted }); ref.current = { page, submitted };
@@ -42,9 +44,19 @@ export function Review(p: M3Props & { kind: ReviewKind; date: string; onClarify:
   });
   useEffect(() => { if (!planner) p.onDirty(followDirty); }, [followDirty, planner]);
   useEffect(() => {
-    const update = () => { if (!p.frozen && !busy && !planner && !followDirty && p.active !== false && document.visibilityState === "visible") void load(); };
-    const timer = window.setInterval(update, 60000); window.addEventListener("focus", update); document.addEventListener("visibilitychange", update);
-    return () => { window.clearInterval(timer); window.removeEventListener("focus", update); document.removeEventListener("visibilitychange", update); };
+    const update = (timerOnly: boolean) => {
+      if (p.frozen || busy || planner || followDirty || p.active === false || document.visibilityState !== "visible") return;
+      const now = new Date();
+      const local = `${String(now.getFullYear()).padStart(4, "0")}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+      const dateChanged = !!ref.current.page && local !== ref.current.page.localDate;
+      if (timerOnly && !dateChanged) return;
+      if (!dateChanged && (ref.current.page?.candidates.length ?? 0) > 100) return;
+      void load();
+    };
+    const onTimer = () => update(true);
+    const onFocus = () => update(false);
+    const timer = window.setInterval(onTimer, 60000); window.addEventListener("focus", onFocus); document.addEventListener("visibilitychange", onFocus);
+    return () => { window.clearInterval(timer); window.removeEventListener("focus", onFocus); document.removeEventListener("visibilitychange", onFocus); };
   }, [p.frozen, busy, planner, followDirty, p.active]);
   const start = () => {
     if (!snapshot || followDirty) return;
@@ -81,7 +93,8 @@ export function Review(p: M3Props & { kind: ReviewKind; date: string; onClarify:
     else commit();
   };
   if (planner && page) return <Planner {...p} date={page.run.anchorOn} initialTaskId={planner.candidate?.entityId} onCancel={() => { setPlanner(null); p.onDirty(false); void load(); }}
-    submitPlan={planner.candidate ? (change, source, done) => act(planner.candidate!, { kind: "plan", change }, () => { setPlanner(null); p.onDirty(false); done(); void load(); }, source) : undefined} />;
+    submitPlan={planner.candidate ? (change, source) => act(planner.candidate!, { kind: "plan", change }, () => { setPlanner(null); p.onDirty(false); setMessage("Plan saved and review candidate acknowledged."); void load(); }, source) : undefined} />;
+  const finishStep = !!page && p.kind === "daily" && page.step === 3;
   return <section aria-label={`${p.kind} review`} aria-busy={busy}><h2>{p.kind === "daily" ? "Daily review" : "Weekly review"}</h2>
     <p>Each selected action saves immediately. Closing pauses this local checkpoint; cancelling later does not undo earlier saved actions.</p>
     <p role="status">{message}</p>
@@ -96,24 +109,30 @@ export function Review(p: M3Props & { kind: ReviewKind; date: string; onClarify:
         <button disabled={disabled || followDirty} onClick={start}>Start fresh</button></div>
       {followDirty && <p className="notice warning">Not saved: finish or cancel the follow-up draft before changing steps, applying another action, or finishing the review.</p>}
       <nav className="review-steps" aria-label="Review steps">{steps.map((label, step) => <button key={label} disabled={disabled || followDirty}
-        aria-current={page.step === step ? "step" : undefined} onClick={() => p.onMutation({ command: "advance_review", request: {
-          context: { operationId: crypto.randomUUID(), requestEpoch: page.epoch }, expectedGeneration: page.generation, runId: page.run.id,
-          expectedRevision: page.run.revision, step,
-        } }, () => { setQuery(""); setSubmitted(""); void load(); })}>
+        aria-current={page.step === step ? "step" : undefined} onClick={() => {
+          if (page.step === step) return;
+          p.onMutation({ command: "advance_review", request: {
+            context: { operationId: crypto.randomUUID(), requestEpoch: page.epoch }, expectedGeneration: page.generation, runId: page.run.id,
+            expectedRevision: page.run.revision, step,
+          } }, () => { setQuery(""); setSubmitted(""); void load(); });
+        }}>
         {step + 1}. {label} ({page.steps[step].remaining} remaining / {page.steps[step].total} total)</button>)}</nav>
-      <h3>{steps[page.step]}</h3><p>{page.counts.total} current candidates; {page.counts.reviewed} reviewed; {page.counts.remaining} remaining before search.</p>
+      <h3>{steps[page.step]}</h3>
+      {finishStep ? <p>Review the saved plan and remaining items below, then finish when ready.</p> :
+        <p>{page.counts.total} current candidates; {page.counts.reviewed} reviewed; {page.counts.remaining} remaining before search.</p>}
       <p>{page.acknowledgedEntities} distinct entities have an acknowledged action in this run. Changed work can still need review again.</p>
       {page.noLongerAvailable > 0 && <p>{page.noLongerAvailable} previously reviewed entities are no longer available. Their old IDs cannot authorize actions.</p>}
-      <form onSubmit={e => { e.preventDefault(); if (!composing) setSubmitted(query); }}><label htmlFor="review-search">Search this review step</label>
+      {!finishStep && <form onSubmit={e => { e.preventDefault(); if (!composing) setSubmitted(query); }}><label htmlFor="review-search">Search this review step</label>
         <input id="review-search" value={query} disabled={disabled} onChange={e => setQuery(e.target.value)}
           onCompositionStart={() => setComposing(true)} onCompositionEnd={() => setComposing(false)}
           onKeyDown={e => { if (e.key === "Enter" && (composing || e.nativeEvent.isComposing || e.keyCode === 229)) e.preventDefault(); }} /><button disabled={disabled}>Search review</button>
-        <button type="button" disabled={disabled} onClick={() => { setQuery(""); setSubmitted(""); }}>Clear review search</button></form>
-      {page.candidates.length === 0 && <p>{submitted ? "No matches in this step." : "No remaining candidates in this step. Other steps may still need review."}</p>}
+        <button type="button" disabled={disabled} onClick={() => { setQuery(""); setSubmitted(""); }}>Clear review search</button></form>}
+      {!finishStep && page.candidates.length === 0 && <p>{submitted ? "No matches in this step." : "No remaining candidates in this step. Other steps may still need review."}</p>}
       <ul className="task-list">{page.candidates.map(c => <li className="task-row" key={`${c.entityKind}:${c.entityId}`}>
         <h4><bdi>{c.task?.title ?? c.project?.name}</bdi></h4>
         {c.changedSinceReviewed && <p className="warning-text">Changed since reviewed</p>}
         <ul>{c.reasons.map((r, i) => <li key={i}>{r.label}{r.date && ` · ${r.date}`}{r.clockWarning && " · Clock is earlier than the recorded progress date"}</li>)}</ul>
+        {c.project && <p className="task-meta">{c.project.openTasks} open · {c.project.completedTasks} completed · {c.project.actionableTasks} actionable · {c.project.waitingTasks} waiting</p>}
         {c.task && <TaskFacts task={c.task} date={page.localDate} />}
         {c.task && <p>Last progress: {c.task.lastProgressAt}. Last explicitly reviewed: {c.task.lastReviewedAt ?? "Not yet"}.</p>}
         <fieldset className="actions" disabled={followDirty}><legend className="sr-only">Explicit review actions</legend>
@@ -131,13 +150,35 @@ export function Review(p: M3Props & { kind: ReviewKind; date: string; onClarify:
             <button disabled={disabled} onClick={() => setPlanner({ candidate: c })}>Plan deliberately</button>
             {c.task.plannedOn && <button disabled={disabled} onClick={() => act(c, { kind: "defer", choice: "unplan", planGuard: { date: c.task!.plannedOn!, expectedRevision: c.task!.planRevision } })}>Remove from plan</button>}
             {c.task.workMode !== "someday" && <button disabled={disabled} onClick={() => act(c, { kind: "progress" })}>Mark progress</button>}
-          </> : <button disabled={disabled} onClick={p.onCapture}>Capture an action, then explicitly assign its project</button>}
+          </> : <>{p.onOpenProject && c.project && <button disabled={disabled} onClick={() => p.onOpenProject!(c.project!.id)}>Inspect project tasks</button>}
+            <button disabled={disabled} onClick={p.onCapture}>Capture an action, then explicitly assign its project</button></>}
         </fieldset>
-        {c.task?.workMode === "waiting" && <form onSubmit={e => { e.preventDefault(); act(c, { kind: "defer", choice: "follow_up", followUpOn: (follow[c.entityId] ?? c.task!.followUpOn ?? "") || null }, () => {
-          setFollow(old => { const next = { ...old }; delete next[c.entityId]; return next; }); void load();
-        }); }}>
-          <label htmlFor={`follow-${c.entityId}`}>Change follow-up (YYYY-MM-DD, blank clears)</label><input id={`follow-${c.entityId}`} disabled={disabled} value={follow[c.entityId] ?? c.task.followUpOn ?? ""} onChange={e => { p.onEditDraft?.(); setFollow({ ...follow, [c.entityId]: e.target.value }); }} />
-          <button disabled={disabled}>Save follow-up and acknowledge</button><button type="button" disabled={disabled} onClick={() => setFollow(old => { const next = { ...old }; delete next[c.entityId]; return next; })}>Cancel follow-up draft</button></form>}
+        {c.task?.workMode === "waiting" && <form onSubmit={e => {
+          e.preventDefault();
+          const raw = follow[c.entityId] ?? c.task!.followUpOn ?? "";
+          if (raw !== "" && !validDate(raw)) {
+            setFollowError(old => ({ ...old, [c.entityId]: messages.DATE_INVALID }));
+            document.getElementById(`follow-${c.entityId}`)?.focus();
+            return;
+          }
+          setFollowError(old => { const next = { ...old }; delete next[c.entityId]; return next; });
+          act(c, { kind: "defer", choice: "follow_up", followUpOn: raw || null }, () => {
+            setFollow(old => { const next = { ...old }; delete next[c.entityId]; return next; }); void load();
+          });
+        }}>
+          <label htmlFor={`follow-${c.entityId}`}>Change follow-up (YYYY-MM-DD, blank clears)</label>
+          <input id={`follow-${c.entityId}`} inputMode="numeric" placeholder="YYYY-MM-DD" disabled={disabled}
+            aria-invalid={!!followError[c.entityId]} aria-describedby={followError[c.entityId] ? `follow-err-${c.entityId}` : undefined}
+            value={follow[c.entityId] ?? c.task.followUpOn ?? ""} onChange={e => {
+              p.onEditDraft?.();
+              setFollowError(old => { const next = { ...old }; delete next[c.entityId]; return next; });
+              setFollow({ ...follow, [c.entityId]: e.target.value });
+            }} />
+          {followError[c.entityId] && <p id={`follow-err-${c.entityId}`} role="alert" className="field-error">{followError[c.entityId]}</p>}
+          <button disabled={disabled}>Save follow-up and acknowledge</button><button type="button" disabled={disabled} onClick={() => {
+            setFollow(old => { const next = { ...old }; delete next[c.entityId]; return next; });
+            setFollowError(old => { const next = { ...old }; delete next[c.entityId]; return next; });
+          }}>Cancel follow-up draft</button></form>}
       </li>)}</ul>
       {page.nextCursor && <button disabled={disabled} onClick={() => void load(true)}>Load more review candidates</button>}
       {(page.step === 2 && p.kind === "daily" || page.step === 5 && p.kind === "weekly") && <button disabled={disabled || followDirty} onClick={() => setPlanner({ candidate: null })}>Open normal planner</button>}

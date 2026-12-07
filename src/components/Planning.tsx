@@ -33,7 +33,7 @@ export function TaskFacts({ task, date, selectedDate }: { task: TaskSummary; dat
 const labels: Record<Section, string> = { ready: "Ready", waiting: "Waiting", completed: "Completed", unavailable: "Unavailable reservations",
   carryovers: "Carryovers", deadlines: "Deadline attention", followups: "Due follow-ups" };
 export function Today({ date, frozen, generation, onEdit, onPlan }: {
-  date: string; frozen: boolean; generation: number; onEdit: (id: string) => void; onPlan: (date: string) => void;
+  date: string; frozen: boolean; generation: number; onEdit: (id: string) => void; onPlan: (date: string, taskId?: string | null) => void;
 }) {
   const [section, setSection] = useState<Section>("ready");
   const [page, setPage] = useState<Overview | null>(null);
@@ -42,33 +42,50 @@ export function Today({ date, frozen, generation, onEdit, onPlan }: {
   const [submitted, setSubmitted] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [activeDate, setActiveDate] = useState(date);
   const serial = useRef(0);
-  const current = useRef({ page, section, submitted }); current.current = { page, section, submitted };
-  const load = async (append = false) => {
+  const current = useRef({ page, section, submitted, activeDate }); current.current = { page, section, submitted, activeDate };
+  useEffect(() => { setActiveDate(date); }, [date]);
+  const load = async (append = false, targetDate = current.current.activeDate) => {
     const token = ++serial.current; setBusy(true); setError(null);
     const prior = current.current.page;
     try {
-      const next = await m3Api.overview(date, current.current.section, current.current.submitted, emptyFilters, append ? prior?.nextCursor : null);
+      const next = await m3Api.overview(targetDate, current.current.section, current.current.submitted, emptyFilters, append ? prior?.nextCursor : null);
       if (token !== serial.current) return;
+      if (next.localDate !== targetDate) {
+        setActiveDate(next.localDate);
+        void load(false, next.localDate);
+        return;
+      }
       if (append && prior && (next.epoch !== prior.epoch || next.generation !== prior.generation || next.localDate !== prior.localDate ||
-        next.tasks.some(t => prior.tasks.some(p => p.id === t.id)))) { void load(); return; }
+        next.tasks.some(t => prior.tasks.some(p => p.id === t.id)))) { void load(false, targetDate); return; }
       setPage(append && prior ? { ...next, tasks: [...prior.tasks, ...next.tasks] } : next); setBusy(false);
     } catch (e) { if (token === serial.current) { setBusy(false); setError(messages[safeError(e, false).code]); } }
   };
-  useEffect(() => { void load(); return () => { serial.current++; }; }, [date, section, submitted, generation]);
+  useEffect(() => { void load(false, activeDate); return () => { serial.current++; }; }, [activeDate, section, submitted, generation]);
   useEffect(() => {
     if (composing) return;
     const handle = window.setTimeout(() => setSubmitted(query), 150);
     return () => window.clearTimeout(handle);
   }, [query, composing]);
   useEffect(() => {
-    const refresh = () => { if (!frozen && document.visibilityState === "visible") void load(); };
-    const timer = window.setInterval(refresh, 60000); window.addEventListener("focus", refresh); document.addEventListener("visibilitychange", refresh);
-    return () => { window.clearInterval(timer); window.removeEventListener("focus", refresh); document.removeEventListener("visibilitychange", refresh); };
-  }, [frozen, date]);
-  const active = page?.localDate ?? date;
+    const refresh = (timerOnly: boolean) => {
+      if (frozen || document.visibilityState !== "visible") return;
+      const now = new Date();
+      const local = `${String(now.getFullYear()).padStart(4, "0")}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+      const dateChanged = !!current.current.page && local !== current.current.page.localDate;
+      if (timerOnly && !dateChanged) return;
+      if (!dateChanged && (current.current.page?.tasks.length ?? 0) > 100) return;
+      void load(false, current.current.activeDate);
+    };
+    const onTimer = () => refresh(true);
+    const onFocus = () => refresh(false);
+    const timer = window.setInterval(onTimer, 60000); window.addEventListener("focus", onFocus); document.addEventListener("visibilitychange", onFocus);
+    return () => { window.clearInterval(timer); window.removeEventListener("focus", onFocus); document.removeEventListener("visibilitychange", onFocus); };
+  }, [frozen, activeDate]);
+  const active = page?.localDate ?? activeDate;
   return <section aria-label="Today plan" aria-busy={busy}>
-    <div className="list-heading"><h2>Chosen for {date}</h2><button disabled={frozen} onClick={() => onPlan(date)}>Plan day</button></div>
+    <div className="list-heading"><h2>Chosen for {active}</h2><button disabled={frozen} onClick={() => onPlan(active)}>Plan day</button></div>
     {page && <PlanningSummary snapshot={page} />}
     {page && <p>Separate attention lists: {page.attention.carryovers} carryovers, {page.attention.deadlines} deadline items, {page.attention.followups} due follow-ups;
       {" "}{page.attention.distinctTasks} distinct tasks. Categories can overlap each other and chosen work.</p>}
@@ -92,7 +109,11 @@ export function Today({ date, frozen, generation, onEdit, onPlan }: {
       {page.plan.entries.find(e => e.taskId === t.id)?.focus && <strong> Focus pick</strong>}
       {(t.archivedAt || t.trashedAt) && <p>{t.trashedAt ? "In Trash" : "Archived"} · reservation still counts; content is not active work.</p>}
       <TaskFacts task={t} date={active} />
-      {t.plannedOn && <button disabled={frozen} onClick={() => onPlan(t.plannedOn!)}>Inspect or remove from plan</button>}
+      <div className="actions">
+        {t.plannedOn && <button disabled={frozen} onClick={() => onPlan(t.plannedOn!)}>Inspect or remove from plan</button>}
+        {!t.archivedAt && !t.trashedAt && t.status !== "done" && t.plannedOn !== active && (section === "carryovers" || section === "deadlines" || section === "followups") &&
+          <button disabled={frozen} onClick={() => onPlan(active, t.id)}>{t.plannedOn ? "Move to today" : t.workMode === "someday" ? "Activate and plan for today" : "Choose for today"}</button>}
+      </div>
     </li>)}</ul>
     {page?.nextCursor && <button disabled={frozen || busy || !!error} onClick={() => void load(true)}>Load more {labels[section].toLowerCase()}</button>}
   </section>;
@@ -125,11 +146,11 @@ export function Planner(p: M3Props & { date: string; initialTaskId?: string | nu
   const [nativeDate, setNativeDate] = useState("");
   const [dismissedDate, setDismissedDate] = useState("");
   const serial = useRef(0), pickerSerial = useRef(0);
-  const ref = useRef({ base, draft, sources, details, budget, busy, frozen: p.frozen }); ref.current = { base, draft, sources, details, budget, busy: busy || initialBusy, frozen: p.frozen };
   const budgetValue = budget === "" ? null : Number(budget);
   const validBudget = budget === "" || (/^\d+$/.test(budget) && Number.isInteger(budgetValue) && budgetValue! <= 1440);
   const dirty = !!base && !!draft && (budget !== (base.plan.budgetMinutes?.toString() ?? "") ||
     JSON.stringify(draft.entries) !== JSON.stringify(base.plan.entries));
+  const ref = useRef({ base, draft, sources, details, budget, busy, frozen: p.frozen, dirty }); ref.current = { base, draft, sources, details, budget, busy: busy || initialBusy, frozen: p.frozen, dirty };
   const install = async (snap: PlanningSnapshot, preserve = false) => {
     const loaded: Record<string, TaskSummary> = {};
     for (const section of ["ready", "waiting", "completed", "unavailable"] as const) {
@@ -176,7 +197,10 @@ export function Planner(p: M3Props & { date: string; initialTaskId?: string | nu
       if (!state.base || state.frozen || state.busy || document.visibilityState !== "visible") return;
       try {
         const fresh = await m3Api.day(state.base.plan.date); setNativeDate(fresh.localDate);
-        if (fresh.generation !== state.base.generation || fresh.epoch !== state.base.epoch) setLatest(fresh);
+        if (fresh.generation !== state.base.generation || fresh.epoch !== state.base.epoch) {
+          if (!ref.current.dirty) void load();
+          else setLatest(fresh);
+        }
       } catch (e) { setError(messages[safeError(e, false).code]); }
     };
     void check();
@@ -223,14 +247,20 @@ export function Planner(p: M3Props & { date: string; initialTaskId?: string | nu
   const saveRef = useRef(save); saveRef.current = save;
   const cancel = () => {
     if (p.frozen || busy) return;
-    if (dirty) p.confirm("Discard unsaved plan?", "The source and target plans remain unchanged.", "Discard plan draft", () => { p.onDirty(false); p.onCancel(); });
+    if (dirty) p.confirm("Discard unsaved plan?", "The source and target plans remain unchanged.", "Discard plan draft", () => {
+      if (base) {
+        setDraft({ date: base.plan.date, budgetMinutes: base.plan.budgetMinutes, entries: base.plan.entries.map(e => ({ ...e })) });
+        setBudget(base.plan.budgetMinutes?.toString() ?? "");
+      }
+      p.onDirty(false); p.onCancel();
+    });
     else p.onCancel();
   };
   const cancelRef = useRef(cancel); cancelRef.current = cancel;
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       if (p.active === false || e.isComposing || document.querySelector('dialog[open], [role="dialog"]')) return;
-      if (e.ctrlKey && !e.altKey && e.key.toLowerCase() === "s") { e.preventDefault(); saveRef.current(); }
+      if (e.ctrlKey && !e.altKey && !e.metaKey && e.key.toLowerCase() === "s") { e.preventDefault(); saveRef.current(); }
       if (e.key === "Escape") { e.preventDefault(); cancelRef.current(); }
     };
     document.addEventListener("keydown", key); return () => document.removeEventListener("keydown", key);
@@ -293,7 +323,16 @@ export function Planner(p: M3Props & { date: string; initialTaskId?: string | nu
       const ids = [...new Set([...draft.entries.map(e => e.taskId), ...base.plan.entries.map(e => e.taskId)])];
       const newDetails: Record<string, TaskSummary> = {};
       const missing: string[] = [];
+      for (const section of ["ready", "waiting", "completed", "unavailable"] as const) {
+        let cursor: string | null = null;
+        do {
+          const page = await m3Api.overview(fresh.plan.date, section, "", emptyFilters, cursor);
+          if (page.epoch !== fresh.epoch || page.generation !== fresh.generation || page.localDate !== fresh.localDate) throw { code: "STALE_QUERY", diagnosticId: crypto.randomUUID(), writeOutcome: "notApplicable" };
+          page.tasks.forEach(t => { newDetails[t.id] = t; }); cursor = page.nextCursor;
+        } while (cursor);
+      }
       for (const id of ids) {
+        if (newDetails[id]) continue;
         let d;
         try { d = await m2Api.detail(id); }
         catch (e) { if (safeError(e, false).code === "TASK_NOT_FOUND") { missing.push(id); continue; } throw e; }
@@ -322,9 +361,13 @@ export function Planner(p: M3Props & { date: string; initialTaskId?: string | nu
       <button disabled={disabled}>Review date</button></form>
     {dateInput !== date && <p className="notice warning">Date navigation has not been applied. This draft and Save still belong to {date}. Choose Review date to switch deliberately.</p>}
     {nativeDate && base && nativeDate !== base.localDate && dismissedDate !== nativeDate && <div className="notice warning">
-      The day changed. Your unsaved plan is still for {base.plan.date}.
+      The day changed. {dirty ? `Your unsaved plan is still for ${base.plan.date}.` : `You are viewing the plan for ${base.plan.date}.`}
       <button disabled={disabled} onClick={() => setDismissedDate(nativeDate)}>Keep editing {base.plan.date}</button>
-      <button disabled={disabled} onClick={() => p.confirm("Review the new day?", "Discard any unsaved plan choices before changing the date.", "Review new day", () => { setDate(nativeDate); setDateInput(nativeDate); })}>Review {nativeDate}</button>
+      <button disabled={disabled} onClick={() => {
+        const go = () => { setDate(nativeDate); setDateInput(nativeDate); };
+        if (dirty) p.confirm("Review the new day?", "Discard any unsaved plan choices before changing the date.", "Review new day", go);
+        else go();
+      }}>Review {nativeDate}</button>
     </div>}
     {base && base.plan.date < (nativeDate || base.localDate) && <p>Past plan — changes edit recorded intentions, not a time log.</p>}
     {base && <PlanningSummary snapshot={base} />}
@@ -365,7 +408,11 @@ export function Planner(p: M3Props & { date: string; initialTaskId?: string | nu
             {task.workMode === "someday" && <p>Will activate on Save plan.</p>}
             {task.plannedOn && task.plannedOn !== date && <p>Move from {task.plannedOn} to {date}. Both dates save atomically.</p>}
             {(task.archivedAt || task.trashedAt) && <p>Unavailable reservation. Removing its link does not delete the task.</p>}</>}
-          <label><input type="checkbox" checked={entry.focus} disabled={disabled} onChange={e => setDraft({ ...draft, entries: draft.entries.map(v => v.taskId === entry.taskId ? { ...v, focus: e.target.checked } : v) })} />Focus pick</label>
+          {(() => {
+            const cannotFocus = !entry.focus && !!task && (task.status === "done" || !!task.archivedAt || !!task.trashedAt);
+            return <><label><input type="checkbox" checked={entry.focus} disabled={disabled || cannotFocus} onChange={e => setDraft({ ...draft, entries: draft.entries.map(v => v.taskId === entry.taskId ? { ...v, focus: e.target.checked } : v) })} />Focus pick</label>
+              {cannotFocus && <p className="helper">Completed and unavailable reservations can be unfocused, reordered, or removed, not newly focused.</p>}</>;
+          })()}
           <div className="actions">
             <button type="button" disabled={disabled || index === 0} aria-label={`Move plan item ${index + 1} up`} onClick={() => move(-1)}>Move up</button>
             <button type="button" disabled={disabled || index === draft.entries.length - 1} aria-label={`Move plan item ${index + 1} down`} onClick={() => move(1)}>Move down</button>

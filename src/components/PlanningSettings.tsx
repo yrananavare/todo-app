@@ -38,7 +38,7 @@ export function PlanningSettings(p: M3Props & { settings: Settings; epoch: strin
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       if (p.active === false || e.isComposing || document.querySelector('dialog[open], [role="dialog"]')) return;
-      if (e.ctrlKey && e.key.toLowerCase() === "s") { e.preventDefault(); saveRef.current(); }
+      if (e.ctrlKey && !e.altKey && !e.metaKey && e.key.toLowerCase() === "s") { e.preventDefault(); saveRef.current(); }
       if (e.key === "Escape") { e.preventDefault(); cancelRef.current(); }
     };
     document.addEventListener("keydown", key); return () => document.removeEventListener("keydown", key);

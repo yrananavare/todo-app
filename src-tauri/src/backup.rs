@@ -468,6 +468,35 @@ pub fn parse(bytes: &[u8]) -> Result<Backup, AppError> {
             issue(format!("{prefix}/tagIds"));
         }
     }
+    if b.data.planning_settings.validate().is_err() {
+        issue("/data/planningSettings".into());
+    }
+    let task_map: HashMap<_, _> = b.data.tasks.iter().map(|t| (t.id.as_str(), t)).collect();
+    let mut plan_dates = HashSet::new();
+    let mut assigned = HashSet::new();
+    for (i, p) in b.data.day_plans.iter().enumerate() {
+        let prefix = format!("/data/dayPlans/{i}");
+        if !valid_date(&p.date) || !plan_dates.insert(&p.date) {
+            issue(format!("{prefix}/date"));
+        }
+        if !(1..=MAX_SAFE).contains(&p.revision)
+            || !valid_time(&p.created_at)
+            || !valid_time(&p.updated_at)
+            || p.budget_minutes.is_some_and(|n| !(0..=1440).contains(&n))
+        {
+            issue(prefix.clone());
+        }
+        for (j, e) in p.entries.iter().enumerate() {
+            if validate_id(&e.task_id).is_err()
+                || !assigned.insert(e.task_id.as_str())
+                || task_map
+                    .get(e.task_id.as_str())
+                    .is_none_or(|t| t.work_mode == WorkMode::Someday)
+            {
+                issue(format!("{prefix}/entries/{j}"));
+            }
+        }
+    }
     if let Some(pointer) = first_issue {
         let mut error = AppError::pointer("BACKUP_GRAPH_INVALID", pointer);
         error.additional_issues = Some(issue_count - 1);
@@ -1389,7 +1418,15 @@ impl Storage {
             .resolutions
             .plans
             .iter()
-            .filter(|p| matches!(p.choice, crate::portability::PlanChoice::KeepLocal))
+            .filter(|p| {
+                matches!(p.choice, crate::portability::PlanChoice::KeepLocal)
+                    && before
+                        .day_plans
+                        .iter()
+                        .find(|old| old.date == p.date)
+                        .zip(after.day_plans.iter().find(|cur| cur.date == p.date))
+                        .is_some_and(|(old, cur)| crate::portability::same_plan(old, cur))
+            })
             .count();
         planning.plans.unchanged = planning
             .plans
@@ -1543,6 +1580,14 @@ impl Storage {
         if selected.digest != plan.digest {
             return Err(AppError::new("IMPORT_TOKEN_INVALID"));
         }
+        let incoming_someday: HashSet<String> = selected
+            .backup
+            .data
+            .tasks
+            .iter()
+            .filter(|t| t.work_mode == WorkMode::Someday)
+            .map(|t| t.id.clone())
+            .collect();
         if !plan.preview.can_apply {
             return Err(AppError::new("IMPORT_UNRESOLVED"));
         }
@@ -1592,7 +1637,12 @@ impl Storage {
                 if plan.preview.mode == Mode::Merge {
                     let commit_time = timestamp();
                     for t in &mut after.tasks {
-                        if before.tasks.iter().any(|b| b.id == t.id && !semantic(b, t)) {
+                        let existing_changed =
+                            before.tasks.iter().any(|b| b.id == t.id && !semantic(b, t));
+                        let new_activated = !before.tasks.iter().any(|b| b.id == t.id)
+                            && t.work_mode != WorkMode::Someday
+                            && incoming_someday.contains(&t.id);
+                        if existing_changed || new_activated {
                             t.updated_at = commit_time.clone();
                         }
                     }
@@ -1605,18 +1655,18 @@ impl Storage {
                                 e.updated_at = commit_time.clone();
                             }
                         }
-                        for p in &mut after.day_plans {
-                            if before
-                                .day_plans
-                                .iter()
-                                .any(|b| b.date == p.date && !crate::portability::same_plan(b, p))
-                            {
-                                p.updated_at = commit_time.clone();
-                            }
+                    }
+                    for p in &mut after.day_plans {
+                        if before
+                            .day_plans
+                            .iter()
+                            .any(|b| b.date == p.date && !crate::portability::same_plan(b, p))
+                        {
+                            p.updated_at = commit_time.clone();
                         }
-                        if before.planning_settings != after.planning_settings {
-                            after.planning_settings.updated_at = commit_time.clone();
-                        }
+                    }
+                    if before.planning_settings != after.planning_settings {
+                        after.planning_settings.updated_at = commit_time.clone();
                     }
                 }
                 after.validate()?;

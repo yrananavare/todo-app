@@ -550,6 +550,7 @@ fn candidates(
     today: &str,
 ) -> Result<Vec<Candidate>, AppError> {
     let mut out = Vec::new();
+    let index = plan_index(data);
     if run.kind == ReviewKind::Weekly && step == 3 {
         for p in catalog(data)
             .projects
@@ -573,7 +574,6 @@ fn candidates(
             });
         }
     } else {
-        let index = plan_index(data);
         for t in &data.tasks {
             let p = index.get(t.id.as_str()).copied();
             let reasons = task_reasons(data, run, step, t, today, p.map(|(p, _)| p))?;
@@ -593,17 +593,47 @@ fn candidates(
             });
         }
     }
+    let position = |id: &str| index.get(id).map(|(_, pos)| *pos).unwrap_or(usize::MAX);
+    fn primary_date(c: &Candidate) -> Option<&str> {
+        c.reasons
+            .iter()
+            .filter(|r| r.kind != "clock")
+            .filter_map(|r| r.date.as_deref())
+            .min()
+    }
     out.sort_by(|a, b| {
-        let key = |c: &Candidate| {
-            c.reasons
-                .iter()
-                .filter_map(|r| r.date.as_deref())
-                .min()
-                .unwrap_or("")
-                .to_string()
+        let primary = match (&run.kind, step) {
+            (ReviewKind::Weekly, 3) => {
+                let an = a
+                    .project
+                    .as_ref()
+                    .map(|p| name_key(&p.name))
+                    .unwrap_or_default();
+                let bn = b
+                    .project
+                    .as_ref()
+                    .map(|p| name_key(&p.name))
+                    .unwrap_or_default();
+                an.cmp(&bn)
+            }
+            (ReviewKind::Daily, 0) => {
+                let ad = primary_date(a);
+                let bd = primary_date(b);
+                ad.is_none()
+                    .cmp(&bd.is_none())
+                    .then(ad.cmp(&bd))
+                    .then(position(&a.entity_id).cmp(&position(&b.entity_id)))
+            }
+            (ReviewKind::Daily, 2) | (ReviewKind::Weekly, 5) => {
+                position(&a.entity_id).cmp(&position(&b.entity_id))
+            }
+            _ => {
+                let ad = primary_date(a);
+                let bd = primary_date(b);
+                ad.is_none().cmp(&bd.is_none()).then(ad.cmp(&bd))
+            }
         };
-        key(a)
-            .cmp(&key(b))
+        primary
             .then_with(|| {
                 b.task
                     .as_ref()

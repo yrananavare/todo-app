@@ -1249,3 +1249,228 @@ fn plan_and_migration_crashes_leave_original_or_complete_committed_graphs() {
         assert_eq!(s.detail(task).unwrap().task.title, "Edited title");
     }
 }
+
+#[test]
+fn review_candidate_order_puts_dated_before_undated_and_preserves_plan_positions_and_project_names()
+{
+    let (_dir, mut s) = fixture();
+    let undated_wait = capture(&mut s, "Undated waiting");
+    let later_wait = capture(&mut s, "Later waiting");
+    let early_wait = capture(&mut s, "Early waiting");
+    for (t, f) in [
+        (&undated_wait, None),
+        (&later_wait, Some("2026-12-20")),
+        (&early_wait, Some("2026-12-01")),
+    ] {
+        let mut e = t.editable();
+        e.work_mode = WorkMode::Waiting;
+        e.waiting_reason = Some("Blocked".into());
+        e.follow_up_on = f.map(str::to_string);
+        let r = edit(&mut s, t, e);
+        s.update(r).unwrap();
+    }
+    let undated_someday = capture(&mut s, "Undated someday");
+    let dated_someday = capture(&mut s, "Dated someday");
+    for (t, due) in [
+        (&undated_someday, None),
+        (&dated_someday, Some("2026-12-09")),
+    ] {
+        let mut e = t.editable();
+        e.work_mode = WorkMode::Someday;
+        e.due_on = due.map(str::to_string);
+        let r = edit(&mut s, t, e);
+        s.update(r).unwrap();
+    }
+    let first_carry = capture(&mut s, "Carry pos 0 (older capture)");
+    let second_carry = capture(&mut s, "Carry pos 1 (newer capture)");
+    let r = save(
+        &mut s,
+        "2020-01-01",
+        vec![entry(&first_carry, false), entry(&second_carry, false)],
+        None,
+    );
+    s.save_day_plan(r).unwrap();
+    let epoch = s.catalog().unwrap().epoch;
+    for (id, name) in [
+        ("ffffffff-ffff-4fff-8fff-ffffffffffff", "Alpha project"),
+        ("00000000-0000-4000-8000-000000000099", "Beta project"),
+    ] {
+        s.save_entity(
+            SaveEntityRequest {
+                operation_id: Uuid::new_v4().to_string(),
+                request_epoch: epoch.clone(),
+                id: id.into(),
+                name: name.into(),
+                expected_revision: None,
+            },
+            false,
+        )
+        .unwrap();
+    }
+    let weekly = start(&mut s, ReviewKind::Weekly);
+    let waiting = read_review(&mut s, &weekly, 2);
+    let wait_ids: Vec<_> = waiting
+        .candidates
+        .iter()
+        .map(|c| c.entity_id.as_str())
+        .collect();
+    assert_eq!(
+        wait_ids,
+        vec![
+            early_wait.id.as_str(),
+            later_wait.id.as_str(),
+            undated_wait.id.as_str()
+        ]
+    );
+    let someday = read_review(&mut s, &weekly, 4);
+    let someday_ids: Vec<_> = someday
+        .candidates
+        .iter()
+        .map(|c| c.entity_id.as_str())
+        .collect();
+    assert_eq!(
+        someday_ids,
+        vec![dated_someday.id.as_str(), undated_someday.id.as_str()]
+    );
+    let projects = read_review(&mut s, &weekly, 3);
+    let project_names: Vec<_> = projects
+        .candidates
+        .iter()
+        .map(|c| c.project.as_ref().unwrap().name.as_str())
+        .collect();
+    assert_eq!(project_names, vec!["Alpha project", "Beta project"]);
+    let daily = start(&mut s, ReviewKind::Daily);
+    let carryovers = read_review(&mut s, &daily, 0);
+    let carry_ids: Vec<_> = carryovers
+        .candidates
+        .iter()
+        .map(|c| c.entity_id.as_str())
+        .collect();
+    assert_eq!(
+        carry_ids,
+        vec![first_carry.id.as_str(), second_carry.id.as_str()]
+    );
+}
+
+#[test]
+fn someday_done_and_historical_followups_and_v2_merge_accounting_are_exact() {
+    let (_dir, mut s) = fixture();
+    let t = capture(&mut s, "Started to Someday Done");
+    let mut e = t.editable();
+    e.status = Status::InProgress;
+    let r = edit(&mut s, &t, e);
+    s.update(r).unwrap();
+    let started = s.detail(t.id.clone()).unwrap().task.task;
+    let mut e = started.editable();
+    e.work_mode = WorkMode::Someday;
+    e.status = Status::Done;
+    let mut r = edit(&mut s, &started, e);
+    r.confirm_stop_work = true;
+    s.update(r).unwrap();
+    let done = s.detail(t.id.clone()).unwrap().task.task;
+    assert_eq!(done.work_mode, WorkMode::Someday);
+    assert_eq!(done.status, Status::Done);
+    assert!(done.completed_at.is_some());
+
+    let done_wait = capture(&mut s, "Done waiting historical follow-up");
+    let mut e = done_wait.editable();
+    e.work_mode = WorkMode::Waiting;
+    e.waiting_reason = Some("Past blocker".into());
+    e.follow_up_on = Some("2026-12-01".into());
+    e.status = Status::Done;
+    let r = edit(&mut s, &done_wait, e);
+    s.update(r).unwrap();
+    let page = s
+        .query_on(
+            QueryRequest {
+                view: View::All,
+                project_id: None,
+                query: String::new(),
+                filters: Filters {
+                    follow_up: FollowUp::Due,
+                    ..Default::default()
+                },
+                sort: Sort::Newest,
+                cursor: None,
+            },
+            "2026-12-07".into(),
+        )
+        .unwrap();
+    assert!(page.tasks.is_empty());
+
+    let mut bad = s.snapshot().unwrap().0;
+    bad.day_plans
+        .push(plan("2026-12-07", vec![entry(&done, false)], None));
+    let mut raw: serde_json::Value = serde_json::from_slice(
+        &serde_json::to_vec(&Backup {
+            format: "cue.backup".into(),
+            format_version: 2,
+            exported_at: "2026-12-07T12:00:00.000Z".into(),
+            source: Source {
+                app_version: "0.1.0".into(),
+                schema_version: 3,
+            },
+            data: bad,
+        })
+        .unwrap(),
+    )
+    .unwrap();
+    let err = parse(&serde_json::to_vec(&raw).unwrap()).unwrap_err();
+    assert_eq!(
+        err.json_pointer.as_deref(),
+        Some("/data/dayPlans/0/entries/0")
+    );
+    raw["data"]["dayPlans"] = serde_json::json!([]);
+    raw["data"]["planningSettings"]["focusTarget"] = 0.into();
+    let err = parse(&serde_json::to_vec(&raw).unwrap()).unwrap_err();
+    assert_eq!(err.json_pointer.as_deref(), Some("/data/planningSettings"));
+
+    // KeepLocal plan later altered by an assignment resolution must not undercount another unchanged plan.
+    let a = capture(&mut s, "Task A");
+    let b = capture(&mut s, "Task B");
+    let r = save(&mut s, "2026-12-07", vec![entry(&a, false)], Some(60));
+    s.save_day_plan(r).unwrap();
+    let r = save(&mut s, "2026-12-09", vec![entry(&b, false)], Some(60));
+    s.save_day_plan(r).unwrap();
+    let mut incoming = s.snapshot().unwrap().0;
+    incoming
+        .day_plans
+        .iter_mut()
+        .find(|p| p.date == "2026-12-07")
+        .unwrap()
+        .budget_minutes = Some(90);
+    incoming
+        .day_plans
+        .iter_mut()
+        .find(|p| p.date == "2026-12-07")
+        .unwrap()
+        .entries
+        .clear();
+    incoming
+        .day_plans
+        .push(plan("2026-12-08", vec![entry(&a, false)], None));
+    let (token, _) = preview(&mut s, incoming, Mode::Merge, Default::default());
+    let p = s
+        .preview(PreviewRequest {
+            token,
+            mode: Mode::Merge,
+            resolutions: Resolutions {
+                plans: vec![PlanResolution {
+                    date: "2026-12-07".into(),
+                    choice: PlanChoice::KeepLocal,
+                    plan: None,
+                }],
+                assignments: vec![AssignmentResolution {
+                    task_id: a.id.clone(),
+                    date: Some("2026-12-08".into()),
+                    activate: false,
+                }],
+                ..Default::default()
+            },
+        })
+        .unwrap();
+    assert!(p.can_apply);
+    assert_eq!(p.planning.plans.kept_local, 0);
+    assert_eq!(p.planning.plans.updated, 1);
+    assert_eq!(p.planning.plans.unchanged, 1);
+}

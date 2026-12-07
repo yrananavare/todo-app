@@ -188,6 +188,7 @@ pub(crate) fn apply_update(data: &mut Dataset, r: &UpdateRequest) -> Result<Effe
     if edit.work_mode == WorkMode::Someday
         && before.work_mode != WorkMode::Someday
         && before.status == Status::InProgress
+        && edit.status == Status::InProgress
     {
         edit.status = Status::Todo;
     }

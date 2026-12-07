@@ -421,6 +421,7 @@ pub fn initialize(conn: &Connection) -> Result<(), AppError> {
         conn.execute_batch("PRAGMA user_version=3")
             .map_err(AppError::sql)?;
         verify_schema(conn, 3)?;
+        validate_control(conn)?;
         read_dataset(conn)?;
         Ok(())
     })?;

@@ -1,8 +1,10 @@
 import { useEffect, useRef } from "react";
-import { editable, importances, statuses, statusLabel, type Catalog, type Detail, type EditableTask } from "../lib/m2";
+import { editable, importances, normalizeNotes, statuses, statusLabel, type Catalog, type Detail, type EditableTask } from "../lib/m2";
+import { normalizeTitle } from "../lib/title";
 
 type Props = {
   detail: Detail; draft: EditableTask; catalog: Catalog; frozen: boolean; dirty: boolean;
+  estimateText?: string; onEstimateText?: (value: string) => void;
   validation: { field: string; message: string } | null;
   conflict: Detail | null; onChange: (draft: EditableTask) => void; onSave: () => void;
   onCancel: () => void; onLifecycle: (action: "archive" | "unarchive" | "trash" | "restore") => void;
@@ -78,7 +80,14 @@ export function TaskEditor(p: Props) {
     if (conflict.task.trashedAt !== p.detail.task.trashedAt) list.push(conflict.task.trashedAt ? "Lifecycle: in Trash" : "Lifecycle: restored");
     return list;
   })() : [];
-  const notesLength = Array.from(p.draft.notes.replace(/\r\n?/g, "\n")).length;
+  const notesLength = Array.from(normalizeNotes(p.draft.notes)).length;
+  const reasonLength = Array.from(normalizeTitle(normalizeNotes(p.draft.waitingReason ?? ""))).length;
+  const estimateInput = p.estimateText ?? (p.draft.estimateMinutes === null ? "" : Number.isNaN(p.draft.estimateMinutes) ? "" : String(p.draft.estimateMinutes));
+  const somedayConsequences = [
+    p.detail.task.status === "in_progress" ? "stop started work and return to Todo" : null,
+    p.detail.task.workMode === "waiting" ? "clear the blocker and follow-up" : null,
+    p.detail.task.plannedOn ? `remove the ${p.detail.task.plannedOn} plan reservation` : null,
+  ].filter(Boolean);
   return <section className="editor" aria-labelledby="editor-heading" aria-busy={p.frozen}
     onFocusCapture={e => { if (e.target instanceof HTMLElement) lastFocused.current = e.target; }}>
     <div className="list-heading"><h2 id="editor-heading">Task details</h2><button ref={back} disabled={p.frozen} onClick={p.onCancel}>Back to tasks</button></div>
@@ -94,7 +103,10 @@ export function TaskEditor(p: Props) {
         {" to "}<bdi>{g.after ?? "Removed - choose again"}</bdi>
       </li>)}</ul>}
       <details open><summary>Current saved version</summary><pre>{JSON.stringify(p.conflict.task, null, 2)}</pre></details>
-      <details><summary>Your draft</summary><pre>{JSON.stringify(p.draft, null, 2)}</pre></details>
+      <details><summary>Your draft</summary><pre>{JSON.stringify(
+        p.estimateText !== undefined && p.estimateText !== "" && !/^\d+$/.test(p.estimateText) ? { ...p.draft, estimateMinutes: p.estimateText } : p.draft,
+        null, 2,
+      )}</pre></details>
       <button disabled={p.frozen} onClick={p.onReload}>Reload saved version</button>
       <button disabled={p.frozen || !!p.conflict.task.trashedAt} onClick={p.onReconcile}>Review and reapply draft</button>
     </section>}
@@ -128,6 +140,7 @@ export function TaskEditor(p: Props) {
           <label htmlFor="edit-reason">Blocking reason (required, plain text)</label>
           <textarea id="edit-reason" dir="auto" rows={3} value={p.draft.waitingReason ?? ""} aria-invalid={p.validation?.field === "edit-reason"}
             aria-describedby={p.validation?.field === "edit-reason" ? "editor-field-error" : undefined} onChange={e => change({ waitingReason: e.target.value })} />
+          <p className={reasonLength > 1000 ? "helper over" : "helper"}>{reasonLength} / 1,000 characters.</p>
           <label htmlFor="edit-follow-up">Follow-up (YYYY-MM-DD, not a deadline or reminder)</label><div className="field-line">
             <input id="edit-follow-up" value={p.draft.followUpOn ?? ""} inputMode="numeric" placeholder="YYYY-MM-DD"
               aria-invalid={p.validation?.field === "edit-follow-up"} aria-describedby={p.validation?.field === "edit-follow-up" ? "editor-field-error" : undefined}
@@ -137,13 +150,19 @@ export function TaskEditor(p: Props) {
           {(p.draft.status === "done" || p.detail.task.archivedAt || p.detail.task.trashedAt) && <p>These blocking details and follow-up are historical while the task is completed or unavailable; they are not active reminders.</p>}
         </>}
         {p.draft.workMode === "someday" && p.detail.task.workMode !== "someday" && <p className="notice warning">
-          Save will request consent to stop any started work, clear any blocker/follow-up and remove the {p.detail.task.plannedOn ?? "existing"} plan reservation. The real deadline stays.
+          {somedayConsequences.length > 0
+            ? `Save will request consent to ${somedayConsequences.join(", ")}. The real deadline, estimate and checklist stay.`
+            : "Moving to Someday keeps the real deadline, estimate and checklist."}
         </p>}
         {p.detail.task.workMode === "waiting" && p.draft.workMode === "active" && <p>Resolving Waiting clears its blocker/follow-up, retains started state and does not itself record progress.</p>}
         <label htmlFor="edit-estimate">Estimate in whole minutes (1–1,440; blank means unknown)</label><input id="edit-estimate" inputMode="numeric"
-          value={p.draft.estimateMinutes === null ? "" : Number.isNaN(p.draft.estimateMinutes) ? "-" : p.draft.estimateMinutes}
+          value={estimateInput}
           aria-invalid={p.validation?.field === "edit-estimate"} aria-describedby={p.validation?.field === "edit-estimate" ? "editor-field-error" : undefined}
-          onChange={e => change({ estimateMinutes: e.target.value === "" ? null : Number(e.target.value) })} />
+          onChange={e => {
+            const raw = e.target.value;
+            if (p.onEstimateText) p.onEstimateText(raw);
+            else change({ estimateMinutes: raw === "" ? null : /^\d+$/.test(raw) ? Number(raw) : Number.NaN });
+          }} />
         <p>Estimate covers the whole task, not an additional sum of checklist items. Changes recalculate its current reservation, even in a past plan.</p>
         <label htmlFor="edit-due">Deadline (YYYY-MM-DD, date only)</label>
         <div className="field-line"><input id="edit-due" type="text" inputMode="numeric" placeholder="YYYY-MM-DD"

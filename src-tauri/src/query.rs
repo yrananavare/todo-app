@@ -270,8 +270,18 @@ pub fn matches_filters(
         && match f.follow_up {
             FollowUp::Any => true,
             FollowUp::None => t.follow_up_on.is_none(),
-            FollowUp::Due => t.follow_up_on.as_deref().is_some_and(|d| d <= date),
-            FollowUp::Future => t.follow_up_on.as_deref().is_some_and(|d| d > date),
+            FollowUp::Due => {
+                live(t)
+                    && t.status != Status::Done
+                    && t.work_mode == WorkMode::Waiting
+                    && t.follow_up_on.as_deref().is_some_and(|d| d <= date)
+            }
+            FollowUp::Future => {
+                live(t)
+                    && t.status != Status::Done
+                    && t.work_mode == WorkMode::Waiting
+                    && t.follow_up_on.as_deref().is_some_and(|d| d > date)
+            }
         }
         && (f.importances.is_empty() || f.importances.contains(&t.importance))
         && ((f.project_ids.is_empty() && !f.no_project)

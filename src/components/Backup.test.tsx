@@ -207,3 +207,27 @@ it("offers Keep local and Rename without Reuse or Use backup on an existing-grou
   expect(within(group).queryByRole("button", { name: "Explicitly reuse local group" })).not.toBeInTheDocument();
   expect(within(group).getByLabelText("Rename incoming group")).toBeInTheDocument();
 });
+
+it("offers only valid assignment choices for Someday+In progress and allows returning to the task choice", async () => {
+  const taskId = "22222222-2222-4222-8222-222222222222";
+  vi.mocked(m2Api.preview)
+    .mockResolvedValueOnce({ ...preview, formatVersion: 1, applicable: false, conflicts: [
+      { kind: "task", id: taskId, localId: taskId, name: "Deferred", reason: "content", local: {}, incoming: {} },
+    ] })
+    .mockResolvedValueOnce({ ...preview, formatVersion: 1, applicable: false, conflicts: [
+      { kind: "assignment", id: taskId, localId: null, name: "Deferred", reason: "assignment_or_mode", local: null, incoming: null,
+        planning: { kind: "assignment", dates: [], workMode: "someday", started: true } },
+    ] })
+    .mockResolvedValueOnce({ ...preview, formatVersion: 1, applicable: false, conflicts: [
+      { kind: "task", id: taskId, localId: taskId, name: "Deferred", reason: "content", local: {}, incoming: {} },
+    ] });
+  const p = mount();
+  await p.user.click(screen.getByRole("button", { name: "Choose backup" }));
+  await p.user.click(await screen.findByRole("radio", { name: "Use backup" }));
+  const assignment = await screen.findByRole("group", { name: "assignment: Deferred" });
+  expect(within(assignment).queryByRole("button", { name: /Unplan; keep current work mode/ })).not.toBeInTheDocument();
+  expect(within(assignment).getByRole("button", { name: "Explicitly activate started work" })).toBeInTheDocument();
+  await p.user.click(within(assignment).getByRole("button", { name: "Return to task choice" }));
+  await screen.findByRole("group", { name: "task: Deferred" });
+  expect(m2Api.preview).toHaveBeenLastCalledWith(id, "merge", []);
+});

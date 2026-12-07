@@ -8,7 +8,7 @@ import { PlanningSettings } from "./components/PlanningSettings";
 import { Review, type ReviewEditing } from "./components/Review";
 import { m3Api, type BrowsePlanning, type ReviewAction } from "./lib/m3";
 import {
-  acknowledges, editable, editorError, importances, m2Api, statuses, statusLabel,
+  acknowledges, editable, editorError, importances, m2Api, statuses, statusLabel, validDate,
   type Ack, type Catalog, type Context, type Detail, type EditableTask, type Group,
   type Mutation, type Page, type Query, type TaskDetail, type TaskSummary, type View,
 } from "./lib/m2";
@@ -30,7 +30,7 @@ type Dialog =
   | { kind: "close" };
 type Model = {
   query: Query; screen: Screen; page: Page | null; catalog: Catalog | null;
-  capture: string; detail: Detail | null; draft: EditableTask | null; conflict: Detail | null;
+  capture: string; detail: Detail | null; draft: EditableTask | null; estimateDraft: string; conflict: Detail | null;
   editorValidation: { field: string; message: string } | null;
   busy: "load" | "detail" | "save" | "files" | null; pending: Pending | null;
   error: AppError | null; savedButStale: boolean; stale: boolean; status: string;
@@ -39,7 +39,7 @@ type Model = {
   planning: BrowsePlanning | null; planDate: string | null; planTaskId: string | null; reviewEditing: ReviewEditing | null;
 };
 const initial: Model = { query: initialQuery, screen: "browse", page: null, catalog: null,
-  capture: "", detail: null, draft: null, conflict: null, editorValidation: null,
+  capture: "", detail: null, draft: null, estimateDraft: "", conflict: null, editorValidation: null,
   busy: null, pending: null, error: null, savedButStale: false, stale: false, status: "",
   dialog: null, windowReady: false, windowError: null, otherDirty: false, componentKey: 0, undo: null,
   planning: null, planDate: null, planTaskId: null, reviewEditing: null };
@@ -53,6 +53,7 @@ const deadlineLabels: Record<Query["due"], string> = { any: "Any deadline", over
 export default function App() {
   const [model, setModel] = useState<Model>(initial);
   const [searchDraft, setSearchDraft] = useState("");
+  const [plannedDateInput, setPlannedDateInput] = useState<string | null>(null);
   const current = useRef(model);
   const captureInput = useRef<HTMLInputElement>(null);
   const searchInput = useRef<HTMLInputElement>(null);
@@ -71,8 +72,9 @@ export default function App() {
   const unlisten = useRef<(() => void) | null>(null);
   const searchTimer = useRef<number | null>(null);
   const update = (patch: Partial<Model>) => { current.current = { ...current.current, ...patch }; setModel(current.current); };
-  const dirtyEditor = () => !!current.current.draft && !!current.current.detail &&
-    JSON.stringify(editable(current.current.draft)) !== JSON.stringify(editable(current.current.detail.task));
+  const dirtyEditor = () => !!current.current.draft && !!current.current.detail && (
+    current.current.estimateDraft !== (current.current.detail.task.estimateMinutes?.toString() ?? "") ||
+    JSON.stringify(editable(current.current.draft)) !== JSON.stringify(editable(current.current.detail.task)));
   const dirty = () => dirtyEditor() || !!current.current.capture || current.current.otherDirty;
   const context = (epoch = current.current.page?.epoch ?? current.current.catalog!.epoch): Context =>
     ({ operationId: crypto.randomUUID(), requestEpoch: epoch });
@@ -141,32 +143,32 @@ export default function App() {
     navigate(() => {
       if (current.current.busy === "detail") sequence.current++;
       detailInvoker.current = null; restoreBrowseFocus.current = true; restoreSearchFocus.current = target === "search";
-      update({ screen: "browse", detail: null, draft: null, conflict: null,
+      update({ screen: "browse", detail: null, draft: null, estimateDraft: "", conflict: null, reviewEditing: null,
         busy: current.current.busy === "detail" ? null : current.current.busy });
     });
   };
   const selectView = (view: View, projectId: string | null = null) => navigate(() => {
     if (searchTimer.current !== null) window.clearTimeout(searchTimer.current);
-    setSearchDraft("");
+    setSearchDraft(""); setPlannedDateInput(null);
     const query = { ...initialQuery, view, projectId, sort: view === "upcoming" ? "due" as const : view === "waiting" ? "follow_up" as const : "newest" as const };
-    update({ screen: "browse", detail: null, draft: null, conflict: null, otherDirty: false, query, pending: null, reviewEditing: null, componentKey: current.current.componentKey + 1 });
+    update({ screen: "browse", detail: null, draft: null, estimateDraft: "", conflict: null, otherDirty: false, query, pending: null, reviewEditing: null, componentKey: current.current.componentKey + 1 });
     void refresh(query);
   });
   const selectScreen = (screen: Screen) => navigate(() => {
     if (searchTimer.current !== null) window.clearTimeout(searchTimer.current);
-    update({ screen, detail: null, draft: null, conflict: null, otherDirty: false, pending: null, reviewEditing: null, componentKey: current.current.componentKey + 1 });
+    update({ screen, detail: null, draft: null, estimateDraft: "", conflict: null, otherDirty: false, pending: null, reviewEditing: null, componentKey: current.current.componentKey + 1 });
   });
-  const openPlanner = (date: string, taskId: string | null = null) => navigate(() => update({ screen: "planning", planDate: date, planTaskId: taskId, detail: null, draft: null, conflict: null, otherDirty: false, reviewEditing: null, componentKey: current.current.componentKey + 1 }));
-  const loadDetail = async (id: string) => {
+  const openPlanner = (date: string, taskId: string | null = null) => navigate(() => update({ screen: "planning", planDate: date, planTaskId: taskId, detail: null, draft: null, estimateDraft: "", conflict: null, otherDirty: false, reviewEditing: null, componentKey: current.current.componentKey + 1 }));
+  const loadDetail = async (id: string, reviewEditing: ReviewEditing | null = null) => {
     if (current.current.detail?.task.id !== id)
       detailInvoker.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const token = ++sequence.current;
-    update({ busy: "detail", error: null, detail: null, draft: null, conflict: null, editorValidation: null });
+    update({ busy: "detail", error: null, detail: null, draft: null, estimateDraft: "", conflict: null, editorValidation: null, reviewEditing: null });
     try {
       const detail = await m2Api.detail(id);
       if (!mounted.current || sequence.current !== token) return;
-      update({ detail, draft: editable(detail.task), catalog: detail.catalog, busy: null });
-    } catch (e: unknown) { if (mounted.current && token === sequence.current) update({ busy: null, error: safeError(e, false) }); }
+      update({ detail, draft: editable(detail.task), estimateDraft: detail.task.estimateMinutes?.toString() ?? "", catalog: detail.catalog, busy: null, reviewEditing });
+    } catch (e: unknown) { if (mounted.current && token === sequence.current) update({ busy: null, reviewEditing: null, error: safeError(e, false) }); }
   };
   const resetBrowseQuery = () => {
     if (searchTimer.current !== null) window.clearTimeout(searchTimer.current);
@@ -190,7 +192,7 @@ export default function App() {
     const replacing = ack.effect.kind === "import" && ack.resultEpoch !== ack.requestEpoch;
     if (replacing || (knownEpoch && knownEpoch !== previousEpoch)) resetBrowseQuery();
     if (ack.effect.kind === "import") {
-      update({ detail: null, draft: null, conflict: null, undo: null });
+      update({ detail: null, draft: null, estimateDraft: "", conflict: null, undo: null, reviewEditing: null });
     }
     const detailCandidate = old?.task.id ??
       ((ack.effect.kind === "task" || ack.effect.kind === "task_plan") && intent?.command !== "create_task_v2" ? ack.effect.taskId : null);
@@ -221,7 +223,7 @@ export default function App() {
         conflict: latest && (latest.epoch !== old.epoch || latest.generation !== old.generation || latest.task.revision !== old.task.revision) ? latest : null });
     } else if (old && ack.effect.kind !== "import") {
       const detail = refreshed.detail;
-      update({ detail, draft: detail ? editable(detail.task) : null, conflict: null, editorValidation: null });
+      update({ detail, draft: detail ? editable(detail.task) : null, estimateDraft: detail ? detail.task.estimateMinutes?.toString() ?? "" : "", conflict: null, editorValidation: null });
     }
     if (mounted.current) {
       acknowledged.current = null;
@@ -267,7 +269,7 @@ export default function App() {
             update({ status: `Your draft is retained. The current saved version could not be read (${detailErr.code}).` });
           }
         }
-      } else if (["STALE_IMPORT", "STALE_DATASET", "CATALOG_CHANGED", "PLAN_CONFLICT", "SETTINGS_CONFLICT", "REVIEW_CONFLICT", "REVIEW_CANDIDATE_CHANGED"].includes(error.code)) {
+      } else if (["STALE_IMPORT", "STALE_DATASET", "CATALOG_CHANGED", "PLAN_CONFLICT", "SETTINGS_CONFLICT", "REVIEW_CONFLICT", "REVIEW_CANDIDATE_CHANGED", "REVIEW_REMAINING_CONFIRMATION_REQUIRED"].includes(error.code)) {
         const refreshed = await refresh();
         if (mounted.current && refreshed) update({ error, status: "The dataset changed. Review the current data before trying again." });
       }
@@ -307,9 +309,15 @@ export default function App() {
   const saveEditor = (done: Completion = () => {}, cancelNavigationOnFailure = false) => {
     const state = current.current;
     if (!state.detail || state.detail.task.trashedAt || !state.draft || state.busy || acknowledged.current || state.pending?.unknown || state.conflict) return;
-    const validation = editorError(state.draft);
+    const rawEstimate = state.estimateDraft;
+    const parsedEstimate = rawEstimate === "" ? null : /^\d+$/.test(rawEstimate) ? Number(rawEstimate) : Number.NaN;
+    if (parsedEstimate !== null && (!Number.isInteger(parsedEstimate) || parsedEstimate < 1 || parsedEstimate > 1440)) {
+      update({ editorValidation: { field: "edit-estimate", message: messages.ESTIMATE_INVALID } }); return;
+    }
+    const candidateDraft = { ...state.draft, estimateMinutes: parsedEstimate };
+    const validation = editorError(candidateDraft);
     if (validation) { update({ editorValidation: validation }); return; }
-    const draft = editable(state.draft);
+    const draft = editable(candidateDraft);
     const remaining = draft.subtasks.filter(s => !s.completed).length;
     const needsReopen = state.detail.task.status === "done" && remaining > 0;
     const needsComplete = draft.status === "done" && remaining > 0 && !needsReopen;
@@ -408,11 +416,11 @@ export default function App() {
     void execute({ command: "apply_review_action", request: { context: context(r.page.epoch), expectedGeneration: r.page.generation,
       runId: r.page.run.id, expectedRevision: r.page.run.revision, step: r.page.step, entityKind: r.candidate.entityKind,
       entityId: r.candidate.entityId, expectedEntityRevision: r.candidate.revision, signature: r.candidate.signature, action } },
-      () => update({ detail: null, draft: null, conflict: null, reviewEditing: null }));
+      () => update({ detail: null, draft: null, estimateDraft: "", conflict: null, reviewEditing: null }));
   };
   const returnFromEditor = () => {
     if (current.current.busy || current.current.pending?.unknown || acknowledged.current) return;
-    const leave = () => update({ detail: null, draft: null, conflict: null, pending: null, reviewEditing: null });
+    const leave = () => update({ detail: null, draft: null, estimateDraft: "", conflict: null, pending: null, reviewEditing: null });
     if (dirtyEditor()) update({ dialog: { kind: "editorDirty", next: leave } }); else leave();
   };
   const changeQuery = (patch: Partial<Query>) => {
@@ -431,7 +439,7 @@ export default function App() {
       }
       if (query.view === "completed" || (openOnlyView(query.view) && query.status === "done")) query.status = null;
       if ((historicalView(query.view) && query.due === "overdue") || (!historicalView(query.view) && query.due === "past")) query.due = "any";
-      update({ query, detail: null, draft: null, pending: null });
+      update({ query, detail: null, draft: null, estimateDraft: "", pending: null, reviewEditing: null });
       void refresh(query);
     };
     if (leavesView) { navigate(apply); return; }
@@ -474,6 +482,7 @@ export default function App() {
   };
   const discard = (next: () => void) => {
     update({ dialog: null, capture: "", draft: current.current.detail ? editable(current.current.detail.task) : null,
+      estimateDraft: current.current.detail ? current.current.detail.task.estimateMinutes?.toString() ?? "" : "",
       conflict: null, pending: null, otherDirty: false, componentKey: current.current.componentKey + 1 });
     next();
   };
@@ -548,7 +557,9 @@ export default function App() {
     (!!model.error && hardStops.has(model.error.code));
   const searchDisabled = (frozen && model.busy !== "load") || !!acknowledged.current || !!model.pending?.unknown ||
     !model.windowReady || !!model.windowError || (!!model.error && hardStops.has(model.error.code));
-  const editorDirty = !!model.draft && !!model.detail && JSON.stringify(editable(model.draft)) !== JSON.stringify(editable(model.detail.task));
+  const editorDirty = !!model.draft && !!model.detail && (
+    model.estimateDraft !== (model.detail.task.estimateMinutes?.toString() ?? "") ||
+    JSON.stringify(editable(model.draft)) !== JSON.stringify(editable(model.detail.task)));
   const heading = model.screen === "browse" ? model.query.view === "project"
     ? model.catalog?.projects.find(g => g.id === model.query.projectId)?.name ?? "Project" : viewLabels[model.query.view]
     : ({ projects: "Projects", groups: "Manage groups", backup: "Backup & restore", today: "Today", planning: "Plan day", settings: "Planning settings", daily: "Daily review", weekly: "Weekly review" })[model.screen];
@@ -565,7 +576,7 @@ export default function App() {
   };
   const clear = () => {
     if (searchTimer.current !== null) window.clearTimeout(searchTimer.current);
-    searchTimer.current = null; setSearchDraft("");
+    searchTimer.current = null;         setSearchDraft(""); setPlannedDateInput(null);
     changeQuery({ ...initialQuery, view: model.query.view, projectId: model.query.projectId, sort: model.query.view === "upcoming" ? "due" : model.query.view === "waiting" ? "follow_up" : "newest" });
   };
   const liveStatus = model.busy === "load" ? model.page ? "Refreshing your tasks..." : "Opening your tasks..." :
@@ -576,14 +587,15 @@ export default function App() {
     onEditDraft: () => { if (!mutationGate.current && !acknowledged.current && current.current.busy !== "save" && !current.current.pending?.unknown) update({ pending: null, error: null }); },
     confirm, onMutation: (intent, done) => void execute(intent, done), onEdit: id => void loadDetail(id) };
   const renderEditor = () => model.detail && model.draft && model.catalog && <TaskEditor detail={model.detail} draft={model.draft} catalog={model.catalog}
-    reviewMode={!!model.reviewEditing}
+    reviewMode={!!model.reviewEditing} estimateText={model.estimateDraft}
+    onEstimateText={value => update({ estimateDraft: value, draft: { ...model.draft!, estimateMinutes: value === "" ? null : /^\d+$/.test(value) ? Number(value) : Number.NaN }, pending: null, editorValidation: null, error: null })}
     frozen={frozen} dirty={editorDirty} validation={model.editorValidation} conflict={model.conflict}
     onChange={draft => update({ draft, pending: null, editorValidation: null, error: null })}
     onSave={() => saveEditor()} onCancel={returnFromEditor}
     onLifecycle={action => model.reviewEditing ? action === "archive" && reviewEditorAction({ kind: "archive" }) : lifecycle(model.detail!.task, model.detail!.epoch, action)}
     onPlan={model.reviewEditing ? undefined : () => openPlanner(model.detail!.task.plannedOn ?? model.page!.localDate, model.detail!.task.id)}
     onProgress={() => model.reviewEditing ? reviewEditorAction({ kind: "progress" }) : void execute({ command: "mark_task_progress", request: { context: context(model.detail!.epoch), expectedGeneration: model.detail!.generation, id: model.detail!.task.id, expectedRevision: model.detail!.task.revision } })}
-    onReload={() => confirm("Discard your draft and reload?", "Your saved task is unchanged by discarding this draft.", "Discard and reload", () => void loadDetail(model.detail!.task.id))}
+    onReload={() => confirm("Discard your draft and reload?", "Your saved task is unchanged by discarding this draft.", "Discard and reload", () => void loadDetail(model.detail!.task.id, model.reviewEditing))}
     onReconcile={() => confirm("Reapply this draft against the current saved version?",
       "You have reviewed both versions. Saving next uses the current revision and fresh choices, not a forced overwrite.",
       "Use current revision for reviewed draft", () => void reconcileEditor())} />;
@@ -599,11 +611,11 @@ export default function App() {
             aria-current={model.query.projectId === g.id && model.screen === "browse" ? "page" : undefined}
             onClick={() => selectView("project", g.id)}><bdi>{g.name}</bdi><span>{g.openTasks}</span></button>)}
         </nav>
-        <nav aria-label="Data management"><button disabled={frozen} onClick={() => selectScreen("groups")}>Manage groups</button>
-          <button disabled={frozen} onClick={() => selectScreen("daily")}>Daily review</button>
-          <button disabled={frozen} onClick={() => selectScreen("weekly")}>Weekly review</button>
-          <button disabled={frozen} onClick={() => selectScreen("settings")}>Planning settings</button>
-          <button disabled={frozen} onClick={() => selectScreen("backup")}>Backup &amp; restore</button></nav>
+        <nav aria-label="Data management"><button disabled={frozen} aria-current={model.screen === "groups" ? "page" : undefined} onClick={() => selectScreen("groups")}>Manage groups</button>
+          <button disabled={frozen} aria-current={model.screen === "daily" ? "page" : undefined} onClick={() => selectScreen("daily")}>Daily review</button>
+          <button disabled={frozen} aria-current={model.screen === "weekly" ? "page" : undefined} onClick={() => selectScreen("weekly")}>Weekly review</button>
+          <button disabled={frozen} aria-current={model.screen === "settings" ? "page" : undefined} onClick={() => selectScreen("settings")}>Planning settings</button>
+          <button disabled={frozen} aria-current={model.screen === "backup" ? "page" : undefined} onClick={() => selectScreen("backup")}>Backup &amp; restore</button></nav>
       </aside>
       <main className="work-area"><header className="page-heading"><div className="brand-row"><h1 tabIndex={-1}>{heading}</h1><span className="local-badge">On this device</span></div></header>
         {model.windowError && <section className="notice" role="alert"><p>Cue couldn't prepare or close its window safely. Reopen Cue before making changes.</p><p>Diagnostic ID: {model.windowError.diagnosticId}</p></section>}
@@ -693,11 +705,18 @@ export default function App() {
                 <option value="">All work modes</option><option value="active">Active</option><option value="waiting">Waiting</option><option value="someday">Someday</option></select></label>}
               <label>Planned date filter<select disabled={frozen} value={model.query.planned?.kind ?? "any"} onChange={e => {
                 const kind = e.target.value as NonNullable<Query["planned"]>["kind"];
-                changeQuery({ planned: kind === "on_date" ? { kind, date: model.page!.localDate } : { kind } });
+                const fallbackDate = model.page?.localDate ?? localToday();
+                if (kind === "on_date") { setPlannedDateInput(fallbackDate); changeQuery({ planned: { kind, date: fallbackDate } }); }
+                else { setPlannedDateInput(null); changeQuery({ planned: { kind } }); }
               }}><option value="any">Any plan assignment</option><option value="unplanned">Unplanned</option><option value="before_today">Before today</option>
                 <option value="today">Today</option><option value="after_today">After today</option><option value="on_date">On a date</option></select></label>
-              {model.query.planned?.kind === "on_date" && <label>Planned on (not deadline)<input type="date" disabled={frozen} value={model.query.planned.date}
-                onChange={e => { if (e.target.value) changeQuery({ planned: { kind: "on_date", date: e.target.value } }); }} /></label>}
+              {model.query.planned?.kind === "on_date" && <label>Planned on (YYYY-MM-DD, not deadline)<input type="text" inputMode="numeric" placeholder="YYYY-MM-DD" disabled={frozen}
+                value={plannedDateInput ?? model.query.planned.date}
+                aria-invalid={plannedDateInput !== null && !validDate(plannedDateInput)}
+                onChange={e => {
+                  const value = e.target.value; setPlannedDateInput(value);
+                  if (validDate(value)) changeQuery({ planned: { kind: "on_date", date: value } });
+                }} /></label>}
               {model.query.view === "waiting" && <label>Follow-up filter<select disabled={frozen} value={model.query.followUp ?? "any"} onChange={e => changeQuery({ followUp: e.target.value as Query["followUp"] })}>
                 <option value="any">All follow-ups</option><option value="due">Due / overdue follow-up</option><option value="future">Future follow-up</option><option value="none">No follow-up date</option></select></label>}
               <label>Status<select disabled={frozen || model.query.view === "completed"} aria-describedby={model.query.view === "completed" ? "completed-status-help" : undefined}
@@ -742,6 +761,7 @@ export default function App() {
             <div className="list-heading"><h2>{model.page ? `${model.page.total} matching tasks` : "Tasks"}</h2>
               <button disabled={frozen} onClick={() => void refresh()}>Refresh</button></div>
             {model.stale && <p className="helper">Showing the previous result until this query refreshes. Don't interpret it as the new view.</p>}
+            {model.query.view === "inbox" && <p className="helper">Live open active-mode work with no project; Waiting and Someday have their own views.</p>}
             {model.query.view === "waiting" && <p className="helper" id="waiting-sort-help">Only live open waiting work, ordered by follow-up date with undated work last. Follow-ups are not deadlines and never automatically unblock a task.</p>}
             {model.query.view === "someday" && <p className="helper">Only live open Someday work. Deferring never changes a real deadline; activating never automatically plans.</p>}
             {model.query.view === "trash" && <p className="helper">Deleted tasks stay here until you restore them. There is no expiry or permanent-delete action.</p>}
@@ -786,7 +806,8 @@ export default function App() {
           {model.screen === "planning" && <Planner key={model.componentKey} {...m3Props} date={model.planDate ?? model.page.localDate} initialTaskId={model.planTaskId} onCancel={() => selectScreen("today")} />}
           {model.screen === "settings" && model.planning && <PlanningSettings key={model.componentKey} {...m3Props} settings={model.planning.settings} epoch={model.page.epoch} onCancel={() => selectScreen("today")} />}
           {(model.screen === "daily" || model.screen === "weekly") && <Review key={model.componentKey} {...m3Props} date={model.page.localDate} kind={model.screen}
-            onClarify={value => { update({ reviewEditing: value }); void loadDetail(value.candidate.entityId); }} onCapture={() => focusBrowse("capture")} onPause={() => selectScreen("today")} />}
+            onClarify={value => { void loadDetail(value.candidate.entityId, value); }} onCapture={() => focusBrowse("capture")} onPause={() => selectScreen("today")}
+            onOpenProject={id => selectView("project", id)} />}
         </div>}
         {model.screen === "projects" && model.catalog && <section><p className="helper">Counts are all live open/completed tasks, independent of task search.</p>
           {model.catalog.projects.length === 0 && <p className="empty">No projects yet. Create one in Manage groups.</p>}

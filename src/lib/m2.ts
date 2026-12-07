@@ -163,7 +163,7 @@ export function editorError(task: EditableTask): { field: string; message: strin
   return null;
 }
 const checklist = (x: unknown): x is ChecklistItem => object(x) && id(x.id) && canonicalTitle(x.title) && typeof x.completed === "boolean";
-const scalarTask = (x: unknown): x is Omit<TaskDetail, "notes" | "subtasks"> & Record<string, unknown> => object(x) && id(x.id) && canonicalTitle(x.title) &&
+const scalarTask = (x: unknown, allowV1SomedayInProgress = false): x is Omit<TaskDetail, "notes" | "subtasks"> & Record<string, unknown> => object(x) && id(x.id) && canonicalTitle(x.title) &&
   positive(x.revision) && positive(x.captureOrder) && timestamp(x.createdAt) && timestamp(x.updatedAt) &&
   oneOf(x.status, statuses) && oneOf(x.importance, importances) && nullable(x.dueOn, validDate) &&
   nullable(x.projectId, id) && array(x.tagIds, id) && new Set(x.tagIds).size === x.tagIds.length &&
@@ -172,13 +172,13 @@ const scalarTask = (x: unknown): x is Omit<TaskDetail, "notes" | "subtasks"> & R
   oneOf(x.workMode, ["active", "waiting", "someday"]) && nullable(x.estimateMinutes, n => positive(n) && n <= 1440) &&
   timestamp(x.lastProgressAt) && nullable(x.lastReviewedAt, timestamp) && nullable(x.followUpOn, validDate) &&
   (x.workMode === "waiting" ? text(x.waitingReason) && !reasonError(x.waitingReason) && normalizeTitle(normalizeNotes(x.waitingReason)) === x.waitingReason :
-    x.waitingReason === null && x.followUpOn === null) && (x.workMode !== "someday" || x.status !== "in_progress");
+    x.waitingReason === null && x.followUpOn === null) && (allowV1SomedayInProgress || x.workMode !== "someday" || x.status !== "in_progress");
 const projected = (x: Record<string, unknown>) => nullable(x.plannedOn, validDate) && nullable(x.planRevision, positive) && ((x.plannedOn === null) === (x.planRevision === null));
 export const summary = (x: unknown): x is TaskSummary => scalarTask(x) && integer(x.subtaskCount) &&
   integer(x.completedSubtaskCount) && x.completedSubtaskCount <= x.subtaskCount &&
   !Object.hasOwn(x, "notes") && !Object.hasOwn(x, "subtasks") &&
   (x.status !== "done" || x.subtaskCount === x.completedSubtaskCount) && projected(x);
-const storedTask = (x: unknown): x is TaskDetail => scalarTask(x) && object(x) && text(x.notes) &&
+const storedTask = (x: unknown, allowV1SomedayInProgress = false): x is TaskDetail => scalarTask(x, allowV1SomedayInProgress) && object(x) && text(x.notes) &&
   !notesError(x.notes) && normalizeNotes(x.notes) === x.notes && array(x.subtasks, checklist) &&
   uniqueIds(x.subtasks) && (x.status !== "done" || x.subtasks.every(s => s.completed));
 export const detailTask = (x: unknown): x is TaskDetail => storedTask(x) && object(x) && projected(x);
@@ -222,10 +222,10 @@ type WireConflict = {
   localTask: TaskDetail | null; incomingTask: TaskDetail | null; localGroup: Group | null; incomingGroup: Group | null;
   planning: PlanningConflict | null;
 };
-const conflict = (x: unknown): x is WireConflict => object(x) && oneOf(x.kind, ["task", "project", "tag", "plan", "settings", "assignment"]) &&
+const conflict = (x: unknown, formatVersion: 1 | 2): x is WireConflict => object(x) && oneOf(x.kind, ["task", "project", "tag", "plan", "settings", "assignment"]) &&
   (x.kind === "plan" ? validDate(x.id) : x.kind === "settings" ? x.id === "planning" : id(x.id)) && nullable(x.localId, id) && nullable(x.localName, text) && text(x.incomingName) &&
   nullable(x.title, text) && text(x.reason) && typeof x.restoresTrashed === "boolean" &&
-  nullable(x.localTask, storedTask) && nullable(x.incomingTask, storedTask) &&
+  nullable(x.localTask, v => storedTask(v, false)) && nullable(x.incomingTask, v => storedTask(v, formatVersion === 1)) &&
   nullable(x.localGroup, value => group(value) && Array.from(value.name).length <= (x.kind === "project" ? 80 : 40)) &&
   nullable(x.incomingGroup, value => group(value) && Array.from(value.name).length <= (x.kind === "project" ? 80 : 40)) &&
   (x.kind === "task" ? x.incomingTask !== null && x.localGroup === null && x.incomingGroup === null :
@@ -235,10 +235,11 @@ type WirePreview = Omit<ImportPreview, "applicable" | "conflicts" | "counts"> & 
   token: string; canApply: boolean; conflicts: WireConflict[]; counts: ImportCounts & { kind: "import" };
 };
 const preview = (x: unknown): x is WirePreview => object(x) && id(x.planId) && id(x.token) && id(x.epoch) && positive(x.generation) &&
-  oneOf(x.mode, ["merge", "replace"]) && typeof x.canApply === "boolean" && array(x.conflicts, conflict) &&
+  oneOf(x.mode, ["merge", "replace"]) && typeof x.canApply === "boolean" && (x.formatVersion === 1 || x.formatVersion === 2) &&
+  array(x.conflicts, (c): c is WireConflict => conflict(c, x.formatVersion as 1 | 2)) &&
   object(x.counts) && x.counts.kind === "import" && counts(x.counts) && backupCounts(x.before) && backupCounts(x.after) && object(x.lifecycle) &&
   ["archived", "trashed", "restored", "completed"].every(k => object(x.lifecycle) && integer(x.lifecycle[k])) &&
-  (x.formatVersion === 1 || x.formatVersion === 2) && nullable(x.compatibility, text) && planningChangesValid(x.planning);
+  nullable(x.compatibility, text) && planningChangesValid(x.planning);
 type WireRecovery = Omit<RecoveryBase, "timestamp"> & {
   createdAt: string; reason: "pre_import" | "pre_migration"; operationId: string | null; requestEpoch: string | null;
   sourceGeneration: number | null; outcome: "committed" | "notApplied" | "unknown" | "preserved"; ack: Ack | null;

@@ -175,12 +175,20 @@ export function Backup(p: Props) {
               <button onClick={() => { if (c.kind === "plan" || c.kind === "settings") resolve({ kind: c.kind, id: c.id, choice: "backup" }); }}>Use backup {c.kind}</button></>}
             {c.planning.kind === "plan" && <PlanConflictEditor local={c.planning.local} incoming={c.planning.incoming} disabled={disabled}
               onResolve={plan => resolve({ kind: "plan", id: c.id, choice: "edit", plan })} />}
-            {c.planning.kind === "assignment" && <><p>A task can have only one planned date. Choosing a date removes the losing reservations explicitly.</p>
+            {c.planning.kind === "assignment" && <><p>{c.planning.dates.length > 0 ? "A task can have only one planned date. Choosing a date removes the losing reservations explicitly." : "This work mode conflicts with the selected task status."}</p>
               {c.planning.dates.map(date => <button key={date} onClick={() => resolve({ kind: "assignment", id: c.id, choice: "assignment", date, activate: c.planning?.kind === "assignment" && c.planning.workMode === "someday" })}>
                 {c.planning?.kind === "assignment" && c.planning.workMode === "someday" ? "Activate and keep reservation on " : "Keep on "}{date}
               </button>)}
-              <button onClick={() => resolve({ kind: "assignment", id: c.id, choice: "assignment", date: null, activate: false })}>Unplan; keep current work mode</button>
-              {c.planning.workMode === "someday" && c.planning.started && <button onClick={() => resolve({ kind: "assignment", id: c.id, choice: "assignment", date: null, activate: true })}>Explicitly activate started work and unplan</button>}
+              {!(c.planning.workMode === "someday" && c.planning.started) && <button onClick={() => resolve({ kind: "assignment", id: c.id, choice: "assignment", date: null, activate: false })}>Unplan; keep current work mode</button>}
+              {c.planning.workMode === "someday" && c.planning.started && <button onClick={() => resolve({ kind: "assignment", id: c.id, choice: "assignment", date: null, activate: true })}>
+                {c.planning.dates.length > 0 ? "Explicitly activate started work and unplan" : "Explicitly activate started work"}
+              </button>}
+              {resolutions.some(r => r.kind === "task" && r.id === c.id) && <button onClick={() => {
+                if (!selection) return;
+                p.onClearPending?.();
+                const choices = resolutions.filter(r => r.kind !== "assignment" && r.kind !== "plan" && r.kind !== "settings" && !(r.kind === "task" && r.id === c.id));
+                setResolutions(choices); void run(() => compute(selection, mode, choices));
+              }}>Return to task choice</button>}
               <p>To keep Someday with an incompatible started status, return to task choices and keep the local task.</p>
             </>}
           </fieldset>;
@@ -194,6 +202,8 @@ export function Backup(p: Props) {
           return <fieldset key={`${c.kind}-${c.id}`} disabled={disabled}>
           <legend>{c.kind}: <bdi>{c.name}</bdi></legend><p>{c.reason}</p>
           {diffs.length > 0 && <ul>{diffs.map(d => <li key={d}>{d}</li>)}</ul>}
+          {c.kind === "task" && isTaskRecord(c.incoming) && c.incoming.workMode === "someday" && c.incoming.status === "in_progress" &&
+            <p className="warning-text">Choosing Use backup applies the v1 In progress status onto a local Someday task; you will be asked to explicitly activate it or keep the local task.</p>}
           <details><summary>Compare local and backup</summary><h4>Local</h4><pre>{JSON.stringify(c.local, null, 2)}</pre>
             <h4>Backup</h4><pre>{JSON.stringify(c.incoming, null, 2)}</pre></details>
           {canKeepLocal && <label><input type="radio" name={`${c.kind}-${c.id}`} checked={resolutions.some(r => r.kind === c.kind && r.id === c.id && r.choice === "local")}

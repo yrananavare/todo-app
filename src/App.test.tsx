@@ -821,6 +821,22 @@ it("keeps a removed project filter visibly clearable and clamps year-9999 Upcomi
   expect(screen.getByLabelText("Sort")).toHaveAccessibleDescription(/Upcoming groups deadlines/);
 });
 
+it("preserves raw invalid estimate text, guards dirty navigation, and marks active Data management nav", async () => {
+  const { user } = await start(); await open(user);
+  const estimate = screen.getByLabelText(/Estimate in whole minutes/);
+  await user.type(estimate, "1.5");
+  expect(estimate).toHaveValue("1.5");
+  await user.click(screen.getByRole("button", { name: "Save changes" }));
+  await screen.findByText(/whole-minute estimate from 1 to 1,440/i);
+  expect(estimate).toHaveFocus();
+  expect(m2Api.mutate).not.toHaveBeenCalled();
+  await user.click(screen.getByRole("button", { name: "Planning settings" }));
+  expect(screen.getByRole("dialog")).toHaveTextContent("Save your changes before leaving?");
+  await user.click(screen.getByRole("button", { name: "Discard changes" }));
+  await screen.findByRole("heading", { name: "Planning settings", level: 1 });
+  expect(screen.getByRole("button", { name: "Planning settings" })).toHaveAttribute("aria-current", "page");
+});
+
 it("focuses the exact invalid checklist item and blocks reapply when a conflicting task moved to Trash", async () => {
   const { user } = await start(); await open(user);
   await user.click(screen.getByRole("button", { name: "Add checklist item" }));

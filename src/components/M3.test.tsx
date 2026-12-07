@@ -148,3 +148,37 @@ it("frozen planner drafts block edits and mutations while preserving selectable 
   expect(screen.getByRole("button", { name: "Cancel plan" })).toBeDisabled();
   fireEvent.keyDown(document, { key: "s", ctrlKey: true }); expect(p.onMutation).not.toHaveBeenCalled();
 });
+it("auto-reloads a clean planner on background generation change and blocks focusing unavailable entries", async () => {
+  const doneRow: TaskSummary = { ...row, status: "done", completedAt: now };
+  const doneSnap: PlanningSnapshot = { ...snap, plan: { date, entries: [{ taskId, focus: false }], budgetMinutes: null, revision: 1, createdAt: now, updatedAt: now },
+    capacity: { ...snap.capacity, entryCount: 1, knownMinutes: 45, completedMinutes: 45 } };
+  vi.mocked(m3Api.day).mockResolvedValueOnce(doneSnap).mockResolvedValue({ ...doneSnap, generation: 2 });
+  vi.mocked(m3Api.overview).mockImplementation(async (_date, section) => ({ ...doneSnap, generation: vi.mocked(m3Api.day).mock.calls.length > 1 ? 2 : 1,
+    section, tasks: section === "completed" ? [doneRow] : [], total: section === "completed" ? 1 : 0, nextCursor: null }));
+  const p = props(); const view = render(<Planner {...p} date={date} onCancel={vi.fn()} />);
+  await screen.findByText("Known effort");
+  expect(screen.getByRole("checkbox", { name: "Focus pick" })).toBeDisabled();
+  view.rerender(<Planner {...p} generation={2} date={date} onCancel={vi.fn()} />);
+  await waitFor(() => expect(screen.getByRole("button", { name: "Save plan" })).toBeEnabled());
+  expect(screen.queryByText("The plan changed while you were editing.")).not.toBeInTheDocument();
+});
+it("validates review follow-up dates client-side and links missing-next-action projects to project view", async () => {
+  const run = { id: taskId, kind: "weekly" as const, anchorOn: date, step: 2, state: "open" as const, requestEpoch: epoch, startedAt: now, updatedAt: now, closedAt: null, revision: 1 };
+  const waitingTask: TaskSummary = { ...row, workMode: "waiting", waitingReason: "Blocked", followUpOn: null };
+  const zero = { total: 0, reviewed: 0, remaining: 0 };
+  const one = { total: 1, reviewed: 0, remaining: 1 };
+  const review: ReviewPage = { epoch, generation: 1, localDate: date, settings: snap.settings, run, step: 2, counts: one, acknowledgedEntities: 0,
+    planning: snap, steps: [zero, zero, one, zero, zero, zero], remainingEntities: 1, noLongerAvailable: 0, total: 1, nextCursor: null,
+    candidates: [{ entityKind: "task", entityId: taskId, revision: 1, signature: "a".repeat(64), task: waitingTask, project: null,
+      reasons: [{ kind: "waiting", label: "Waiting", date: null, ageDays: null, threshold: null, clockWarning: false }], changedSinceReviewed: false }] };
+  vi.mocked(m3Api.day).mockResolvedValue({ ...snap, reviewRuns: [run] });
+  vi.mocked(m3Api.review).mockResolvedValue(review);
+  const p = props(); const onOpenProject = vi.fn();
+  render(<Review {...p} kind="weekly" date={date} onClarify={vi.fn()} onCapture={vi.fn()} onPause={vi.fn()} onOpenProject={onOpenProject} />);
+  const input = await screen.findByLabelText(/Change follow-up/);
+  fireEvent.change(input, { target: { value: "2026-02-30" } });
+  await userEvent.click(screen.getByRole("button", { name: "Save follow-up and acknowledge" }));
+  await screen.findByText("Enter a real calendar date in YYYY-MM-DD format.");
+  expect(p.onMutation).not.toHaveBeenCalled();
+  expect(input).toHaveAttribute("aria-invalid", "true");
+});

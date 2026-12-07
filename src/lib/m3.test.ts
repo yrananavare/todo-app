@@ -66,3 +66,20 @@ it("encodes plan, cross-date assignment and singleton settings resolutions expli
     assignments: [{ taskId: task, date: null, activate: false }], settings: "keep_local",
   } } });
 });
+it("accepts a v1 merge conflict with local Someday and incoming In progress, but rejects it in v2", async () => {
+  const counts = { ...countsM3, projects: 0, tags: 0, tasks: 1, archived: 0, trashed: 0 };
+  const effect = { kind: "import", added: 0, updated: 0, unchanged: 0, keptLocal: 0, removed: 0,
+    groupChanges: { projects: { added: 0, updated: 0, removed: 0 }, tags: { added: 0, updated: 0, removed: 0 } } };
+  const localTask = { id: task, captureOrder: 1, title: "Someday", notes: "", status: "todo", importance: "none", dueOn: null,
+    projectId: null, tagIds: [], subtasks: [], createdAt: now, updatedAt: now, completedAt: null, archivedAt: null, trashedAt: null,
+    revision: 1, workMode: "someday", waitingReason: null, followUpOn: null, estimateMinutes: null, lastProgressAt: now, lastReviewedAt: null };
+  const conflict = { kind: "task", id: task, localId: task, localName: null, incomingName: "Someday", title: "Someday",
+    reason: "content", restoresTrashed: false, localTask, incomingTask: { ...localTask, status: "in_progress" },
+    localGroup: null, incomingGroup: null, planning: null };
+  const base = { ...previewM3, planId: task, token: task, epoch, generation: 1, mode: "merge", canApply: false,
+    counts: effect, conflicts: [conflict], before: counts, after: counts, lifecycle: { archived: 0, trashed: 0, restored: 0, completed: 0 } };
+  vi.mocked(invoke).mockResolvedValueOnce({ ...base, formatVersion: 1 });
+  expect((await m2Api.preview(task, "merge", [])).conflicts).toHaveLength(1);
+  vi.mocked(invoke).mockResolvedValueOnce({ ...base, formatVersion: 2 });
+  await expect(m2Api.preview(task, "merge", [])).rejects.toMatchObject({ code: "TRANSPORT_ERROR" });
+});
