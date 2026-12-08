@@ -1,0 +1,149 @@
+/* Base elements. Everything here is element-level; component classes live in layout.css,
+   components.css and screens.css. Tailwind's reset is loaded first (see styles.css). */
+*, *::before, *::after { box-sizing: border-box; }
+html {
+  font-family: var(--font-sans);
+  font-size: 16px;
+  line-height: 1.5;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+body {
+  margin: 0;
+  min-height: 100vh;
+  background: var(--canvas);
+  color: var(--text);
+  font-size: var(--fs-body);
+  line-height: var(--lh-body);
+}
+h1, h2, h3, h4, p, dl, dd { margin: 0; }
+h1 {
+  font-family: var(--font-display);
+  font-size: var(--fs-page);
+  line-height: var(--lh-page);
+  font-weight: var(--fw-semibold);
+  letter-spacing: -0.01em;
+}
+h2 { font-size: var(--fs-section); line-height: var(--lh-section); font-weight: var(--fw-semibold); }
+h3, h4 { font-size: var(--fs-body); line-height: var(--lh-body); font-weight: var(--fw-semibold); }
+strong { font-weight: var(--fw-semibold); }
+a { color: var(--accent); text-underline-offset: 3px; }
+bdi { overflow-wrap: anywhere; }
+dt { margin-top: var(--sp-2); font-weight: var(--fw-semibold); }
+dd { margin: 0; user-select: text; }
+pre { margin: var(--sp-2) 0; font: inherit; font-size: var(--fs-small); white-space: pre-wrap; overflow-wrap: anywhere; }
+kbd {
+  padding: 1px 6px;
+  border: 1px solid var(--control);
+  border-bottom-width: 2px;
+  border-radius: var(--r-1);
+  background: var(--surface);
+  font: inherit;
+  font-size: var(--fs-caption);
+}
+::placeholder { color: var(--muted); opacity: 1; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+
+/* Buttons: primary, default, subtle, danger. Add .compact for a 32 px control whose hit area is still 44 px. */
+button, input, select, textarea { font: inherit; color: inherit; min-width: 0; }
+button {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--sp-2);
+  min-height: var(--control-h);
+  padding: 0 var(--sp-4);
+  border: 1px solid var(--control);
+  border-radius: var(--r-2);
+  background: var(--surface);
+  color: var(--text);
+  font-weight: var(--fw-medium);
+  line-height: var(--lh-body);
+  cursor: pointer;
+  transition: background-color var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+}
+button:hover:not(:disabled):not([aria-disabled="true"]) { background: var(--surface-hover); }
+button:disabled, button[aria-disabled="true"] { opacity: 0.6; cursor: not-allowed; }
+button[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-subtle); color: var(--accent); }
+button.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+button.primary:hover:not(:disabled):not([aria-disabled="true"]) { background: var(--accent-hover); border-color: var(--accent-hover); }
+button.primary:active:not(:disabled) { background: var(--accent-pressed); border-color: var(--accent-pressed); }
+button.subtle { border-color: transparent; background: transparent; }
+button.subtle:hover:not(:disabled):not([aria-disabled="true"]) { background: var(--surface-hover); }
+button.danger { border-color: var(--danger); color: var(--danger); }
+button.danger:hover:not(:disabled):not([aria-disabled="true"]) { background: var(--danger-subtle); }
+button.compact { min-height: var(--control-h-sm); padding: 0 var(--sp-3); font-size: var(--fs-small); }
+button.compact::after { content: ""; position: absolute; inset-block: calc((var(--control-h-sm) - var(--hit)) / 2); inset-inline: 0; }
+button.icon { width: var(--control-h); padding: 0; }
+button.icon.compact { width: var(--control-h-sm); }
+button.icon.compact::after { inset: calc((var(--control-h-sm) - var(--hit)) / 2); }
+
+/* Form controls */
+label { display: block; margin: var(--sp-3) 0 var(--sp-1); font-weight: var(--fw-medium); }
+input:not([type="checkbox"]):not([type="radio"]), select, textarea {
+  width: 100%;
+  min-height: var(--control-h);
+  padding: 0 var(--sp-3);
+  border: 1px solid var(--control);
+  border-radius: var(--r-2);
+  background: var(--surface);
+  color: var(--text);
+}
+textarea { min-height: 0; padding: var(--sp-2) var(--sp-3); resize: vertical; white-space: pre-wrap; }
+input[aria-invalid="true"], select[aria-invalid="true"], textarea[aria-invalid="true"] { border-color: var(--danger); box-shadow: 0 0 0 1px var(--danger); }
+input[readonly] { background: var(--canvas); }
+input:disabled, select:disabled, textarea:disabled { opacity: 0.6; }
+input[type="checkbox"], input[type="radio"] {
+  width: 20px;
+  height: 20px;
+  margin-inline-end: var(--sp-2);
+  vertical-align: middle;
+  accent-color: var(--accent);
+}
+fieldset { min-width: 0; margin: var(--sp-4) 0; padding: var(--sp-3); border: 1px solid var(--line); border-radius: var(--r-2); }
+legend { padding: 0 var(--sp-1); font-weight: var(--fw-semibold); }
+summary { min-height: var(--control-h-sm); padding: var(--sp-1) 0; cursor: pointer; }
+
+/* Modal dialog (native <dialog>) */
+dialog {
+  width: min(520px, calc(100vw - 32px));
+  max-height: calc(100vh - 32px);
+  margin: auto;
+  padding: var(--sp-6);
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--r-3);
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: var(--shadow-raised);
+}
+dialog::backdrop { background: var(--scrim); }
+@keyframes fade-in { from { opacity: 0; } }
+dialog[open], dialog[open]::backdrop { animation: fade-in var(--dur-base) var(--ease); }
+dialog h2 { font-size: 1.25rem; line-height: 1.75rem; }
+dialog p { margin-top: var(--sp-3); color: var(--muted); }
+.dialog-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--sp-2); margin-top: var(--sp-6); }
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after, ::backdrop { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
+}
+
+@media (forced-colors: active) {
+  button, input, textarea, select, fieldset, dialog { border-color: CanvasText; }
+  button.primary { background: ButtonFace; color: ButtonText; border-color: ButtonText; }
+  button[aria-pressed="true"] { border: 2px solid Highlight; padding-inline: calc(var(--sp-4) - 1px); }
+  :focus-visible { outline: 2px solid Highlight; }
+}

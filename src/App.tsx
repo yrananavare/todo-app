@@ -1,18 +1,26 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Backup } from "./components/Backup";
+import { BrowseControls } from "./components/BrowseControls";
+import { BrowseList } from "./components/BrowseList";
+import { CaptureBar } from "./components/CaptureBar";
 import { Groups } from "./components/Groups";
 import { Modal } from "./components/Modal";
+import { Sidebar } from "./components/Sidebar";
 import { TaskEditor } from "./components/TaskEditor";
+import type { RowActions } from "./components/TaskRow";
+import { Icon } from "./components/ui/Icon";
 import { Planner, Today, type M3Props } from "./components/Planning";
 import { PlanningSettings } from "./components/PlanningSettings";
 import { Review, type ReviewEditing } from "./components/Review";
 import { m3Api, type BrowsePlanning, type ReviewAction } from "./lib/m3";
 import {
-  acknowledges, editable, editorError, importances, m2Api, statuses, statusLabel, validDate,
+  acknowledges, editable, editorError, m2Api, statusLabel,
   type Ack, type Catalog, type Context, type Detail, type EditableTask, type Group,
   type Mutation, type Page, type Query, type TaskDetail, type TaskSummary, type View,
 } from "./lib/m2";
 import { focusHeading, restoreFocus, trackFocus } from "./lib/focus";
+import { historicalView, isFiltered, openOnlyView } from "./lib/browse";
+import { screenLabels, viewLabels, type Screen } from "./lib/nav";
 import { messages, safeError, type AppError } from "./lib/tasks";
 import { normalizeTitle, titleError } from "./lib/title";
 import { windowApi } from "./lib/window";
@@ -21,13 +29,14 @@ import "./styles.css";
 const initialQuery: Query = { view: "inbox", projectId: null, search: "", status: null, importance: null,
   filterProjectId: null, tagIds: [], due: "any", sort: "newest", cursor: null, workModes: [], planned: { kind: "any" }, followUp: "any" };
 const hardStops = new Set(["SCHEMA_TOO_NEW", "SCHEMA_UNRECOGNIZED", "DATABASE_CORRUPT", "DATABASE_INVALID_DATA"]);
-type Screen = "browse" | "projects" | "groups" | "backup" | "today" | "planning" | "settings" | "daily" | "weekly";
+const savedStatus = "Change saved on this device.";
 type Completion = (ack: Ack, task: TaskDetail | TaskSummary | null) => void;
 type Pending = { intent: Mutation; unknown: boolean; done: Completion; cancelNavigationOnFailure: boolean };
 type Dialog =
   | { kind: "dirty"; next: () => void }
   | { kind: "editorDirty"; next: () => void }
   | { kind: "confirm"; title: string; body: string; action: string; confirm: () => void }
+  | { kind: "shortcuts" }
   | { kind: "close" };
 type Model = {
   query: Query; screen: Screen; page: Page | null; catalog: Catalog | null;
@@ -44,12 +53,6 @@ const initial: Model = { query: initialQuery, screen: "browse", page: null, cata
   busy: null, pending: null, error: null, savedButStale: false, stale: false, status: "",
   dialog: null, windowReady: false, windowError: null, otherDirty: false, componentKey: 0, undo: null,
   planning: null, planDate: null, planTaskId: null, reviewEditing: null };
-const viewLabels: Record<View, string> = { inbox: "Inbox", all: "All tasks", upcoming: "Upcoming",
-  project: "Project", completed: "Completed", archived: "Archived", trash: "Trash", waiting: "Waiting", someday: "Someday" };
-const openOnlyView = (view: View) => ["inbox", "upcoming", "waiting", "someday"].includes(view);
-const historicalView = (view: View) => view === "completed" || view === "archived" || view === "trash";
-const deadlineLabels: Record<Query["due"], string> = { any: "Any deadline", overdue: "Overdue (open)", past: "Past deadline",
-  today: "Due today", future: "Future deadlines", next_seven: "Next 7 days", later: "Later", none: "No deadline" };
 
 export default function App() {
   const [model, setModel] = useState<Model>(initial);
@@ -185,7 +188,7 @@ export default function App() {
       update({ undo: { id: ack.effect.taskId, revision: ack.effect.revision, epoch: ack.resultEpoch } });
     else if (ack.effect.kind === "task" && current.current.undo?.id === ack.effect.taskId)
       update({ undo: null });
-    update({ pending: null, busy: null, error: null, status: "Change saved on this device." });
+    update({ pending: null, busy: null, error: null, status: savedStatus });
     const old = current.current.detail;
     const savedEditor = (ack.effect.kind === "task" || ack.effect.kind === "task_plan") && ack.effect.taskId === old?.task.id ||
       intent?.command === "apply_review_action" && intent.request.entityId === old?.task.id;
@@ -230,7 +233,7 @@ export default function App() {
       acknowledged.current = null;
       update({ savedButStale: false, status: superseded
         ? `This change committed, but a later restore replaced that dataset. Showing the current collection.${preservedDraft ? " Your independent editor draft is retained; review it before leaving." : ""}`
-        : "Change saved on this device." });
+        : savedStatus });
       if (!superseded || !cancelNavigationOnFailure) done(ack, canonicalTask);
     }
   };
@@ -575,7 +578,7 @@ export default function App() {
     JSON.stringify(editable(model.draft)) !== JSON.stringify(editable(model.detail.task)));
   const heading = model.screen === "browse" ? model.query.view === "project"
     ? model.catalog?.projects.find(g => g.id === model.query.projectId)?.name ?? "Project" : viewLabels[model.query.view]
-    : ({ projects: "Projects", groups: "Manage groups", backup: "Backup & restore", today: "Today", planning: "Plan day", settings: "Planning settings", daily: "Daily review", weekly: "Weekly review" })[model.screen];
+    : screenLabels[model.screen];
   const search = (value: string) => {
     if (searchTimer.current !== null) window.clearTimeout(searchTimer.current);
     searchTimer.current = null;
@@ -592,15 +595,33 @@ export default function App() {
     searchTimer.current = null;         setSearchDraft(""); setPlannedDateInput(null);
     changeQuery({ ...initialQuery, view: model.query.view, projectId: model.query.projectId, sort: model.query.view === "upcoming" ? "due" : model.query.view === "waiting" ? "follow_up" : "newest" });
   };
+  const clearFilters = () => {
+    setPlannedDateInput(null);
+    changeQuery({ status: null, importance: null, filterProjectId: null, tagIds: [], due: "any", workModes: [], planned: { kind: "any" }, followUp: "any" });
+  };
   const liveStatus = model.busy === "load" ? model.page ? "Refreshing your tasks..." : "Opening your tasks..." :
     model.busy === "detail" ? "Opening task details..." : model.status;
-  const deadlineChoices: Query["due"][] = ["any", historicalView(model.query.view) ? "past" : "overdue", "today", "future", "next_seven", "later", "none"];
+  const latestRow = useRef<RowActions | null>(null);
+  latestRow.current = {
+    complete: task => statusAction(task, model.page!.epoch),
+    open: task => navigate(() => void loadDetail(task.id)),
+    restore: task => { const epoch = model.page!.epoch; navigate(() => lifecycle(task, epoch, "restore")); },
+    archive: task => { const epoch = model.page!.epoch; navigate(() => lifecycle(task, epoch, "archive")); },
+    activate: task => activateTask(task),
+    plan: task => openPlanner(model.page!.localDate, task.id),
+  };
+  // Stable identity so memoized rows skip re-rendering while the capture field or other state changes.
+  const rowActions = useMemo<RowActions>(() => ({
+    complete: task => latestRow.current!.complete(task), open: task => latestRow.current!.open(task),
+    restore: task => latestRow.current!.restore(task), archive: task => latestRow.current!.archive(task),
+    activate: task => latestRow.current!.activate(task), plan: task => latestRow.current!.plan(task),
+  }), []);
   const confirm: M3Props["confirm"] = (title, body, action, commit) => update({ dialog: { kind: "confirm", title, body, action, confirm: () => { update({ dialog: null }); commit(); } } });
   const m3Props: M3Props = { frozen, active: !model.detail && !model.dialog, generation: model.page?.generation ?? 1, onDirty: otherDirty => update({ otherDirty }),
     onEditDraft: () => { if (!mutationGate.current && !acknowledged.current && current.current.busy !== "save" && !current.current.pending?.unknown) update({ pending: null, error: null }); },
     confirm, onMutation: (intent, done) => void execute(intent, done), onEdit: id => void loadDetail(id) };
   const renderEditor = () => model.detail && model.draft && model.catalog && <TaskEditor detail={model.detail} draft={model.draft} catalog={model.catalog}
-    reviewMode={!!model.reviewEditing} estimateText={model.estimateDraft}
+    today={model.page?.localDate ?? localToday()} reviewMode={!!model.reviewEditing} estimateText={model.estimateDraft}
     onEstimateText={value => update({ estimateDraft: value, draft: { ...model.draft!, estimateMinutes: value === "" ? null : /^\d+$/.test(value) ? Number(value) : Number.NaN }, pending: null, editorValidation: null, error: null })}
     frozen={frozen} dirty={editorDirty} validation={model.editorValidation} conflict={model.conflict}
     onChange={draft => update({ draft, pending: null, editorValidation: null, error: null })}
@@ -614,26 +635,15 @@ export default function App() {
       "Use current revision for reviewed draft", () => void reconcileEditor())} />;
   return <>
     <div className="app-shell">
-      <aside className="sidebar"><strong className="brand">Cue</strong>
-        <nav aria-label="Task views"><button disabled={frozen} aria-current={model.screen === "today" ? "page" : undefined} onClick={() => selectScreen("today")}>Today</button>
-          {(["inbox", "all", "upcoming", "waiting", "someday", "completed", "archived", "trash"] as const).map(view =>
-          <button key={view} disabled={frozen} aria-current={model.screen === "browse" && model.query.view === view ? "page" : undefined}
-            onClick={() => selectView(view)}>{viewLabels[view]} <span>{model.page?.viewTotals[view] ?? "—"}</span></button>)}
-          <button disabled={frozen} aria-current={model.screen === "projects" ? "page" : undefined} onClick={() => selectScreen("projects")}>Projects</button>
-          {model.catalog?.projects.map(g => <button key={g.id} className="project-nav" disabled={frozen}
-            aria-current={model.query.projectId === g.id && model.screen === "browse" ? "page" : undefined}
-            onClick={() => selectView("project", g.id)}><bdi>{g.name}</bdi><span>{g.openTasks}</span></button>)}
-        </nav>
-        <nav aria-label="Data management"><button disabled={frozen} aria-current={model.screen === "groups" ? "page" : undefined} onClick={() => selectScreen("groups")}>Manage groups</button>
-          <button disabled={frozen} aria-current={model.screen === "daily" ? "page" : undefined} onClick={() => selectScreen("daily")}>Daily review</button>
-          <button disabled={frozen} aria-current={model.screen === "weekly" ? "page" : undefined} onClick={() => selectScreen("weekly")}>Weekly review</button>
-          <button disabled={frozen} aria-current={model.screen === "settings" ? "page" : undefined} onClick={() => selectScreen("settings")}>Planning settings</button>
-          <button disabled={frozen} aria-current={model.screen === "backup" ? "page" : undefined} onClick={() => selectScreen("backup")}>Backup &amp; restore</button></nav>
-      </aside>
-      <main className="work-area"><header className="page-heading"><div className="brand-row"><h1 tabIndex={-1}>{heading}</h1><span className="local-badge">On this device</span></div></header>
+      <Sidebar frozen={frozen} screen={model.screen} view={model.query.view} projectId={model.query.projectId}
+        totals={model.page?.viewTotals} projects={model.catalog?.projects ?? []} onScreen={selectScreen} onView={selectView} />
+      <main className="work-area"><header className="page-header"><h1 tabIndex={-1}>{heading}</h1>
+        <div className="header-actions"><p className="status-line" role="status" aria-live="polite">
+          {model.busy === "load" || model.busy === "detail" ? <Icon name="spinner" className="spinner" /> : liveStatus === savedStatus ? <Icon name="success" className="status-ok" /> : null}{liveStatus}</p>
+          <button type="button" className="icon subtle" aria-label="Keyboard shortcuts" title="Keyboard shortcuts" onClick={() => update({ dialog: { kind: "shortcuts" } })}><Icon name="keyboard" /></button></div></header>
         {model.windowError && <section className="notice" role="alert"><p>Cue couldn't prepare or close its window safely. Reopen Cue before making changes.</p><p>Diagnostic ID: {model.windowError.diagnosticId}</p></section>}
         {model.error && <section className={`notice ${model.stale || model.pending?.unknown ? "warning" : ""}`} role="alert">
-          <h2>{model.savedButStale
+          <h2><Icon name={model.stale || model.pending?.unknown ? "warning" : "error"} />{model.savedButStale
             ? acknowledged.current?.ack.effect.kind === "import"
               ? "Your restore committed, but the view could not refresh."
               : "Your change was saved, but the view could not refresh."
@@ -655,7 +665,6 @@ export default function App() {
             {model.error.details?.databasePath && <><dt>Data location</dt><dd>{model.error.details.databasePath}</dd></>}
           </dl></details>
         </section>}
-        <p className="save-status" role="status" aria-live="polite">{liveStatus}</p>
         {model.savedButStale && acknowledged.current && <button disabled={!!model.busy || !!model.windowError || !model.windowReady}
           onClick={() => { const saved = acknowledged.current!; void settle(saved.ack, saved.done); }}>Refresh saved change</button>}
         {model.pending && <div className="actions">
@@ -666,150 +675,44 @@ export default function App() {
           }}>Retry same operation</button>
           {!model.pending.unknown && <button disabled={!!model.busy} onClick={() => update({ pending: null, error: null })}>Keep editing</button>}
         </div>}
-        {model.undo && !model.pending?.unknown && <div className="undo-message" role="status">Task moved to Trash. Any plan reservation remains and still counts until explicitly removed.
-          <button disabled={frozen} onClick={() => {
+        {model.undo && !model.pending?.unknown && <div className="undo-message" role="status"><span>Task moved to Trash. Any plan reservation remains and still counts until explicitly removed.</span>
+          <span className="undo-actions"><button disabled={frozen} onClick={() => {
             const undo = current.current.undo!;
             void execute({ command: "set_task_lifecycle", request: { context: { operationId: crypto.randomUUID(), requestEpoch: undo.epoch },
               version: { id: undo.id, revision: undo.revision }, action: "restore" } }, (ack, canonical) => {
                 update({ undo: null }); finishTaskAction(undo.id, [], ack, canonical);
               });
-          }}>Undo delete</button><button disabled={frozen} onClick={() => update({ undo: null })}>Dismiss</button></div>}
-        {model.planning && !["today", "planning"].includes(model.screen) && <p className={model.planning.wip.overLimit ? "warning-text" : "helper"}>
-          Global WIP: {model.planning.wip.count} started ({model.planning.wip.waitingCount} waiting) · {model.planning.wip.limit === null ? "Warning off" : `advisory limit ${model.planning.wip.limit}`}. Warnings never block work.
+          }}>Undo delete</button><button disabled={frozen} onClick={() => update({ undo: null })}>Dismiss</button></span></div>}
+        {model.planning && !["today", "planning"].includes(model.screen) && <p className={`wip-line ${model.planning.wip.overLimit ? "warning-text" : "helper"}`}>
+          {model.planning.wip.overLimit && <Icon name="warning" />}Global WIP: {model.planning.wip.count} started ({model.planning.wip.waitingCount} waiting) · {model.planning.wip.limit === null ? "Warning off" : `advisory limit ${model.planning.wip.limit}`}. Warnings never block work.
         </p>}
         {!model.page && !model.busy && <button disabled={frozen} onClick={() => void refresh()}>Retry opening tasks</button>}
-        <form className="capture" onSubmit={e => { e.preventDefault(); submitCapture(); }}>
-              <label htmlFor="task-title">Add to Inbox</label><div className="capture-line">
-                <input id="task-title" ref={captureInput} dir="auto" value={model.capture} placeholder="What do you need to do?"
-                  aria-invalid={model.error?.field === "title"}
-                  disabled={!model.page || !model.windowReady || !!model.windowError || (!!model.error && hardStops.has(model.error.code))}
-                  readOnly={model.busy === "save" || !!acknowledged.current || !!model.pending?.unknown} autoComplete="off"
-                  onChange={e => { if (model.busy !== "save" && !model.pending?.unknown) update({ capture: e.target.value, pending: null, error: null }); }}
-                  onCompositionStart={() => { composing.current = true; }} onCompositionEnd={() => { composing.current = false; }}
-                  onKeyDown={e => { if (e.key === "Enter" && (e.nativeEvent.isComposing || composing.current || e.keyCode === 229)) e.preventDefault(); }}
-                  onPaste={e => {
-                    const el = e.currentTarget; const next = model.capture.slice(0, el.selectionStart ?? 0) + e.clipboardData.getData("text") + model.capture.slice(el.selectionEnd ?? model.capture.length);
-                    const code = titleError(next); if (code === "TITLE_CONTROL_CHARACTER" || code === "TITLE_INVALID_UNICODE") {
-                      e.preventDefault(); update({ error: safeError({ code, diagnosticId: crypto.randomUUID(), writeOutcome: "notCommitted", field: "title" }, true) });
-                    }
-                  }} />
-                <button className="primary" type="submit" disabled={frozen || !model.page}>Add to Inbox</button></div>
-              <div className="input-meta"><span>Only saved changes persist.</span><span id="counter" className={Array.from(normalizeTitle(model.capture)).length > 240 ? "over" : undefined}>{Array.from(normalizeTitle(model.capture)).length} / 240</span></div>
-              <p className="helper">Capture never automatically adds work to a day plan.</p>
-        </form>
+        <CaptureBar inputRef={captureInput} composing={composing} value={model.capture} invalid={model.error?.field === "title"}
+          inputDisabled={!model.page || !model.windowReady || !!model.windowError || (!!model.error && hardStops.has(model.error.code))}
+          readOnly={model.busy === "save" || !!acknowledged.current || !!model.pending?.unknown} submitDisabled={frozen || !model.page}
+          onChange={value => { if (model.busy !== "save" && !model.pending?.unknown) update({ capture: value, pending: null, error: null }); }}
+          onPaste={e => {
+            const el = e.currentTarget; const next = model.capture.slice(0, el.selectionStart ?? 0) + e.clipboardData.getData("text") + model.capture.slice(el.selectionEnd ?? model.capture.length);
+            const code = titleError(next); if (code === "TITLE_CONTROL_CHARACTER" || code === "TITLE_INVALID_UNICODE") {
+              e.preventDefault(); update({ error: safeError({ code, diagnosticId: crypto.randomUUID(), writeOutcome: "notCommitted", field: "title" }, true) });
+            }
+          }}
+          onSubmit={() => submitCapture()} />
         {model.screen === "browse" && <div className={`workspace-grid ${model.detail ? "has-editor" : ""}`}>
           <section className="browse" aria-label="Browse tasks" aria-busy={model.busy === "load"}>
-            <form className="search-form" onSubmit={e => { e.preventDefault(); if (!searchComposing.current) search(searchDraft); }}>
-              <label htmlFor="task-search">Search title or notes in this view</label><div className="field-line">
-                <input id="task-search" ref={searchInput} dir="auto" value={searchDraft}
-                  disabled={searchDisabled} onChange={e => {
-                    const value = e.target.value; setSearchDraft(value);
-                    scheduleSearch(value);
-                  }}
-                  onCompositionStart={() => { searchComposing.current = true; scheduleSearch(searchDraft); }}
-                  onCompositionEnd={e => { searchComposing.current = false; scheduleSearch(e.currentTarget.value); }}
-                  onKeyDown={e => { if (e.key === "Enter" && (e.nativeEvent.isComposing || searchComposing.current || e.keyCode === 229)) e.preventDefault(); }} />
-                <button disabled={searchDisabled} type="submit">Search</button></div>
-              <div className="actions"><button disabled={frozen} type="button" onClick={() => { setSearchDraft(""); search(""); }}>Clear search</button>
-                <button disabled={frozen} type="button" onClick={() => changeQuery({ view: "all", projectId: null, search: searchDraft })}>Search all tasks</button></div></form>
-            <div className="filters">
-              {model.query.view !== "inbox" && model.query.view !== "waiting" && model.query.view !== "someday" && <label>Work mode<select disabled={frozen} value={model.query.workModes?.[0] ?? ""}
-                onChange={e => changeQuery({ workModes: e.target.value ? [e.target.value as EditableTask["workMode"]] : [] })}>
-                <option value="">All work modes</option><option value="active">Active</option><option value="waiting">Waiting</option><option value="someday">Someday</option></select></label>}
-              <label>Planned date filter<select disabled={frozen} value={model.query.planned?.kind ?? "any"} onChange={e => {
-                const kind = e.target.value as NonNullable<Query["planned"]>["kind"];
-                const fallbackDate = model.page?.localDate ?? localToday();
-                if (kind === "on_date") { setPlannedDateInput(fallbackDate); changeQuery({ planned: { kind, date: fallbackDate } }); }
-                else { setPlannedDateInput(null); changeQuery({ planned: { kind } }); }
-              }}><option value="any">Any plan assignment</option><option value="unplanned">Unplanned</option><option value="before_today">Before today</option>
-                <option value="today">Today</option><option value="after_today">After today</option><option value="on_date">On a date</option></select></label>
-              {model.query.planned?.kind === "on_date" && <label>Planned on (YYYY-MM-DD, not deadline)<input type="text" inputMode="numeric" placeholder="YYYY-MM-DD" disabled={frozen}
-                value={plannedDateInput ?? model.query.planned.date}
-                aria-invalid={plannedDateInput !== null && !validDate(plannedDateInput)}
-                onChange={e => {
-                  const value = e.target.value; setPlannedDateInput(value);
-                  if (validDate(value)) changeQuery({ planned: { kind: "on_date", date: value } });
-                }} /></label>}
-              {model.query.view === "waiting" && <label>Follow-up filter<select disabled={frozen} value={model.query.followUp ?? "any"} onChange={e => changeQuery({ followUp: e.target.value as Query["followUp"] })}>
-                <option value="any">All follow-ups</option><option value="due">Due / overdue follow-up</option><option value="future">Future follow-up</option><option value="none">No follow-up date</option></select></label>}
-              <label>Status<select disabled={frozen || model.query.view === "completed"} aria-describedby={model.query.view === "completed" ? "completed-status-help" : undefined}
-                value={model.query.status ?? ""} onChange={e => changeQuery({ status: e.target.value as Query["status"] || null })}>
-                <option value="">{model.query.view === "completed" ? "Done only" : openOnlyView(model.query.view) ? "Any open status" : "Any status"}</option>
-                {statuses.filter(s => model.query.view !== "completed" && (!openOnlyView(model.query.view) || s !== "done") && (model.query.view !== "someday" || s !== "in_progress"))
-                  .map(s => <option key={s} value={s}>{statusLabel[s]}</option>)}</select></label>
-              <label>Importance<select disabled={frozen} value={model.query.importance ?? ""} onChange={e => changeQuery({ importance: e.target.value as Query["importance"] || null })}>
-                <option value="">Any importance</option>{importances.map(s => <option key={s}>{s}</option>)}</select></label>
-              <label>Project filter<select disabled={frozen} value={model.query.filterProjectId ?? ""} onChange={e => changeQuery({ filterProjectId: e.target.value || null })}>
-                <option value="">Any project</option><option value="none">No project</option>
-                {model.query.filterProjectId && model.query.filterProjectId !== "none" && !model.catalog?.projects.some(g => g.id === model.query.filterProjectId) &&
-                  <option value={model.query.filterProjectId}>Removed project - clear this filter</option>}
-                {model.catalog?.projects.map(g => <option key={g.id} value={g.id}>{g.name}</option>)}</select></label>
-              <fieldset className="tag-options" disabled={frozen}><legend>Tags (any selected tag)</legend>
-                {model.catalog?.tags.map(g => <label key={g.id}><input type="checkbox" checked={model.query.tagIds.includes(g.id)}
-                  onChange={e => changeQuery({ tagIds: e.target.checked ? [...model.query.tagIds, g.id] : model.query.tagIds.filter(id => id !== g.id) })} /><bdi>{g.name}</bdi></label>)}
-                {model.query.tagIds.filter(id => !model.catalog?.tags.some(g => g.id === id)).map(id =>
-                  <label key={id}><input type="checkbox" checked onChange={() => changeQuery({ tagIds: model.query.tagIds.filter(v => v !== id) })} />Removed tag - clear this filter</label>)}
-                {model.catalog?.tags.length === 0 && model.query.tagIds.length === 0 && <p className="helper">No tags yet.</p>}
-              </fieldset>
-              <label>Deadline<select disabled={frozen} value={model.query.due} onChange={e => changeQuery({ due: e.target.value as Query["due"] })}>
-                {deadlineChoices.map(due => <option key={due} value={due}>{deadlineLabels[due]}</option>)}</select></label>
-              <label>Sort<select disabled={frozen || model.query.view === "upcoming" || model.query.view === "waiting"} aria-describedby={model.query.view === "upcoming" ? "upcoming-sort-help" : model.query.view === "waiting" ? "waiting-sort-help" : undefined}
-                value={model.query.sort} onChange={e => changeQuery({ sort: e.target.value as Query["sort"] })}>
-                <option value="newest">Newest captured</option><option value="oldest">Oldest captured</option><option value="due">Due date</option>
-                <option value="importance">Importance</option><option value="title">Title</option><option value="follow_up">Follow-up date</option><option value="progress">Last meaningful progress</option></select></label>
-            </div>
-            {model.query.view === "completed" && <p className="helper" id="completed-status-help">Completed contains only Done tasks; status filtering is unavailable.</p>}
-            {model.query.view === "upcoming" && <p className="helper" id="upcoming-sort-help">Upcoming groups deadlines by Overdue, Due today, Next 7 days, and Later, then sorts by date.</p>}
-            {model.query.view === "project" && model.catalog && !model.catalog.projects.some(g => g.id === model.query.projectId) &&
-              <p className="helper">This project is no longer in your collection.</p>}
-            <div className="filter-tools"><p>{model.query.search && <>Search: <bdi>{model.query.search}</bdi>. </>}{model.query.status && `Status: ${statusLabel[model.query.status]}. `}
-              {model.query.importance && `Importance: ${model.query.importance}. `}{model.query.due !== "any" && `Deadline: ${deadlineLabels[model.query.due]}. `}
-              {!!model.query.workModes?.length && `Work mode: ${model.query.workModes.join(", ")}. `}
-              {model.query.planned && model.query.planned.kind !== "any" && `Plan: ${model.query.planned.kind === "on_date" ? model.query.planned.date : model.query.planned.kind.replaceAll("_", " ")}. `}
-              {model.query.followUp && model.query.followUp !== "any" && `Follow-up: ${model.query.followUp}. `}
-              {model.query.filterProjectId && <>Project: {model.query.filterProjectId === "none" ? "No project" : <bdi>{model.catalog?.projects.find(g => g.id === model.query.filterProjectId)?.name ?? "Removed project"}</bdi>}. </>}
-              {model.query.tagIds.length > 0 && `Tag filters: ${model.query.tagIds.length} (any selected tag). `}</p>
-              <button disabled={frozen} onClick={clear}>Clear search and filters</button></div>
-            <button disabled={frozen} onClick={() => changeQuery({ status: null, importance: null, filterProjectId: null, tagIds: [], due: "any", workModes: [], planned: { kind: "any" }, followUp: "any" })}>Clear filters</button>
-            <div className="list-heading"><h2>{model.page ? `${model.page.total} matching tasks` : "Tasks"}</h2>
-              <button disabled={frozen} onClick={() => void refresh()}>Refresh</button></div>
-            {model.stale && <p className="helper">Showing the previous result until this query refreshes. Don't interpret it as the new view.</p>}
-            {model.query.view === "inbox" && <p className="helper">Live open active-mode work with no project; Waiting and Someday have their own views.</p>}
-            {model.query.view === "waiting" && <p className="helper" id="waiting-sort-help">Only live open waiting work, ordered by follow-up date with undated work last. Follow-ups are not deadlines and never automatically unblock a task.</p>}
-            {model.query.view === "someday" && <p className="helper">Only live open Someday work. Deferring never changes a real deadline; activating never automatically plans.</p>}
-            {model.query.view === "trash" && <p className="helper">Deleted tasks stay here until you restore them. There is no expiry or permanent-delete action.</p>}
-            {model.page && model.page.tasks.length === 0 && <div className="empty"><h3>{model.query.search || model.query.status || model.query.importance || model.query.tagIds.length > 0 || model.query.due !== "any" || model.query.filterProjectId ||
-              model.query.workModes?.length || model.query.planned && model.query.planned.kind !== "any" || model.query.followUp && model.query.followUp !== "any"
-              ? "No tasks match this view and its filters." : model.query.view === "waiting" ? "No live waiting tasks." : model.query.view === "someday" ? "No Someday tasks. Deferring never changes a real deadline." : "A clear place to start."}</h3></div>}
-            <ul className="task-list">{model.page?.tasks.map((task, i, tasks) => <li className="task-row" key={task.id} data-task-id={task.id}>
-              {model.query.view === "waiting" && (i === 0 || followBucket(task.followUpOn, model.page!.localDate) !== followBucket(tasks[i - 1].followUpOn, model.page!.localDate)) &&
-                <h3 className="deadline-bucket">{followBucket(task.followUpOn, model.page!.localDate)}</h3>}
-              {model.query.view === "upcoming" && (i === 0 || bucket(task.dueOn, model.page!.localDate) !== bucket(tasks[i - 1].dueOn, model.page!.localDate)) &&
-                <h3 className="deadline-bucket">{bucket(task.dueOn, model.page!.localDate)}</h3>}
-              <div className="row-main">{task.trashedAt ? <button disabled={frozen || model.stale} onClick={() => {
-                const epoch = model.page!.epoch; navigate(() => lifecycle(task, epoch, "restore"));
-              }} aria-label={`Restore ${task.title}`}>Restore</button> :
-                <button disabled={frozen || model.stale} className="complete-control" aria-label={`${task.status === "done" ? "Reopen" : "Complete"} ${task.title}`}
-                  onClick={() => statusAction(task, model.page!.epoch)}>{task.status === "done" ? "Done" : "Complete"}</button>}
-                <div className="row-content"><button className="task-title title-button" disabled={frozen || model.stale} onClick={() => navigate(() => void loadDetail(task.id))}><bdi>{task.title}</bdi></button>
-                  <p className="task-meta">{statusLabel[task.status]}{task.importance !== "none" && ` · ${task.importance} importance`}
-                    {task.dueOn && ` · ${task.dueOn < model.page!.localDate ? task.status !== "done" && !task.archivedAt && !task.trashedAt ? "Overdue" : "Past deadline" : task.dueOn === model.page!.localDate ? "Due today" : "Due"} ${task.dueOn}`}
-                    {task.projectId && <> · <bdi>{model.catalog?.projects.find(g => g.id === task.projectId)?.name}</bdi></>}
-                    {model.catalog?.tags.filter(g => task.tagIds.includes(g.id)).map(g => <bdi key={g.id}> · {g.name}</bdi>)}
-                    {task.subtaskCount > 0 && ` · ${task.completedSubtaskCount} of ${task.subtaskCount} checklist items done`}</p>
-                  <p className="task-meta">Work mode: {task.workMode} · {task.estimateMinutes === null ? "Estimate unknown" : `${task.estimateMinutes} min`}
-                    {task.plannedOn && ` · Planned ${task.plannedOn}`}</p>
-                  {task.workMode === "waiting" && <p className="task-meta">{task.status === "done" || task.archivedAt || task.trashedAt ? "Historical blocker" : "Blocked"}: <bdi>{task.waitingReason}</bdi> · {task.status === "done" || task.archivedAt || task.trashedAt ? "Historical follow-up" : "Follow-up"} {task.followUpOn ?? "undated"}</p>}
-                  {!task.archivedAt && !task.trashedAt && task.status !== "done" && task.workMode !== "active" && <div className="actions">
-                    <button disabled={frozen || model.stale} onClick={() => activateTask(task)}>{task.workMode === "waiting" ? "Resolve waiting" : "Activate without planning"}</button>
-                    {task.workMode === "waiting" ? <button disabled={frozen || model.stale} onClick={() => navigate(() => void loadDetail(task.id))}>Change follow-up / blocker</button> :
-                      <button disabled={frozen || model.stale} onClick={() => openPlanner(model.page!.localDate, task.id)}>Activate and plan...</button>}
-                    <button disabled={frozen || model.stale} onClick={() => { const epoch = model.page!.epoch; navigate(() => lifecycle(task, epoch, "archive")); }}>Archive</button>
-                  </div>}
-                  <time className="sr-only" dateTime={task.createdAt}>{task.createdAt}</time></div></div>
-            </li>)}</ul>
-            {model.page?.nextCursor && <button className="load-more" disabled={frozen || model.stale}
-              onClick={() => void refresh({ ...model.query, cursor: model.page!.nextCursor }, true)}>Load {Math.min(100, model.page.total - model.page.tasks.length)} more ({model.page.total - model.page.tasks.length} remaining)</button>}
+            <BrowseControls query={model.query} catalog={model.catalog} today={model.page?.localDate ?? localToday()} frozen={frozen}
+              searchDisabled={searchDisabled} searchDraft={searchDraft} searchInput={searchInput} searchComposing={searchComposing} plannedDateInput={plannedDateInput}
+              onSearchInput={value => { setSearchDraft(value); scheduleSearch(value); }}
+              onSearchCompositionStart={() => { searchComposing.current = true; scheduleSearch(searchDraft); }}
+              onSearchCompositionEnd={value => { searchComposing.current = false; scheduleSearch(value); }}
+              onSearchSubmit={() => { if (!searchComposing.current) search(searchDraft); }}
+              onSearchClear={() => { setSearchDraft(""); search(""); searchInput.current?.focus(); }}
+              onSearchAll={() => changeQuery({ view: "all", projectId: null, search: searchDraft })}
+              onQuery={changeQuery} onPlannedInput={setPlannedDateInput} onClearFilters={clearFilters} onClearAll={clear}
+              onRefresh={() => void refresh()} />
+            <BrowseList page={model.page} query={model.query} catalog={model.catalog} loading={model.busy === "load"} stale={model.stale} frozen={frozen}
+              filtered={isFiltered(model.query)} selectedId={model.detail?.task.id ?? null} actions={rowActions}
+              onLoadMore={() => void refresh({ ...model.query, cursor: model.page!.nextCursor }, true)} />
           </section>
           {renderEditor()}
         </div>}
@@ -822,10 +725,10 @@ export default function App() {
             onClarify={value => { void loadDetail(value.candidate.entityId, value); }} onCapture={() => focusBrowse("capture")} onPause={() => selectScreen("today")}
             onOpenProject={id => selectView("project", id)} />}
         </div>}
-        {model.screen === "projects" && model.catalog && <section><p className="helper">Counts are all live open/completed tasks, independent of task search.</p>
+        {model.screen === "projects" && model.catalog && <section className="projects-screen"><p className="helper">Counts are all live open/completed tasks, independent of task search.</p>
           {model.catalog.projects.length === 0 && <p className="empty">No projects yet. Create one in Manage groups.</p>}
-          <ul className="group-list">{model.catalog.projects.map(g => <li key={g.id}><button disabled={frozen} onClick={() => selectView("project", g.id)}><bdi>{g.name}</bdi></button>
-            <p>{g.openTasks} open · {g.completedTasks} completed · {g.actionableTasks} actionable · {g.waitingTasks} waiting{g.actionableTasks === 0 && " · No actionable next action"}</p></li>)}</ul></section>}
+          <ul className="project-list">{model.catalog.projects.map(g => <li className="card" key={g.id}><button className="project-link" disabled={frozen} onClick={() => selectView("project", g.id)}><Icon name="project" /><bdi>{g.name}</bdi></button>
+            <p className="project-stats">{g.openTasks} open · {g.completedTasks} completed · {g.actionableTasks} actionable · {g.waitingTasks} waiting{g.actionableTasks === 0 && <span className="warning-text"> · No actionable next action</span>}</p></li>)}</ul></section>}
         {model.screen === "groups" && model.catalog && <Groups key={model.componentKey} catalog={model.catalog} frozen={frozen}
           onDirty={otherDirty => update({ otherDirty })} onRemove={removeGroup}
           onClearPending={() => { if (!current.current.pending?.unknown) update({ pending: null, error: null }); }}
@@ -835,9 +738,16 @@ export default function App() {
           onDirty={otherDirty => update({ otherDirty })} onBusy={busy => update({ busy: busy ? "files" : null })}
           onClearPending={() => { if (!current.current.pending?.unknown) update({ pending: null, error: null }); }}
           onMutation={(intent, done) => void execute(intent, done)} />}
-        <footer className="app-footer"><p>Stored on this device. No account or AI needed.</p><p>Ctrl+N capture · Ctrl+F search · Ctrl+S save</p></footer>
       </main>
     </div>
+    {model.dialog?.kind === "shortcuts" && <Modal title="Keyboard shortcuts" onCancel={() => update({ dialog: null })}>
+      <dl className="shortcut-list">
+        <dt><kbd>Ctrl</kbd> + <kbd>N</kbd></dt><dd>Add a task. Jumps to the capture field.</dd>
+        <dt><kbd>Ctrl</kbd> + <kbd>F</kbd></dt><dd>Search the current view.</dd>
+        <dt><kbd>Ctrl</kbd> + <kbd>S</kbd></dt><dd>Save the open task, plan or settings.</dd>
+        <dt><kbd>Esc</kbd></dt><dd>Close the open task and go back to the list. Unsaved edits ask first.</dd>
+      </dl>
+      <div className="dialog-actions"><button data-safe-focus className="primary" onClick={() => update({ dialog: null })}>Close</button></div></Modal>}
     {model.dialog?.kind === "confirm" && <Modal title={model.dialog.title} onCancel={() => update({ dialog: null })}>
       <p><bdi>{model.dialog.body}</bdi></p><div className="dialog-actions"><button data-safe-focus onClick={() => update({ dialog: null })}>Cancel</button>
         <button className="danger" onClick={model.dialog.confirm}>{model.dialog.action}</button></div></Modal>}
@@ -867,16 +777,4 @@ export default function App() {
 function localToday(): string {
   const now = new Date();
   return `${String(now.getFullYear()).padStart(4, "0")}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
-}
-function followBucket(date: string | null, today: string): string {
-  return date === null ? "No follow-up date" : date <= today ? "Follow-up due / overdue" : "Future follow-up";
-}
-
-function bucket(date: string | null, today: string): string {
-  if (!date) return "No deadline";
-  if (date < today) return "Overdue";
-  if (date === today) return "Due today";
-  const end = new Date(`${today}T00:00:00.000Z`); end.setUTCDate(end.getUTCDate() + 7);
-  const cutoff = end.getUTCFullYear() > 9999 ? "9999-12-31" : end.toISOString().slice(0, 10);
-  return date <= cutoff ? "Next 7 days" : "Later";
 }

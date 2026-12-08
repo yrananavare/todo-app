@@ -348,6 +348,9 @@ try {
       evidence.checks.nativeChecklistConsentAndDiscard = true;
       await clickView("All tasks");
       await waitFor("window.__m2Query?.request.view==='all' && document.querySelector('.browse')?.getAttribute('aria-busy')==='false'");
+      // The filter panel is a collapsed disclosure; open it so the tag checkboxes are visible and hit-testable.
+      await session.evaluate(`document.querySelector('.filters-toggle[aria-expanded="false"]')?.click()`);
+      await waitFor(`document.querySelector('.filters-toggle')?.getAttribute('aria-expanded')==='true'`);
       await trustedClick(".filters .tag-options label:nth-of-type(1) input");
       await waitFor("window.__m2Query?.request.filters.tagIds.length===1 && document.querySelector('.browse')?.getAttribute('aria-busy')==='false'");
       await trustedClick(".filters .tag-options label:nth-of-type(2) input");

@@ -9,6 +9,8 @@ export default defineConfig(() => ({
     environment: "jsdom",
     setupFiles: ["./src/test/setup.ts"],
     restoreMocks: true,
+    // Vitest blanks CSS by default; the token contrast test reads tokens.css as text.
+    css: { include: [/styles\/tokens\.css/] },
   },
 
   // Vite options tailored for Tauri development and only applied in `tauri dev` or `tauri build`

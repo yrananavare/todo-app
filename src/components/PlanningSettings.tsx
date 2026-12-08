@@ -45,8 +45,8 @@ export function PlanningSettings(p: M3Props & { settings: Settings; epoch: strin
     };
     document.addEventListener("keydown", key); return () => document.removeEventListener("keydown", key);
   }, [p.active]);
-  return <section aria-label="Planning settings"><h2>Planning settings</h2>
-    <p>These are advisory preferences, not quotas. Changing them does not change task statuses or day budgets.</p>
+  return <section className="settings" aria-label="Planning settings"><h2>Planning settings</h2>
+    <p className="helper">These are advisory preferences, not quotas. Changing them does not change task statuses or day budgets.</p>
     {conflict && <div className="notice warning"><h3>Settings or other data changed while you were editing.</h3>
       <p>Current saved values: focus {p.settings.focusTarget}, WIP {p.settings.wipLimit ?? "off"}, stale {p.settings.staleAfterDays} days.</p>
       <p>Your values: focus {focus}, WIP {wip || "off"}, stale {stale} days.</p>
@@ -54,16 +54,16 @@ export function PlanningSettings(p: M3Props & { settings: Settings; epoch: strin
         () => setBase({ settings: p.settings, epoch: p.epoch, generation: p.generation }))}>Review and reapply settings</button>
       <button disabled={p.frozen} onClick={() => p.confirm("Discard settings draft?", "Task content and budgets are unchanged.", "Reload saved settings", reset)}>Reload saved settings</button>
     </div>}
-    <form onSubmit={e => { e.preventDefault(); save(); }}><fieldset disabled={p.frozen}>
+    <form className="card" onSubmit={e => { e.preventDefault(); save(); }}><fieldset disabled={p.frozen}>
       <legend>Advisory defaults</legend>
       <label htmlFor="settings-focus">Focus target (1–99)</label><input id="settings-focus" inputMode="numeric" value={focus} aria-invalid={invalidField === "settings-focus"} aria-describedby={invalidField === "settings-focus" ? "settings-error" : undefined} onChange={edit(setFocus)} />
       <label htmlFor="settings-wip">WIP warning limit (blank turns warning off)</label><input id="settings-wip" inputMode="numeric" value={wip} aria-invalid={invalidField === "settings-wip"} aria-describedby={invalidField === "settings-wip" ? "settings-error" : undefined} onChange={edit(setWip)} />
       <label htmlFor="settings-stale">Stale threshold in local calendar days (0 turns stale highlighting off)</label><input id="settings-stale" inputMode="numeric" value={stale} aria-invalid={invalidField === "settings-stale"} aria-describedby={invalidField === "settings-stale" ? "settings-error" : undefined} onChange={edit(setStale)} />
     </fieldset>
-      <p>Meaningful progress: starting, reopening, checking an incomplete checklist item, completing, or explicitly marking progress. Cosmetic edits, planning, Waiting changes and review Keep do not reset age.</p>
-      {dirty && <p>● Not saved</p>}{error && <p id="settings-error" role="alert" className="field-error">{error}</p>}
-      <button className="primary" disabled={p.frozen || conflict}>Save planning settings</button>
-      <button type="button" disabled={p.frozen} onClick={cancel}>Cancel settings</button>
+      <p className="helper">Meaningful progress: starting, reopening, checking an incomplete checklist item, completing, or explicitly marking progress. Cosmetic edits, planning, Waiting changes and review Keep do not reset age.</p>
+      {dirty && <p className="draft-state">● Not saved</p>}{error && <p id="settings-error" role="alert" className="field-error">{error}</p>}
+      <div className="actions"><button className="primary" disabled={p.frozen || conflict}>Save planning settings</button>
+        <button type="button" disabled={p.frozen} onClick={cancel}>Cancel settings</button></div>
     </form><p role="status">{message}</p>
   </section>;
 }

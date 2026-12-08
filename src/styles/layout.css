@@ -1,0 +1,115 @@
+/* App shell: sidebar, page header and capture bar.
+   Breakpoints: >= 900 px full sidebar, 641-899 px icon rail, <= 640 px menu disclosure. */
+.app-shell { display: grid; grid-template-columns: var(--sidebar-w) minmax(0, 1fr); min-height: 100vh; }
+
+.sidebar {
+  position: sticky;
+  top: 0;
+  align-self: start;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  height: 100vh;
+  padding: var(--sp-2) var(--sp-3) var(--sp-1);
+  border-inline-end: 1px solid var(--line);
+  background: var(--canvas);
+}
+.sidebar-head { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); min-height: 40px; padding-inline: var(--sp-2); }
+.brand { display: inline-flex; align-items: center; gap: var(--sp-2); font-family: var(--font-display); font-size: var(--fs-section); line-height: var(--lh-section); letter-spacing: -0.01em; }
+.brand-mark { display: grid; place-items: center; width: 28px; height: 28px; border-radius: var(--r-2); background: var(--accent); color: var(--on-accent); }
+.brand-mark .icon { width: 18px; height: 18px; stroke-width: 2.25; vertical-align: baseline; }
+.menu-toggle { display: none; }
+.sidebar-panels { flex: 1; min-height: 0; margin-inline: calc(var(--sp-1) * -1); padding: var(--sp-0) var(--sp-1); overflow-y: auto; overscroll-behavior: contain; }
+.sidebar nav + nav { margin-top: var(--sp-1); padding-top: var(--sp-1); border-top: 1px solid var(--line); }
+.nav-group + .nav-group { margin-top: var(--sp-1); }
+
+.nav-item {
+  justify-content: flex-start;
+  width: 100%;
+  padding: 0 var(--sp-3);
+  border-color: transparent;
+  background: transparent;
+  text-align: start;
+  font-weight: var(--fw-regular);
+}
+.nav-item .icon { color: var(--muted); }
+.nav-item:hover:not(:disabled) { background: var(--surface-hover); }
+.nav-item[aria-current="page"] { background: var(--surface-selected); color: var(--accent); font-weight: var(--fw-semibold); }
+.nav-item[aria-current="page"] .icon { color: var(--accent); }
+.nav-item[aria-current="page"]::before {
+  content: "";
+  position: absolute;
+  inset-block: var(--sp-2);
+  inset-inline-start: 0;
+  width: 3px;
+  border-radius: var(--r-full);
+  background: var(--accent);
+}
+.nav-item.nested { padding-inline-start: calc(var(--sp-3) + 28px); font-size: var(--fs-small); }
+.nav-label { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.nav-count { color: var(--muted); font-size: var(--fs-caption); font-variant-numeric: tabular-nums; }
+
+.work-area { width: 100%; min-width: 0; max-width: calc(var(--content-max) + 2 * var(--sp-8)); margin-inline: auto; padding: var(--sp-6) var(--sp-8) var(--sp-10); }
+.work-area:has(.workspace-grid.has-editor) { max-width: 1440px; }
+
+/* Sticky bars must never hide the control that has focus (WCAG 2.2 SC 2.4.11): reserve their height when scrolling to it. */
+html { scroll-padding-block-start: var(--sticky-top); }
+html:has(.section-header) { scroll-padding-block-start: calc(var(--sticky-top) + 2.75rem); }
+html:has(.editor-actions) { scroll-padding-block-end: 5rem; }
+
+.page-header { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-1) var(--sp-4); min-height: var(--control-h); margin-bottom: var(--sp-3); }
+.page-header h1 { flex: 1 1 12rem; min-width: 0; overflow-wrap: anywhere; }
+.header-actions { display: inline-flex; align-items: center; gap: var(--sp-1); }
+.status-line { display: inline-flex; align-items: center; gap: var(--sp-2); min-height: 24px; color: var(--muted); font-size: var(--fs-small); line-height: var(--lh-small); overflow-wrap: anywhere; }
+
+.capture { margin-bottom: var(--sp-4); }
+.capture-line { min-height: 48px; padding: 1px 1px 1px var(--sp-4); border-radius: var(--r-3); box-shadow: var(--shadow-card); }
+.capture-line > .icon { color: var(--accent); }
+.capture button[type="submit"] { padding-inline: var(--sp-5); border-radius: calc(var(--r-3) - 2px); }
+.capture-meta { display: flex; justify-content: space-between; gap: var(--sp-3); min-height: var(--lh-caption); margin-top: var(--sp-1); padding-inline: var(--sp-1); color: var(--muted); font-size: var(--fs-caption); line-height: var(--lh-caption); }
+.capture-hint, .counter { visibility: hidden; }
+.capture-hint { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.capture:focus-within :is(.capture-hint, .counter), .capture.has-text :is(.capture-hint, .counter) { visibility: visible; }
+.counter { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.counter.over { color: var(--danger); font-weight: var(--fw-semibold); }
+
+.shortcut-list { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: var(--sp-3) var(--sp-4); margin-top: var(--sp-4); }
+.shortcut-list dt { margin: 0; white-space: nowrap; }
+.shortcut-list dd { color: var(--muted); }
+
+@media (min-width: 641px) and (max-width: 899px) {
+  .app-shell { grid-template-columns: var(--rail-w) minmax(0, 1fr); }
+  .sidebar { padding-inline: var(--sp-2); }
+  .sidebar-head { justify-content: center; padding-inline: 0; }
+  .brand-name, .sidebar-head .chip, .nav-label, .nav-count {
+    position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
+  }
+  .nav-item, .nav-item.nested { justify-content: center; padding-inline: 0; }
+  .nav-item.nested { display: none; }
+  .work-area { padding: var(--sp-4) var(--sp-4) var(--sp-8); }
+}
+
+@media (max-width: 640px) {
+  :root { --sticky-top: 49px; } /* closed menu bar: 40px head + 2 x 4px padding + 1px border (.sidebar) */
+  .app-shell { display: block; }
+  .sidebar { z-index: 5; height: auto; max-height: 100vh; padding: var(--sp-1) var(--sp-3); border-inline-end: 0; border-block-end: 1px solid var(--line); }
+  .sidebar-head .chip {
+    position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
+  }
+  .menu-toggle { display: inline-flex; }
+  .sidebar[data-open="false"] .sidebar-panels { display: none; }
+  .sidebar-panels { max-height: calc(100vh - 64px); }
+  .work-area { padding: var(--sp-3) var(--sp-3) var(--sp-8); }
+  /* The hint is the only place this copy appears: show it whole at narrow widths. Revealing it on focus would move the page under a click. */
+  .capture-hint, .counter { visibility: visible; }
+  .capture-hint { white-space: normal; }
+}
+
+@media (max-width: 400px) {
+  .capture-line > .icon { display: none; }
+  .capture-line { padding-inline-start: var(--sp-3); }
+}
+
+@media (forced-colors: active) {
+  .nav-item[aria-current="page"] { border: 2px solid Highlight; }
+}

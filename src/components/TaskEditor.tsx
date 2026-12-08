@@ -1,9 +1,12 @@
 import { useEffect, useRef } from "react";
-import { editable, importances, normalizeNotes, statuses, statusLabel, type Catalog, type Detail, type EditableTask } from "../lib/m2";
+import { addDays, deadlineLabel, uiLocale } from "../lib/dates";
+import { editable, importances, normalizeNotes, statuses, statusLabel, validDate, type Catalog, type Detail, type EditableTask } from "../lib/m2";
 import { normalizeTitle } from "../lib/title";
+import { Chip } from "./ui/Chip";
+import { Icon } from "./ui/Icon";
 
 type Props = {
-  detail: Detail; draft: EditableTask; catalog: Catalog; frozen: boolean; dirty: boolean;
+  detail: Detail; draft: EditableTask; catalog: Catalog; frozen: boolean; dirty: boolean; today: string;
   estimateText?: string; onEstimateText?: (value: string) => void;
   validation: { field: string; message: string } | null;
   conflict: Detail | null; onChange: (draft: EditableTask) => void; onSave: () => void;
@@ -12,6 +15,25 @@ type Props = {
   onPlan?: () => void; onProgress?: () => void;
   reviewMode?: boolean;
 };
+
+const shortcuts: [string, number][] = [["Today", 0], ["Tomorrow", 1], ["Next week", 7]];
+
+/** Quick picks for a date-only field; the typed YYYY-MM-DD value stays the source of truth. */
+function DateShortcuts({ field, today, onPick }: { field: string; today: string; onPick: (iso: string) => void }) {
+  return <div className="date-shortcuts" role="group" aria-label={`${field} shortcuts`}>
+    {shortcuts.map(([label, days]) => <button type="button" className="compact" key={label}
+      aria-label={`Set ${field.toLowerCase()} to ${label.toLowerCase()}`} onClick={() => onPick(addDays(today, days))}>{label}</button>)}
+  </div>;
+}
+
+const excerpt = (text: string) => {
+  const flat = text.replace(/\s+/g, " ").trim();
+  const letters = Array.from(flat);
+  return flat === "" ? "(empty)" : letters.length > 120 ? `${letters.slice(0, 120).join("")}…` : flat;
+};
+const checklistSummary = (items: EditableTask["subtasks"]) => `${items.length} item${items.length === 1 ? "" : "s"}, ${items.filter(item => item.completed).length} done`;
+const groupName = (catalog: Catalog, kind: "projects" | "tags", id: string | null) => id === null ? "None" : catalog[kind].find(g => g.id === id)?.name ?? "Removed";
+const groupNames = (catalog: Catalog, kind: "projects" | "tags", ids: string[]) => ids.length === 0 ? "None" : ids.map(id => groupName(catalog, kind, id)).join(", ");
 export function TaskEditor(p: Props) {
   const title = useRef<HTMLInputElement>(null);
   const back = useRef<HTMLButtonElement>(null);
@@ -80,6 +102,25 @@ export function TaskEditor(p: Props) {
     if (conflict.task.trashedAt !== p.detail.task.trashedAt) list.push(conflict.task.trashedAt ? "Lifecycle: in Trash" : "Lifecycle: restored");
     return list;
   })() : [];
+  const diffRows = conflict ? (() => {
+    const saved = editable(conflict.task), drafted = editable(p.draft);
+    const rows: { field: string; saved: string; draft: string }[] = [];
+    const differs = (field: string, a: string, b: string) => { if (a !== b) rows.push({ field, saved: a, draft: b }); };
+    differs("Title", saved.title, drafted.title);
+    if (saved.notes !== drafted.notes) rows.push({ field: "Notes", saved: excerpt(saved.notes), draft: excerpt(drafted.notes) });
+    differs("Status", statusLabel[saved.status], statusLabel[drafted.status]);
+    differs("Importance", saved.importance, drafted.importance);
+    differs("Deadline", saved.dueOn ?? "None", drafted.dueOn ?? "None");
+    differs("Work mode", saved.workMode, drafted.workMode);
+    differs("Blocking reason", excerpt(saved.waitingReason ?? ""), excerpt(drafted.waitingReason ?? ""));
+    differs("Follow-up date", saved.followUpOn ?? "None", drafted.followUpOn ?? "None");
+    const minutes = (value: number | null) => value === null ? "Unknown" : Number.isNaN(value) ? `Invalid (${p.estimateText ?? ""})` : `${value} min`;
+    differs("Estimate", minutes(saved.estimateMinutes), minutes(drafted.estimateMinutes));
+    differs("Project", groupName(conflict.catalog, "projects", saved.projectId), groupName(p.catalog, "projects", drafted.projectId));
+    differs("Tags", groupNames(conflict.catalog, "tags", saved.tagIds), groupNames(p.catalog, "tags", drafted.tagIds));
+    if (JSON.stringify(saved.subtasks) !== JSON.stringify(drafted.subtasks)) rows.push({ field: "Checklist", saved: checklistSummary(saved.subtasks), draft: checklistSummary(drafted.subtasks) });
+    return rows;
+  })() : [];
   const notesLength = Array.from(normalizeNotes(p.draft.notes)).length;
   const reasonLength = Array.from(normalizeTitle(normalizeNotes(p.draft.waitingReason ?? ""))).length;
   const estimateInput = p.estimateText ?? (p.draft.estimateMinutes === null ? "" : Number.isNaN(p.draft.estimateMinutes) ? "" : String(p.draft.estimateMinutes));
@@ -88,27 +129,36 @@ export function TaskEditor(p: Props) {
     p.detail.task.workMode === "waiting" ? "clear the blocker and follow-up" : null,
     p.detail.task.plannedOn ? `remove the ${p.detail.task.plannedOn} plan reservation` : null,
   ].filter(Boolean);
-  return <section className="editor" aria-labelledby="editor-heading" aria-busy={p.frozen}
+  return <section className="editor card" aria-labelledby="editor-heading" aria-busy={p.frozen}
     onFocusCapture={e => { if (e.target instanceof HTMLElement) lastFocused.current = e.target; }}>
-    <div className="list-heading"><h2 id="editor-heading">Task details</h2><button ref={back} disabled={p.frozen} onClick={p.onCancel}>Back to tasks</button></div>
-    {p.detail.task.trashedAt && <p className="lifecycle-label">In Trash. Restore retains its prior status and archive state.</p>}
-    {p.detail.task.archivedAt && <p className="lifecycle-label">Archived</p>}
+    <div className="editor-head"><button ref={back} type="button" className="subtle" disabled={p.frozen} onClick={p.onCancel}><Icon name="chevron-left" />Back to tasks</button>
+      <h2 id="editor-heading">Task details</h2>
+      <div className="editor-state">{p.dirty && <Chip tone="warning" icon="edit">Not saved</Chip>}</div></div>
+    {p.detail.task.archivedAt && <p className="lifecycle-label"><Icon name="archive" />Archived</p>}
+    {p.detail.task.trashedAt && <p className="lifecycle-label"><Icon name="trash" />In Trash. Restore retains its prior status and archive state.</p>}
     {p.conflict && <section className="notice warning" aria-label="Review conflict">
       <h3>This task changed since you opened it.</h3><p>Your draft is still here. Compare both versions before explicitly reapplying.</p>
       {p.conflict.task.trashedAt && <p>This task is now in Trash. Reload or restore it before saving edits.</p>}
       {changedFields.length > 0 && <p>Changed fields: {changedFields.join(", ")}.</p>}
+      {diffRows.length > 0 && <div className="diff-scroll"><table className="diff-table">
+        <caption className="sr-only">Current saved version compared with your draft</caption>
+        <thead><tr><th scope="col">Field</th><th scope="col">Saved version</th><th scope="col">Your draft</th></tr></thead>
+        <tbody>{diffRows.map(row => <tr key={row.field}><th scope="row">{row.field}</th><td><bdi>{row.saved}</bdi></td><td><bdi>{row.draft}</bdi></td></tr>)}</tbody>
+      </table></div>}
       {p.conflict.generation !== p.detail.generation && <p>The dataset generation changed. Review the current group choices as well as the task.</p>}
       {changedGroups.length > 0 && <ul>{changedGroups.map(g => <li key={`${g.kind}-${g.id}`}>
         {g.kind === "projects" ? "Project" : "Tag"}: <bdi>{g.before ?? "Not in the original catalogue"}</bdi>
         {" to "}<bdi>{g.after ?? "Removed - choose again"}</bdi>
       </li>)}</ul>}
-      <details open><summary>Current saved version</summary><pre>{JSON.stringify(p.conflict.task, null, 2)}</pre></details>
+      <details><summary>Current saved version</summary><pre>{JSON.stringify(p.conflict.task, null, 2)}</pre></details>
       <details><summary>Your draft</summary><pre>{JSON.stringify(
         p.estimateText !== undefined && p.estimateText !== "" && !/^\d+$/.test(p.estimateText) ? { ...p.draft, estimateMinutes: p.estimateText } : p.draft,
         null, 2,
       )}</pre></details>
-      <button disabled={p.frozen} onClick={p.onReload}>Reload saved version</button>
-      <button disabled={p.frozen || !!p.conflict.task.trashedAt} onClick={p.onReconcile}>Review and reapply draft</button>
+      <div className="notice-actions">
+        <button type="button" disabled={p.frozen} onClick={p.onReload}>Reload saved version</button>
+        <button type="button" disabled={p.frozen || !!p.conflict.task.trashedAt} onClick={p.onReconcile}>Review and reapply draft</button>
+      </div>
     </section>}
     <form onSubmit={e => { e.preventDefault(); p.onSave(); }}>
       <fieldset disabled={readOnly}><legend className="sr-only">Editable task fields</legend>
@@ -121,6 +171,7 @@ export function TaskEditor(p: Props) {
           aria-invalid={p.validation?.field === "edit-notes"} aria-describedby={p.validation?.field === "edit-notes" ? "editor-field-error" : undefined}
           onChange={e => change({ notes: e.target.value })} />
         <p className={notesLength > 10000 ? "helper over" : "helper"}>{notesLength} / 10,000 characters. Tabs and newlines are preserved.</p>
+        <h3 className="editor-section">Status and priority</h3>
         <div className="form-grid">
           <div><label htmlFor="edit-status">Status</label><select id="edit-status" value={p.draft.status}
             onChange={e => change({ status: e.target.value as EditableTask["status"] })}>
@@ -145,16 +196,17 @@ export function TaskEditor(p: Props) {
             <input id="edit-follow-up" value={p.draft.followUpOn ?? ""} inputMode="numeric" placeholder="YYYY-MM-DD"
               aria-invalid={p.validation?.field === "edit-follow-up"} aria-describedby={p.validation?.field === "edit-follow-up" ? "editor-field-error" : undefined}
               onChange={e => change({ followUpOn: e.target.value || null })} />
-            <button type="button" onClick={() => change({ followUpOn: null })}>Clear follow-up</button></div>
-          <p>Waiting retains Todo/In progress. Started waiting work remains in global WIP.</p>
-          {(p.draft.status === "done" || p.detail.task.archivedAt || p.detail.task.trashedAt) && <p>These blocking details and follow-up are historical while the task is completed or unavailable; they are not active reminders.</p>}
+            <button type="button" className="compact" onClick={() => change({ followUpOn: null })}>Clear follow-up</button></div>
+          <p className="helper">Waiting retains Todo/In progress. Started waiting work remains in global WIP.</p>
+          {(p.draft.status === "done" || p.detail.task.archivedAt || p.detail.task.trashedAt) && <p className="helper">These blocking details and follow-up are historical while the task is completed or unavailable; they are not active reminders.</p>}
         </>}
         {p.draft.workMode === "someday" && p.detail.task.workMode !== "someday" && <p className="notice warning">
           {somedayConsequences.length > 0
             ? `Save will request consent to ${somedayConsequences.join(", ")}. The real deadline, estimate and checklist stay.`
             : "Moving to Someday keeps the real deadline, estimate and checklist."}
         </p>}
-        {p.detail.task.workMode === "waiting" && p.draft.workMode === "active" && <p>Resolving Waiting clears its blocker/follow-up, retains started state and does not itself record progress.</p>}
+        {p.detail.task.workMode === "waiting" && p.draft.workMode === "active" && <p className="helper">Resolving Waiting clears its blocker/follow-up, retains started state and does not itself record progress.</p>}
+        <h3 className="editor-section">Schedule</h3>
         <label htmlFor="edit-estimate">Estimate in whole minutes (1–1,440; blank means unknown)</label><input id="edit-estimate" inputMode="numeric"
           value={estimateInput}
           aria-invalid={p.validation?.field === "edit-estimate"} aria-describedby={p.validation?.field === "edit-estimate" ? "editor-field-error" : undefined}
@@ -163,13 +215,17 @@ export function TaskEditor(p: Props) {
             if (p.onEstimateText) p.onEstimateText(raw);
             else change({ estimateMinutes: raw === "" ? null : /^\d+$/.test(raw) ? Number(raw) : Number.NaN });
           }} />
-        <p>Estimate covers the whole task, not an additional sum of checklist items. Changes recalculate its current reservation, even in a past plan.</p>
+        <p className="helper">Estimate covers the whole task, not an additional sum of checklist items. Changes recalculate its current reservation, even in a past plan.</p>
         <label htmlFor="edit-due">Deadline (YYYY-MM-DD, date only)</label>
         <div className="field-line"><input id="edit-due" type="text" inputMode="numeric" placeholder="YYYY-MM-DD"
           value={p.draft.dueOn ?? ""} aria-invalid={p.validation?.field === "edit-due"}
           aria-describedby={p.validation?.field === "edit-due" ? "editor-field-error" : undefined}
           onChange={e => change({ dueOn: e.target.value || null })} />
-          <button type="button" onClick={() => change({ dueOn: null })}>Clear date</button></div>
+          <button type="button" className="compact" onClick={() => change({ dueOn: null })}>Clear date</button></div>
+        <DateShortcuts field="Deadline" today={p.today} onPick={iso => change({ dueOn: iso })} />
+        {p.draft.dueOn && validDate(p.draft.dueOn) && <p className="helper">{deadlineLabel(p.draft.dueOn, p.today,
+          p.detail.task.status !== "done" && !p.detail.task.archivedAt && !p.detail.task.trashedAt, uiLocale).text}</p>}
+        <h3 className="editor-section">Organize</h3>
         <label htmlFor="edit-project">Project</label><select id="edit-project" value={p.draft.projectId ?? ""}
           onChange={e => change({ projectId: e.target.value || null })}>
           <option value="">No project (Inbox when open)</option>
@@ -184,22 +240,22 @@ export function TaskEditor(p: Props) {
             <label key={id}><input type="checkbox" checked onChange={() => change({ tagIds: p.draft.tagIds.filter(v => v !== id) })} />Removed tag - clear this assignment</label>)}
         </fieldset>
         <fieldset id="checklist" tabIndex={-1}><legend>Checklist</legend>
-          <ol className="checklist">{p.draft.subtasks.map((s, i) => <li key={s.id}>
+          <ol className="checklist">{p.draft.subtasks.map((s, i) => <li key={s.id} className="checklist-item">
             <label className="check-complete"><input type="checkbox" checked={s.completed}
-              aria-label={`Complete checklist item ${i + 1}: ${s.title}`} onChange={e => checklist(i, { completed: e.target.checked })} />Done</label>
+              aria-label={`Complete checklist item ${i + 1}: ${s.title}`} onChange={e => checklist(i, { completed: e.target.checked })} /></label>
             <label className="sr-only" htmlFor={`child-${s.id}`}>Checklist item {i + 1} title</label>
             <input id={`child-${s.id}`} dir="auto" value={s.title}
               aria-invalid={p.validation?.field === `child-${s.id}`}
               aria-describedby={p.validation?.field === `child-${s.id}` ? "editor-field-error" : undefined}
               onChange={e => checklist(i, { title: e.target.value })} />
-            <div className="actions"><button type="button" disabled={readOnly || i === 0} aria-label={`Move item ${i + 1} up`} onClick={() => move(i, -1)}>Move up</button>
-              <button type="button" disabled={readOnly || i === p.draft.subtasks.length - 1} aria-label={`Move item ${i + 1} down`} onClick={() => move(i, 1)}>Move down</button>
-              <button type="button" onClick={() => {
+            <div className="checklist-actions"><button type="button" className="icon compact subtle" disabled={readOnly || i === 0} aria-label={`Move item ${i + 1} up`} title="Move up" onClick={() => move(i, -1)}><Icon name="up" /></button>
+              <button type="button" className="icon compact subtle" disabled={readOnly || i === p.draft.subtasks.length - 1} aria-label={`Move item ${i + 1} down`} title="Move down" onClick={() => move(i, 1)}><Icon name="down" /></button>
+              <button type="button" className="icon compact subtle" aria-label="Remove checklist item" title="Remove" onClick={() => {
                 checklistFocus.current = (p.draft.subtasks[i + 1] ?? p.draft.subtasks[i - 1])?.id ?? "add";
                 change({ subtasks: p.draft.subtasks.filter(v => v.id !== s.id) });
-              }}>Remove checklist item</button></div>
+              }}><Icon name="close" /></button></div>
           </li>)}</ol>
-          <button type="button" ref={addItem} onClick={() => {
+          <button type="button" ref={addItem} className="compact" onClick={() => {
             const id = crypto.randomUUID(); checklistFocus.current = id;
             change({ subtasks: [...p.draft.subtasks, { id, title: "", completed: false }],
               ...(p.detail.task.status === "done" && p.draft.status === "done" ? { status: "todo" as const } : {}) });
@@ -207,10 +263,10 @@ export function TaskEditor(p: Props) {
         </fieldset>
       </fieldset>
       {p.validation && <p id="editor-field-error" role="alert" className="field-error">{p.validation.message}</p>}
-      {!p.detail.task.trashedAt && <div className="actions"><button className="primary" type="submit" disabled={p.frozen || !!p.conflict}>Save changes</button>
+      {!p.detail.task.trashedAt && <div className="actions editor-actions"><button className="primary" type="submit" disabled={p.frozen || !!p.conflict}>Save changes</button>
         <button type="button" disabled={p.frozen} onClick={p.onCancel}>Cancel</button></div>}
     </form>
-    <section aria-label="Plan link"><p>Planned date: {p.detail.task.plannedOn ?? "Not planned"} (independent of deadline and follow-up).</p>
+    <section className="plan-link" aria-label="Plan link"><p>Planned date: {p.detail.task.plannedOn ?? "Not planned"} (independent of deadline and follow-up).</p>
       {p.onPlan && <button disabled={p.frozen || p.dirty || (!p.detail.task.plannedOn && (p.detail.task.status === "done" || !!p.detail.task.archivedAt || !!p.detail.task.trashedAt))} onClick={p.onPlan}>{p.detail.task.plannedOn ? "Open plan / remove reservation" : "Choose a plan"}</button>}
       {p.dirty && <p>Save or cancel task edits before changing its plan link.</p>}
       {!p.detail.task.plannedOn && (p.detail.task.status === "done" || p.detail.task.archivedAt || p.detail.task.trashedAt) && <p>Only live unfinished work can be newly planned. Existing unavailable reservations can still be inspected and removed.</p>}

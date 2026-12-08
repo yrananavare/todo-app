@@ -3,6 +3,7 @@ import { m2Api, statusLabel, validDate, type Ack, type Mutation, type Query, typ
 import { capacityText, emptyFilters, m3Api, type DraftPreview, type Overview, type PlanChange, type PlanningSnapshot, type PlanVector, type Section } from "../lib/m3";
 import { messages, safeError } from "../lib/tasks";
 import { PlanDifferences, PlanList, titlesOf } from "./PlanView";
+import { Chip } from "./ui/Chip";
 
 export type M3Props = {
   frozen: boolean; generation: number; active?: boolean; onDirty: (dirty: boolean) => void;
@@ -14,12 +15,16 @@ export type M3Props = {
 const queryBase: Query = { view: "all", projectId: null, search: "", status: null, importance: null, filterProjectId: null, tagIds: [], due: "any", sort: "newest", cursor: null };
 export function PlanningSummary({ snapshot }: { snapshot: PlanningSnapshot }) {
   const c = snapshot.capacity, w = snapshot.wip;
-  return <section className="planning-summary" aria-label="Whole-plan and global totals">
-    <p>{c.entryCount} saved reservations across all plan sections; filters do not change these totals.</p>
-    <p className={c.overMinutes || c.unknownCount ? "warning-text" : ""}>{capacityText(c)}</p>
-    <p>{c.completedMinutes} completed planned minutes (still included). {c.unavailableCount} archived/trashed reservations included.</p>
-    <p className={c.focusCount > snapshot.settings.focusTarget ? "warning-text" : ""}>{c.focusCount} focus picks; target {snapshot.settings.focusTarget}. Additional picks are allowed.</p>
-    <p className={w.overLimit ? "warning-text" : ""}>Global WIP: {w.count} started, including {w.waitingCount} waiting{w.limit === null ? "; warning off" : `; advisory limit ${w.limit}`}. Never a task limit.</p>
+  return <section className="planning-summary card" aria-label="Whole-plan and global totals">
+    <p className="summary-note">{c.entryCount} saved reservations across all plan sections; filters do not change these totals.</p>
+    <div className="summary-capacity">
+      {c.budgetMinutes !== null && <meter className="capacity-meter" min={0} max={Math.max(c.budgetMinutes, c.knownMinutes, 1)} low={c.budgetMinutes} high={Math.max(c.budgetMinutes, c.knownMinutes, 1)} optimum={0}
+        value={c.knownMinutes} aria-label="Planned minutes against capacity" />}
+      <p className={c.overMinutes || c.unknownCount ? "warning-text" : ""}>{capacityText(c)}</p>
+    </div>
+    <p className="summary-note">{c.completedMinutes} completed planned minutes (still included). {c.unavailableCount} archived/trashed reservations included.</p>
+    <p className={c.focusCount > snapshot.settings.focusTarget ? "warning-text" : "summary-note"}>{c.focusCount} focus picks; target {snapshot.settings.focusTarget}. Additional picks are allowed.</p>
+    <p className={w.overLimit ? "warning-text" : "summary-note"}>Global WIP: {w.count} started, including {w.waitingCount} waiting{w.limit === null ? "; warning off" : `; advisory limit ${w.limit}`}. Never a task limit.</p>
   </section>;
 }
 export function TaskFacts({ task, date, selectedDate }: { task: TaskSummary; date: string; selectedDate?: string }) {
@@ -85,29 +90,31 @@ export function Today({ date, frozen, generation, onEdit, onPlan }: {
     return () => { window.clearInterval(timer); window.removeEventListener("focus", onFocus); document.removeEventListener("visibilitychange", onFocus); };
   }, [frozen, activeDate]);
   const active = page?.localDate ?? activeDate;
-  return <section aria-label="Today plan" aria-busy={busy}>
-    <div className="list-heading"><h2>Chosen for {active}</h2><button disabled={frozen} onClick={() => onPlan(active)}>Plan day</button></div>
+  return <section className="today" aria-label="Today plan" aria-busy={busy}>
+    <div className="list-heading"><h2>Chosen for {active}</h2><button className="primary" disabled={frozen} onClick={() => onPlan(active)}>Plan day</button></div>
     {page && <PlanningSummary snapshot={page} />}
-    {page && <p>Separate attention lists: {page.attention.carryovers} carryovers, {page.attention.deadlines} deadline items, {page.attention.followups} due follow-ups;
+    {page && <p className="helper">Separate attention lists: {page.attention.carryovers} carryovers, {page.attention.deadlines} deadline items, {page.attention.followups} due follow-ups;
       {" "}{page.attention.distinctTasks} distinct tasks. Categories can overlap each other and chosen work.</p>}
-    {!page && <p>{busy ? "Loading your plan..." : "Plan not available."}</p>}
-    {page?.plan.entries.length === 0 && <p>Nothing chosen for today. Your Inbox and overdue work are still available.</p>}
+    {!page && <p className="helper">{busy ? "Loading your plan..." : "Plan not available."}</p>}
+    {page?.plan.entries.length === 0 && <p className="helper">Nothing chosen for today. Your Inbox and overdue work are still available.</p>}
     {error && <div role="alert" className="notice warning"><p>{error} {page ? "Showing earlier results." : ""}</p><button disabled={busy || frozen} onClick={() => void load()}>Retry plan read</button></div>}
-    <div className="actions" role="group" aria-label="Today sections">{(Object.keys(labels) as Section[]).map(s =>
+    <div className="actions segmented" role="group" aria-label="Today sections">{(Object.keys(labels) as Section[]).map(s =>
       <button key={s} disabled={frozen} aria-pressed={section === s} onClick={() => setSection(s)}>{labels[s]}</button>)}</div>
-    <p>Carryovers, deadlines and follow-ups are separate attention lists. None is automatically selected for Today.</p>
-    <form onSubmit={e => { e.preventDefault(); if (!composing) setSubmitted(query); }}>
+    <p className="helper">Carryovers, deadlines and follow-ups are separate attention lists. None is automatically selected for Today.</p>
+    <form className="inline-form" onSubmit={e => { e.preventDefault(); if (!composing) setSubmitted(query); }}>
       <label htmlFor="plan-search">Search title or notes in this section</label>
-      <input id="plan-search" value={query} disabled={frozen} onChange={e => setQuery(e.target.value)}
-        onCompositionStart={() => setComposing(true)} onCompositionEnd={() => setComposing(false)}
-        onKeyDown={e => { if (e.key === "Enter" && (composing || e.nativeEvent.isComposing || e.keyCode === 229)) e.preventDefault(); }} />
-      <button disabled={frozen}>Search section</button><button type="button" disabled={frozen} onClick={() => { setQuery(""); setSubmitted(""); }}>Clear search</button>
+      <div className="inline-fields">
+        <input id="plan-search" value={query} disabled={frozen} onChange={e => setQuery(e.target.value)}
+          onCompositionStart={() => setComposing(true)} onCompositionEnd={() => setComposing(false)}
+          onKeyDown={e => { if (e.key === "Enter" && (composing || e.nativeEvent.isComposing || e.keyCode === 229)) e.preventDefault(); }} />
+        <button disabled={frozen}>Search section</button><button type="button" disabled={frozen} onClick={() => { setQuery(""); setSubmitted(""); }}>Clear search</button>
+      </div>
     </form>
-    <h3>{labels[section]}{page && page.section === section && ` (${page.total})`}</h3>
-    {page && page.tasks.length === 0 && <p>{submitted ? `No matches in ${labels[section]}.` : `No items in ${labels[section]}.`}</p>}
+    <h3 className="section-title">{labels[section]}{page && page.section === section && ` (${page.total})`}</h3>
+    {page && page.tasks.length === 0 && <p className="helper">{submitted ? `No matches in ${labels[section]}.` : `No items in ${labels[section]}.`}</p>}
     <ul className="task-list">{page?.tasks.map(t => <li className="task-row" key={t.id}>
       <button className="title-button" disabled={frozen || busy || !!error} onClick={() => onEdit(t.id)}><bdi>{t.title}</bdi></button>
-      {page.plan.entries.find(e => e.taskId === t.id)?.focus && <strong> Focus pick</strong>}
+      {page.plan.entries.find(e => e.taskId === t.id)?.focus && <Chip tone="accent" icon="focus">Focus pick</Chip>}
       {(t.archivedAt || t.trashedAt) && <p>{t.trashedAt ? "In Trash" : "Archived"} · reservation still counts; content is not active work.</p>}
       <TaskFacts task={t} date={active} />
       <div className="actions">
@@ -380,11 +387,12 @@ export function Planner(p: M3Props & { date: string; initialTaskId?: string | nu
       setValidation(null);
       const go = () => { setDate(dateInput); setStatus(""); };
       if (dirty) p.confirm("Discard this unsaved plan?", "Changing the date does not move tasks. Only saved plans persist.", "Discard and change date", go); else go();
-    }}><label htmlFor="plan-date">Planned date (not a deadline)</label><input id="plan-date" value={dateInput} disabled={disabled}
-      aria-invalid={validation?.field === "plan-date"} aria-describedby={validation?.field === "plan-date" ? "plan-date-error" : undefined}
-      onChange={e => { setDateInput(e.target.value); setValidation(old => old?.field === "plan-date" ? null : old); }} />
-      {validation?.field === "plan-date" && <p id="plan-date-error" role="alert" className="field-error">{validation.message}</p>}
-      <button disabled={disabled}>Review date</button></form>
+    }}><label htmlFor="plan-date">Planned date (not a deadline)</label>
+      <div className="field-line"><input id="plan-date" value={dateInput} disabled={disabled}
+        aria-invalid={validation?.field === "plan-date"} aria-describedby={validation?.field === "plan-date" ? "plan-date-error" : undefined}
+        onChange={e => { setDateInput(e.target.value); setValidation(old => old?.field === "plan-date" ? null : old); }} />
+        <button disabled={disabled}>Review date</button></div>
+      {validation?.field === "plan-date" && <p id="plan-date-error" role="alert" className="field-error">{validation.message}</p>}</form>
     {dateInput !== date && <p className="notice warning">Date navigation has not been applied. This draft and Save still belong to {date}. Choose Review date to switch deliberately.</p>}
     {nativeDate && base && nativeDate !== base.localDate && dismissedDate !== nativeDate && <div className="notice warning">
       The day changed. {dirty ? `Your unsaved plan is still for ${base.plan.date}.` : `You are viewing the plan for ${base.plan.date}.`}
@@ -430,7 +438,7 @@ export function Planner(p: M3Props & { date: string; initialTaskId?: string | nu
         onChange={e => { setBudget(e.target.value); setValidation(old => old?.field === "plan-budget" ? null : old); }} />
       {validation?.field === "plan-budget" && <p id="plan-budget-error" role="alert" className="field-error">{validation.message}</p>}
       <p>Completed, waiting, archived and trashed reservations still count. Unknown effort is not zero. Saved totals above are not an assertion that an unsaved draft fits.</p>
-      <section aria-label="Native draft preview" className="notice">
+      <section aria-label="Native draft preview" className={previewError ? "draft-preview notice warning" : "draft-preview"}>
         {preview ? <><p>Draft: {capacityText(preview.capacity)}</p>
           <p>{preview.capacity.focusCount} live open focus picks; target {preview.settings.focusTarget}. {preview.capacity.focusCount > preview.settings.focusTarget ? "Above target; Save is still allowed." : ""}</p>
           <p>{preview.capacity.completedMinutes} completed minutes and {preview.capacity.unavailableCount} unavailable reservations are included.</p></> :
@@ -489,14 +497,14 @@ export function Planner(p: M3Props & { date: string; initialTaskId?: string | nu
     <p role="status">{status}</p>
     <section aria-label="Plan task picker"><h3>Choose work deliberately</h3>
       <p>Deadline and selected day are independent. “Due by selected day” is not “overdue”; overdue labels always use native today. Planning does not change a deadline or resolve Waiting.</p>
-      <form onSubmit={e => { e.preventDefault(); if (!composing) setSubmitted(search); }}><label htmlFor="picker-search">Search title or notes to choose work</label>
-        <input id="picker-search" value={search} disabled={disabled} onChange={e => setSearch(e.target.value)}
+      <form className="inline-form" onSubmit={e => { e.preventDefault(); if (!composing) setSubmitted(search); }}><label htmlFor="picker-search">Search title or notes to choose work</label>
+        <div className="inline-fields"><input id="picker-search" value={search} disabled={disabled} onChange={e => setSearch(e.target.value)}
           onCompositionStart={() => setComposing(true)} onCompositionEnd={() => setComposing(false)}
-          onKeyDown={e => { if (e.key === "Enter" && (composing || e.nativeEvent.isComposing || e.keyCode === 229)) e.preventDefault(); }} /><button disabled={disabled}>Search picker</button></form>
+          onKeyDown={e => { if (e.key === "Enter" && (composing || e.nativeEvent.isComposing || e.keyCode === 229)) e.preventDefault(); }} /><button disabled={disabled}>Search picker</button></div></form>
       <label htmlFor="picker-mode">Picker work mode</label><select id="picker-mode" value={mode} disabled={disabled} onChange={e => setMode(e.target.value as typeof mode)}>
         <option value="any">All work modes</option><option value="active">Active</option><option value="waiting">Waiting</option><option value="someday">Someday</option></select>
-      <button disabled={disabled} onClick={() => { setSearch(""); setSubmitted(""); setMode("any"); }}>Clear picker filters</button>
-      <p>{picker?.total ?? "…"} matching tasks. Complete results are paged in blocks of 100.</p>
+      <div className="actions"><button disabled={disabled} onClick={() => { setSearch(""); setSubmitted(""); setMode("any"); }}>Clear picker filters</button></div>
+      <p className="helper">{picker?.total ?? "…"} matching tasks. Complete results are paged in blocks of 100.</p>
       {pickerError && <div className="notice warning" role="alert"><p>{pickerError} Your plan draft is unchanged.</p>
         <button disabled={disabled} onClick={() => setPickerNonce(n => n + 1)}>Retry picker</button></div>}
       <ul className="task-list">{picker?.tasks.map(t => {

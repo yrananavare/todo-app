@@ -122,11 +122,11 @@ export function Backup(p: Props) {
   const groupConflicts = conflicts.filter(c => c.kind === "project" || c.kind === "tag");
   const taskConflicts = conflicts.filter(c => c.kind === "task");
   const visibleConflicts = groupConflicts.length ? groupConflicts : taskConflicts.length ? taskConflicts : conflicts;
-  return <section aria-labelledby="backup-heading" aria-busy={working}>
+  return <section className="backup" aria-labelledby="backup-heading" aria-busy={working}>
     <h2 id="backup-heading">Backup &amp; restore</h2>
     <p className="helper">Backup v2 contains the entire collection, including Completed, Archived, Trash, unused groups, all day plans/reservations, Waiting/Someday metadata and planning settings. Local review checkpoints are not a portable journal. Backups are plaintext, not encrypted.</p>
     <p className="helper">Supported JSON size: 25 MiB. Larger collections require Cue's documented offline data-folder backup. Recovery copies are never automatically deleted.</p>
-    <div className="actions"><button disabled={disabled || !!selection} onClick={() => void run(async () => {
+    <div className="actions"><button className="primary" disabled={disabled || !!selection} onClick={() => void run(async () => {
       const result = await m2Api.export();
       setStatus(result.status === "cancelled" ? "Export cancelled. No backup was saved." :
         `Backup saved: ${result.counts.tasks} tasks, ${result.counts.projects} projects, ${result.counts.tags} tags. ${result.path} · ${result.exportedAt} · SHA-256 ${result.digest}`);
@@ -149,9 +149,9 @@ export function Backup(p: Props) {
           const next = e.target.value as "merge" | "replace"; setMode(next); setResolutions([]);
           void run(() => compute(selection, next, []));
         }}><option value="merge">Merge - keep absent local records</option><option value="replace">Replace all - adopt the entire backup</option></select>
-      <button disabled={disabled} onClick={cancel}>Cancel import</button>
-      {preview && <button disabled={disabled} onClick={reviewAgain}>Refresh preview</button>}
-      {!preview && !working && <button disabled={disabled} onClick={() => void run(() => compute(selection, mode, resolutions))}>Retry preview</button>}
+      <div className="actions"><button disabled={disabled} onClick={cancel}>Cancel import</button>
+        {preview && <button disabled={disabled} onClick={reviewAgain}>Refresh preview</button>}
+        {!preview && !working && <button disabled={disabled} onClick={() => void run(() => compute(selection, mode, resolutions))}>Retry preview</button>}</div>
       {stale && <div className="notice warning"><p>Your data changed. Review a fresh preview.</p></div>}
       {mode === "merge" && conflicts.length > 0 && <>
         {!preview && !working && <p className="helper">The last conflict comparison is retained. Adjust your choices or retry preview before applying.</p>}
@@ -167,7 +167,7 @@ export function Backup(p: Props) {
             setResolutions(choices); void run(() => compute(selection, mode, choices));
           }}>Keep all local task conflicts</button>}
         {visibleConflicts.map(c => {
-          if (c.planning) return <fieldset key={`${c.kind}-${c.id}`} disabled={disabled}>
+          if (c.planning) return <fieldset className="conflict" key={`${c.kind}-${c.id}`} disabled={disabled}>
             <legend>{c.kind}: <bdi>{c.name}</bdi></legend><p>{c.reason}</p>
             <details open><summary>Compare planning consequences</summary>
               {c.planning.kind === "plan" && <><h4>Local plan</h4><PlanList plan={c.planning.local} titles={c.planning.titles} />
@@ -207,7 +207,7 @@ export function Backup(p: Props) {
           const canUseBackup = c.kind === "task" || (isSameIdGroup && reasonKind !== "identity_name_collision");
           const canReuse = c.kind !== "task" && !!c.localId && !isSameIdGroup;
           const diffs = c.kind === "task" ? taskConflictDiffs(c.local, c.incoming) : [];
-          return <fieldset key={`${c.kind}-${c.id}`} disabled={disabled}>
+          return <fieldset className="conflict" key={`${c.kind}-${c.id}`} disabled={disabled}>
           <legend>{c.kind}: <bdi>{c.name}</bdi></legend><p>{c.reason}</p>
           {diffs.length > 0 && <ul>{diffs.map(d => <li key={d}>{d}</li>)}</ul>}
           {c.kind === "task" && isTaskRecord(c.incoming) && c.incoming.workMode === "someday" && c.incoming.status === "in_progress" &&
@@ -265,7 +265,7 @@ export function Backup(p: Props) {
           {c.reason === "import" && <p>Operation {c.operationId} · generation {c.sourceGeneration}</p>}
           <p>SHA-256 {c.digest}</p></details>
         {c.reason === "migration" && <p className="helper">Preview converts the verified SQLite snapshot into a size-limited JSON import. The original remains unchanged.</p>}</div>
-        <button disabled={disabled} onClick={() => choose(c.id)}>Preview this recovery copy</button>
+        <button className="compact" disabled={disabled} onClick={() => choose(c.id)}>Preview this recovery copy</button>
       </li>)}</ul>
     </section>
   </section>;
@@ -282,7 +282,7 @@ function PlanConflictEditor({ local, incoming, titles, disabled, onResolve }: {
     if (budget !== "" && (!/^\d+$/.test(budget) || Number(budget) > 1440)) { setError("Capacity must be blank or 0–1,440 whole minutes."); return; }
     onResolve({ date: local.date, budgetMinutes: budget === "" ? null : Number(budget), entries });
   }}><label>Resulting capacity<input disabled={disabled} inputMode="numeric" value={budget} onChange={e => setBudget(e.target.value)} /></label>
-    <ol>{entries.map((entry, i) => <li key={entry.taskId}><bdi>{title(entry.taskId)}</bdi><label><input disabled={disabled} type="checkbox" checked={entry.focus}
+    <ol className="plan-edit-list">{entries.map((entry, i) => <li key={entry.taskId}><bdi>{title(entry.taskId)}</bdi><label><input disabled={disabled} type="checkbox" checked={entry.focus}
       onChange={e => setEntries(entries.map(v => v.taskId === entry.taskId ? { ...v, focus: e.target.checked } : v))} />Focus</label>
       <button type="button" disabled={disabled || i === 0} aria-label={`Move up: ${title(entry.taskId)}`} onClick={() => { const next = [...entries]; [next[i - 1], next[i]] = [next[i], next[i - 1]]; setEntries(next); }}>Move up</button>
       <button type="button" disabled={disabled || i === entries.length - 1} aria-label={`Move down: ${title(entry.taskId)}`} onClick={() => { const next = [...entries]; [next[i], next[i + 1]] = [next[i + 1], next[i]]; setEntries(next); }}>Move down</button>

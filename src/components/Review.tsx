@@ -164,42 +164,42 @@ export function Review(p: M3Props & { kind: ReviewKind; date: string; onClarify:
             expectedRevision: page.run.revision, step,
           } }, () => { setQuery(""); setSubmitted(""); void load(); });
         }}>
-        {step + 1}. {label} ({page.steps[step].remaining} remaining / {page.steps[step].total} total)</button>)}</nav>
+        <span className="step-num">{step + 1}.</span>{" "}<span className="step-label">{label}</span>{" "}<span className="step-count">({page.steps[step].remaining} remaining / {page.steps[step].total} total)</span></button>)}</nav>
       <h3 id="review-step-heading" tabIndex={-1}>{steps[page.step]}</h3>
       {finishStep ? <p>Review the saved plan and remaining items below, then finish when ready.</p> :
         <p>{page.counts.total} current candidates; {page.counts.reviewed} reviewed; {page.counts.remaining} remaining before search.</p>}
       <p>{page.acknowledgedEntities} distinct entities have an acknowledged action in this run. Changed work can still need review again.</p>
       {page.noLongerAvailable > 0 && <p>{page.noLongerAvailable} previously reviewed entities are no longer available. Their old IDs cannot authorize actions.</p>}
-      {!finishStep && <form onSubmit={e => { e.preventDefault(); if (!composing) setSubmitted(query); }}><label htmlFor="review-search">Search this review step</label>
-        <input id="review-search" value={query} disabled={disabled} onChange={e => setQuery(e.target.value)}
+      {!finishStep && <form className="inline-form" onSubmit={e => { e.preventDefault(); if (!composing) setSubmitted(query); }}><label htmlFor="review-search">Search this review step</label>
+        <div className="inline-fields"><input id="review-search" value={query} disabled={disabled} onChange={e => setQuery(e.target.value)}
           onCompositionStart={() => setComposing(true)} onCompositionEnd={() => setComposing(false)}
           onKeyDown={e => { if (e.key === "Enter" && (composing || e.nativeEvent.isComposing || e.keyCode === 229)) e.preventDefault(); }} /><button disabled={disabled}>Search review</button>
-        <button type="button" disabled={disabled} onClick={() => { setQuery(""); setSubmitted(""); }}>Clear review search</button></form>}
+          <button type="button" disabled={disabled} onClick={() => { setQuery(""); setSubmitted(""); }}>Clear review search</button></div></form>}
       {!finishStep && page.candidates.length === 0 && <p>{submitted ? "No matches in this step." : "No remaining candidates in this step. Other steps may still need review."}</p>}
-      <ul className="task-list">{page.candidates.map(c => <li className="task-row" key={`${c.entityKind}:${c.entityId}`}>
+      <ul className="task-list candidate-list">{page.candidates.map(c => <li className="task-row" key={`${c.entityKind}:${c.entityId}`}>
         <h4 id={`review-item-${c.entityKind}-${c.entityId}`} tabIndex={-1}><bdi>{c.task?.title ?? c.project?.name}</bdi></h4>
         {c.changedSinceReviewed && <p className="warning-text">Changed since reviewed</p>}
-        <ul>{c.reasons.map((r, i) => <li key={i}>{r.label}{r.date && ` · ${r.date}`}{r.clockWarning && " · Clock is earlier than the recorded progress date"}</li>)}</ul>
+        <ul className="review-reasons">{c.reasons.map((r, i) => <li key={i}>{r.label}{r.date && ` · ${r.date}`}{r.clockWarning && " · Clock is earlier than the recorded progress date"}</li>)}</ul>
         {c.project && <p className="task-meta">{c.project.openTasks} open · {c.project.completedTasks} completed · {c.project.actionableTasks} actionable · {c.project.waitingTasks} waiting</p>}
         {c.task && <TaskFacts task={c.task} date={page.localDate} />}
         {c.task && <p>Last progress: {localTime(c.task.lastProgressAt)}. Last explicitly reviewed: {c.task.lastReviewedAt ? localTime(c.task.lastReviewedAt) : "Not yet"}.</p>}
-        <fieldset className="actions" disabled={followDirty}><legend className="sr-only">Review actions for <bdi>{c.task?.title ?? c.project?.name}</bdi></legend>
-          <button disabled={disabled} onClick={() => act(c, { kind: c.entityKind === "project" ? "review_project" : "keep" })}>Keep / acknowledge</button>
-          {c.task ? <><button disabled={disabled} onClick={() => p.onClarify({ candidate: c, page })}>Clarify</button>
-            <button disabled={disabled} onClick={() => act(c, { kind: "archive" })}>Archive</button>
-            <button disabled={disabled} onClick={() => {
+        <fieldset className="actions review-actions" disabled={followDirty}><legend className="sr-only">Review actions for <bdi>{c.task?.title ?? c.project?.name}</bdi></legend>
+          <button className="primary" disabled={disabled} onClick={() => act(c, { kind: c.entityKind === "project" ? "review_project" : "keep" })}>Keep / acknowledge</button>
+          {c.task ? <><button className="compact" disabled={disabled} onClick={() => p.onClarify({ candidate: c, page })}>Clarify</button>
+            <button className="compact" disabled={disabled} onClick={() => act(c, { kind: "archive" })}>Archive</button>
+            <button className="compact" disabled={disabled} onClick={() => {
               const remaining = c.task!.subtaskCount - c.task!.completedSubtaskCount;
               if (remaining) p.confirm(`Complete task and ${remaining} remaining subtasks?`, "Completion and review acknowledgement commit together.", "Complete task and subtasks", () => act(c, { kind: "complete", completeRemainingSubtasks: true }));
               else act(c, { kind: "complete", completeRemainingSubtasks: false });
             }}>Complete</button>
-            {c.task.workMode !== "someday" && <button disabled={disabled} onClick={() => defer(c)}>Defer to Someday</button>}
-            {c.task.workMode === "someday" && <button disabled={disabled} onClick={() => act(c, { kind: "activate" })}>Activate (without planning)</button>}
-            {c.task.workMode === "waiting" && <button disabled={disabled} onClick={() => p.confirm("Resolve Waiting?", "Clear the blocker and follow-up; retain started state, deadline and plan. This does not itself record progress.", "Resolve waiting", () => act(c, { kind: "resolve_waiting" }))}>Resolve waiting</button>}
-            <button disabled={disabled} onClick={() => setPlanner({ candidate: c })}>Plan deliberately</button>
-            {c.task.plannedOn && <button disabled={disabled} onClick={() => act(c, { kind: "defer", choice: "unplan", planGuard: { date: c.task!.plannedOn!, expectedRevision: c.task!.planRevision } })}>Remove from plan</button>}
-            {c.task.workMode !== "someday" && <button disabled={disabled} onClick={() => act(c, { kind: "progress" })}>Mark progress</button>}
-          </> : <>{p.onOpenProject && c.project && <button disabled={disabled} onClick={() => p.onOpenProject!(c.project!.id)}>Inspect project tasks</button>}
-            <button disabled={disabled} onClick={p.onCapture}>Capture an action, then explicitly assign its project</button></>}
+            {c.task.workMode !== "someday" && <button className="compact" disabled={disabled} onClick={() => defer(c)}>Defer to Someday</button>}
+            {c.task.workMode === "someday" && <button className="compact" disabled={disabled} onClick={() => act(c, { kind: "activate" })}>Activate (without planning)</button>}
+            {c.task.workMode === "waiting" && <button className="compact" disabled={disabled} onClick={() => p.confirm("Resolve Waiting?", "Clear the blocker and follow-up; retain started state, deadline and plan. This does not itself record progress.", "Resolve waiting", () => act(c, { kind: "resolve_waiting" }))}>Resolve waiting</button>}
+            <button className="compact" disabled={disabled} onClick={() => setPlanner({ candidate: c })}>Plan deliberately</button>
+            {c.task.plannedOn && <button className="compact" disabled={disabled} onClick={() => act(c, { kind: "defer", choice: "unplan", planGuard: { date: c.task!.plannedOn!, expectedRevision: c.task!.planRevision } })}>Remove from plan</button>}
+            {c.task.workMode !== "someday" && <button className="compact" disabled={disabled} onClick={() => act(c, { kind: "progress" })}>Mark progress</button>}
+          </> : <>{p.onOpenProject && c.project && <button className="compact" disabled={disabled} onClick={() => p.onOpenProject!(c.project!.id)}>Inspect project tasks</button>}
+            <button className="compact" disabled={disabled} onClick={p.onCapture}>Capture an action, then explicitly assign its project</button></>}
         </fieldset>
         {c.task?.workMode === "waiting" && <form onSubmit={e => {
           e.preventDefault();
@@ -223,13 +223,13 @@ export function Review(p: M3Props & { kind: ReviewKind; date: string; onClarify:
               setFollow({ ...follow, [c.entityId]: e.target.value });
             }} />
           {followError[c.entityId] && <p id={`follow-err-${c.entityId}`} role="alert" className="field-error">{followError[c.entityId]}</p>}
-          <button disabled={disabled}>Save follow-up and acknowledge</button><button type="button" disabled={disabled} onClick={() => {
+          <div className="actions"><button disabled={disabled}>Save follow-up and acknowledge</button><button type="button" disabled={disabled} onClick={() => {
             setFollow(old => { const next = { ...old }; delete next[c.entityId]; return next; });
             setFollowError(old => { const next = { ...old }; delete next[c.entityId]; return next; });
-          }}>Cancel follow-up draft</button></form>}
+          }}>Cancel follow-up draft</button></div></form>}
       </li>)}</ul>
-      {page.nextCursor && <button disabled={disabled} onClick={() => void load(true)}>Load more review candidates</button>}
-      {(page.step === 2 && p.kind === "daily" || page.step === 5 && p.kind === "weekly") && <button disabled={disabled || followDirty} onClick={() => setPlanner({ candidate: null })}>Open normal planner</button>}
+      {page.nextCursor && <button className="load-more" disabled={disabled} onClick={() => void load(true)}>Load more review candidates</button>}
+      {(page.step === 2 && p.kind === "daily" || page.step === 5 && p.kind === "weekly") && <div className="actions"><button disabled={disabled || followDirty} onClick={() => setPlanner({ candidate: null })}>Open normal planner</button></div>}
       <section className="review-finish"><p>{page.remainingEntities} distinct items still have at least one remaining category across this review.</p>
         <h3>Saved plan for {page.planning.plan.date}</h3><PlanningSummary snapshot={page.planning} />
         <button className="primary" disabled={disabled || followDirty} onClick={finish}>{page.remainingEntities ? `Finish with ${page.remainingEntities} items left to review` : "Finish review"}</button></section>

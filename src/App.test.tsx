@@ -77,6 +77,48 @@ const open = async (user: ReturnType<typeof userEvent.setup>) => {
   await user.click(screen.getByRole("button", { name: saved.title }));
   return screen.findByLabelText("Title");
 };
+const openFilters = async (user: ReturnType<typeof userEvent.setup>) => {
+  const toggle = screen.getByRole("button", { name: /^Filters/ });
+  if (toggle.getAttribute("aria-expanded") !== "true") await user.click(toggle);
+};
+
+it("keeps the DOM hooks that the native acceptance harnesses drive", async () => {
+  const alpha = "00000000-0000-4000-8000-000000000010";
+  const beta = "00000000-0000-4000-8000-000000000011";
+  tags = [group(alpha, "Alpha"), group(beta, "Beta")];
+  const { user } = await start();
+  const control = () => document.querySelector<HTMLButtonElement>(`.task-row[data-task-id="${saved.id}"] .complete-control`)!;
+  expect(control().textContent).toBe("Complete");
+  expect(control().getAttribute("aria-label")).toBe(`Complete ${saved.title}`);
+  await user.click(control());
+  await waitFor(() => expect(control().textContent).toBe("Done"));
+  expect(control().getAttribute("aria-label")).toBe(`Reopen ${saved.title}`);
+  expect(document.querySelector(".task-row time")).toHaveAttribute("datetime", saved.createdAt);
+  expect(document.querySelector(".task-row time")).toHaveAttribute("aria-hidden", "true");
+  expect(Array.from(document.querySelectorAll("button")).some(b => b.textContent === "Refresh")).toBe(true);
+  expect(document.querySelector(".capture button[type=submit]")).toHaveTextContent("Add to Inbox");
+  expect(document.querySelector(".browse .list-heading h2")).toHaveTextContent("1 matching tasks");
+  const views = Array.from(document.querySelectorAll('nav[aria-label="Task views"] button')).map(b => b.textContent!.trim());
+  for (const label of ["Inbox", "All tasks", "Completed"]) expect(views.some(v => v.startsWith(label))).toBe(true);
+  const select = (label: string) => Array.from(document.querySelectorAll(".filters > label")).find(e => e.textContent!.startsWith(label))!.querySelector("select")!;
+  expect(select("Status")).toBeInTheDocument();
+  expect(select("Deadline")).toBeInTheDocument();
+  expect(document.querySelectorAll(".filters .tag-options input")).toHaveLength(2);
+  expect(document.querySelector(".filters .tag-options label:nth-of-type(2) input")?.closest("label")).toHaveTextContent("Beta");
+  const toggle = document.querySelector<HTMLButtonElement>(".filters-toggle")!;
+  expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await user.click(toggle);
+  expect(toggle).toHaveAttribute("aria-expanded", "true");
+});
+
+it.each([["archivedAt", "Archived", false], ["trashedAt", "In Trash", true]] as const)("labels %s tasks with .lifecycle-label for the native harness", async (field, text, readOnly) => {
+  records = [{ ...saved, [field]: now }];
+  const { user } = await start();
+  await open(user);
+  expect(document.querySelector(".lifecycle-label")?.textContent).toContain(text);
+  if (field === "archivedAt") expect(document.querySelector(".lifecycle-label")?.textContent).toBe("Archived");
+  expect((document.querySelector(".editor fieldset") as HTMLFieldSetElement).disabled).toBe(readOnly);
+});
 
 it("selects any of multiple tags, removes selections, renders matching counts and clears independently", async () => {
   const alpha = "00000000-0000-4000-8000-000000000010";
@@ -90,6 +132,7 @@ it("selects any of multiple tags, removes selections, renders matching counts an
     (!query.importance || task.importance === query.importance) &&
     (!query.search || task.title.includes(query.search))), detailId));
   const { user } = await start();
+  await openFilters(user);
   const filters = within(screen.getByRole("group", { name: "Tags (any selected tag)" }));
   await user.click(filters.getByRole("checkbox", { name: "Alpha" }));
   await screen.findByRole("heading", { name: "2 matching tasks" });
@@ -118,6 +161,7 @@ it("selects any of multiple tags, removes selections, renders matching counts an
   await user.click(screen.getByRole("button", { name: "Clear search" }));
   await screen.findByRole("heading", { name: "2 matching tasks" });
   expect(m2Api.browse).toHaveBeenLastCalledWith(expect.objectContaining({ tagIds: [alpha], search: "" }), null);
+  expect(search).toHaveFocus();
   fireEvent.change(search, { target: { value: saved.title } });
   fireEvent.submit(search.closest("form")!);
   await screen.findByRole("heading", { name: "1 matching tasks" });
@@ -134,6 +178,7 @@ it("selects any of multiple tags, removes selections, renders matching counts an
 it.each(["Inbox", "Upcoming", "All tasks", "Work", "Completed", "Archived", "Trash"])("offers only compatible browse statuses in %s", async view => {
   projects = [group("00000000-0000-4000-8000-000000000010", "Work")];
   const { user } = await start();
+  await openFilters(user);
   await user.click(screen.getByRole("button", { name: new RegExp(`^${view}`) }));
   const status = screen.getByLabelText("Status");
   await waitFor(() => expect(screen.getByRole("button", { name: "Refresh" })).toBeEnabled());
@@ -147,6 +192,7 @@ it.each(["Inbox", "Upcoming", "All tasks", "Work", "Completed", "Archived", "Tra
 it.each(["Inbox", "Upcoming", "All tasks", "Work", "Completed", "Archived", "Trash"])("offers contextual past and future deadlines in %s", async view => {
   projects = [group("00000000-0000-4000-8000-000000000010", "Work")];
   const { user } = await start();
+  await openFilters(user);
   await user.click(screen.getByRole("button", { name: new RegExp(`^${view}`) }));
   const deadline = screen.getByLabelText("Deadline");
   await waitFor(() => expect(deadline).toBeEnabled());
@@ -184,11 +230,11 @@ it.each(["Archived", "Trash", "Completed"])("labels %s past deadlines as histori
     status: view === "Completed" ? "done" : "todo", completedAt: view === "Completed" ? now : null });
   vi.mocked(m2Api.browse).mockImplementation(async query => browse(query.view === view.toLowerCase() ? records.slice(1) : records.slice(0, 1)));
   const { user } = await start();
-  expect(screen.getByText(/Overdue 2026-12-05/)).toBeInTheDocument();
+  expect(screen.getByText(/Overdue · Dec 5/)).toBeInTheDocument();
   await user.click(screen.getByRole("button", { name: new RegExp(`^${view}\\b`) }));
   await screen.findByRole("button", { name: "Historical task" });
-  expect(screen.getByText(/Past deadline 2026-12-05/)).toBeInTheDocument();
-  expect(screen.queryByText(/Overdue 2026-12-05/)).not.toBeInTheDocument();
+  expect(screen.getByText(/Past deadline · Dec 5/)).toBeInTheDocument();
+  expect(screen.queryByText(/Overdue/)).not.toBeInTheDocument();
 });
 
 it("refreshes saved editor state in one combined read without a second detail read", async () => {
@@ -268,6 +314,7 @@ it("debounces scoped search, submits Enter immediately and clears independently 
   await waitFor(() => expect(screen.getByRole("button", { name: "Clear search" })).toBeEnabled());
   await user.click(screen.getByRole("button", { name: "Clear search" }));
   expect(m2Api.browse).toHaveBeenLastCalledWith(expect.objectContaining({ search: "", importance: "high" }), null);
+  await waitFor(() => expect(input).toHaveFocus());
 });
 it("returns editor focus to its title invoker and keeps checklist add/reorder/remove keyboard reachable", async () => {
   const { user } = await start(); await open(user);
@@ -809,8 +856,9 @@ it("keeps a removed project filter visibly clearable and clamps year-9999 Upcomi
   const projectId = "22222222-2222-4222-8222-222222222222";
   projects = [group(projectId, "Launch")];
   const { user } = await start();
+  await openFilters(user);
   await user.selectOptions(screen.getByLabelText("Project filter"), projectId);
-  expect(screen.getByText(/Project:/)).toHaveTextContent("Project: Launch.");
+  expect(screen.getByText(/Project:/)).toHaveTextContent("Project: Launch");
   projects = []; generation++;
   await user.click(screen.getByRole("button", { name: "Refresh" }));
   await waitFor(() => expect(screen.getByLabelText("Project filter")).toHaveValue(projectId));
@@ -913,4 +961,80 @@ it("clears a stale Undo banner after manual restore and announces Undo destinati
   await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Delete to Trash" }));
   await user.click(await screen.findByRole("button", { name: "Undo delete" }));
   await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent(/Todo in Inbox/));
+});
+
+it("lists the keyboard shortcuts in a dialog and returns focus to the button that opened it", async () => {
+  const { user } = await start();
+  const opener = screen.getByRole("button", { name: "Keyboard shortcuts" });
+  await user.click(opener);
+  const dialog = screen.getByRole("dialog", { name: "Keyboard shortcuts" });
+  for (const text of [/Ctrl\s*\+\s*N/, /Ctrl\s*\+\s*F/, /Ctrl\s*\+\s*S/, /Esc/]) expect(dialog).toHaveTextContent(text);
+  await user.click(within(dialog).getByRole("button", { name: "Close" }));
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  expect(opener).toHaveFocus();
+});
+
+it("links the capture hint to the field and counts characters only for the draft", async () => {
+  const { input, user } = await start();
+  expect(input).toHaveAccessibleDescription("Only saved changes persist. Capture never automatically adds work to a day plan.");
+  await user.type(input, "Buy milk");
+  expect(screen.getByText("8 / 240")).toBeInTheDocument();
+});
+
+it("opens and closes the narrow-window menu in memory, then focuses the menu button after navigating", async () => {
+  const { user } = await start();
+  const menu = screen.getByRole("button", { name: "Menu" });
+  expect(menu).toHaveAttribute("aria-expanded", "false");
+  await user.click(menu);
+  expect(menu).toHaveAttribute("aria-expanded", "true");
+  await user.click(screen.getByRole("button", { name: /^Upcoming/ }));
+  await screen.findByRole("heading", { name: "Upcoming", level: 1 });
+  expect(menu).toHaveAttribute("aria-expanded", "false");
+  expect(menu).toHaveFocus();
+});
+
+it("closes the open narrow-window menu on Escape and when focus leaves it, so focus never lands behind the menu", async () => {
+  const { input, user } = await start();
+  const menu = screen.getByRole("button", { name: "Menu" });
+  await user.click(menu);
+  await user.tab();
+  expect(screen.getByRole("button", { name: /^Today/ })).toHaveFocus();
+  expect(menu).toHaveAttribute("aria-expanded", "true");
+  await user.keyboard("{Escape}");
+  expect(menu).toHaveAttribute("aria-expanded", "false");
+  expect(menu).toHaveFocus();
+  await user.click(menu);
+  expect(menu).toHaveAttribute("aria-expanded", "true");
+  await user.click(input);
+  expect(menu).toHaveAttribute("aria-expanded", "false");
+  expect(input).toHaveFocus();
+});
+
+it("fills the deadline from a shortcut, says what it means, and still accepts a typed date", async () => {
+  const { user } = await start(); await open(user);
+  const due = screen.getByLabelText("Deadline (YYYY-MM-DD, date only)");
+  await user.click(screen.getByRole("button", { name: "Set deadline to tomorrow" }));
+  expect(due).toHaveValue("2026-12-07");
+  expect(screen.getByText("Due tomorrow")).toBeInTheDocument();
+  await user.clear(due); await user.type(due, "2026-12-20");
+  expect(screen.getByText("Due Dec 20")).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Clear date" }));
+  expect(due).toHaveValue("");
+});
+
+it("compares the saved version with the draft field by field when a save conflicts", async () => {
+  const { user } = await start(); await open(user);
+  await user.type(screen.getByLabelText("Notes (plain text)"), "My draft note");
+  records[0] = { ...records[0], title: "Renamed elsewhere", importance: "high", revision: 2 }; generation++;
+  vi.mocked(m2Api.mutate).mockRejectedValueOnce(failure("REVISION_CONFLICT", "notCommitted"));
+  await user.click(screen.getByRole("button", { name: "Save changes" }));
+  const conflict = within(await screen.findByRole("region", { name: "Review conflict" }));
+  const table = within(conflict.getByRole("table", { name: "Current saved version compared with your draft" }));
+  expect(table.getByRole("rowheader", { name: "Title" })).toBeInTheDocument();
+  expect(table.getByRole("cell", { name: "Renamed elsewhere" })).toBeInTheDocument();
+  expect(table.getByRole("cell", { name: "Already saved" })).toBeInTheDocument();
+  expect(table.getByRole("rowheader", { name: "Importance" })).toBeInTheDocument();
+  expect(table.getByRole("cell", { name: "My draft note" })).toBeInTheDocument();
+  expect(conflict.getByText(/Changed fields:/)).toBeInTheDocument();
+  expect(conflict.getByRole("button", { name: "Review and reapply draft" })).toBeEnabled();
 });

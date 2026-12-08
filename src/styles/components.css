@@ -1,0 +1,148 @@
+/* Shared primitives: icon, chip, notice, empty state, skeleton, card, spinner. */
+.icon {
+  display: inline-block;
+  flex: none;
+  width: 1.25em;
+  height: 1.25em;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  vertical-align: -0.2em;
+}
+.spinner { animation: spin 900ms linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+
+.card {
+  padding: var(--sp-5);
+  border: 1px solid var(--line);
+  border-radius: var(--r-3);
+  background: var(--surface);
+  box-shadow: var(--shadow-card);
+}
+
+/* Text input with leading icon and trailing actions in one bordered shell (capture bar, search). */
+.input-shell {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  min-height: var(--control-h);
+  padding: 0 var(--sp-1) 0 var(--sp-3);
+  border: 1px solid var(--control);
+  border-radius: var(--r-2);
+  background: var(--surface);
+}
+.input-shell:has(input:focus-visible) { border-color: var(--focus); outline: 2px solid var(--focus); outline-offset: 2px; }
+.input-shell:has(input[aria-invalid="true"]) { border-color: var(--danger); box-shadow: 0 0 0 1px var(--danger); }
+.input-shell > .icon { color: var(--muted); }
+.input-shell input:not([type="checkbox"]):not([type="radio"]) {
+  flex: 1;
+  min-height: calc(var(--control-h) - 2px);
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  outline: none;
+}
+@media (forced-colors: active) {
+  .input-shell { border-color: CanvasText; }
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  max-width: 100%;
+  padding: var(--sp-0) var(--sp-2);
+  border: 1px solid transparent;
+  border-radius: var(--r-full);
+  background: var(--neutral-subtle);
+  color: var(--muted);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+  font-weight: var(--fw-medium);
+  white-space: nowrap;
+}
+.chip .icon { width: 14px; height: 14px; }
+.chip-text { min-width: 0; overflow-wrap: anywhere; white-space: normal; } /* long project and tag names wrap instead of being cut off */
+.chip-accent { background: var(--accent-subtle); color: var(--accent); }
+.chip-info { background: var(--info-subtle); color: var(--info); }
+.chip-warning { background: var(--warning-subtle); color: var(--warning); }
+.chip-danger { background: var(--danger-subtle); color: var(--danger); }
+.chip-success { background: var(--success-subtle); color: var(--success); }
+
+.notice {
+  margin-bottom: var(--sp-4);
+  padding: var(--sp-4);
+  border: 1px solid var(--danger);
+  border-radius: var(--r-3);
+  background: var(--danger-subtle);
+  color: var(--danger);
+  overflow-wrap: anywhere;
+}
+.notice.warning { border-color: var(--warning); background: var(--warning-subtle); color: var(--warning); }
+.notice.info { border-color: var(--info); background: var(--info-subtle); color: var(--info); }
+.notice.success { border-color: var(--success); background: var(--success-subtle); color: var(--success); }
+.notice h2, .notice h3 { font-size: var(--fs-section); line-height: var(--lh-section); }
+.notice h2 { display: flex; align-items: flex-start; gap: var(--sp-2); }
+.notice h2 > .icon { margin-top: 2px; }
+.notice p { margin-top: var(--sp-1); }
+.notice button { margin-top: var(--sp-3); }
+.notice details { margin-top: var(--sp-2); font-size: var(--fs-small); }
+
+.empty {
+  display: grid;
+  justify-items: center;
+  gap: var(--sp-2);
+  padding: var(--sp-10) var(--sp-5);
+  border: 1px solid var(--line);
+  border-radius: var(--r-3);
+  background: var(--surface);
+  text-align: center;
+}
+.empty h3 { font-size: var(--fs-section); line-height: var(--lh-section); }
+.empty p { color: var(--muted); }
+.empty .icon { width: 32px; height: 32px; color: var(--muted); }
+
+.skeleton-list { margin: 0; padding: 0; list-style: none; }
+.skeleton-row {
+  display: grid;
+  grid-template-columns: var(--control-h) 1fr;
+  align-items: center;
+  gap: var(--sp-3);
+  min-height: 64px;
+  padding: var(--sp-2) var(--sp-4);
+  border-bottom: 1px solid var(--line);
+}
+.skeleton-row:last-child { border-bottom: 0; }
+.skeleton-dot { width: 24px; height: 24px; margin-inline: auto; border: 1px solid var(--line); border-radius: var(--r-full); background: var(--neutral-subtle); }
+.skeleton-bar {
+  height: 12px;
+  border: 1px solid transparent;
+  border-radius: var(--r-1);
+  background: linear-gradient(90deg, var(--neutral-subtle) 25%, var(--surface-hover) 50%, var(--neutral-subtle) 75%) 0 0 / 200% 100%;
+  animation: shimmer 1.4s ease-in-out infinite;
+}
+.skeleton-bar.short { width: 40%; height: 10px; margin-top: var(--sp-2); }
+@keyframes shimmer { to { background-position: -200% 0; } }
+
+/* Shared text and form-layout helpers used across screens. */
+.helper { margin-top: var(--sp-2); color: var(--muted); font-size: var(--fs-small); line-height: var(--lh-small); overflow-wrap: anywhere; }
+.field-error { margin-top: var(--sp-2); color: var(--danger); font-size: var(--fs-small); line-height: var(--lh-small); overflow-wrap: anywhere; }
+.warning-text { color: var(--warning); font-weight: var(--fw-semibold); }
+.draft-state { margin: var(--sp-3) 0; color: var(--accent); font-weight: var(--fw-semibold); }
+.field-line, .actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); }
+.field-line > input { flex: 1; width: auto; min-width: 100px; }
+.actions { margin-top: var(--sp-3); }
+@media (forced-colors: active) {
+  .warning-text, .draft-state, .field-error { color: CanvasText; }
+}
+
+/* Motion: one-shot and subtle. base.css turns every animation and transition off under reduced motion,
+   so each rule below must already be in its final state without them. */
+@keyframes draw { from { stroke-dashoffset: 1; } to { stroke-dashoffset: 0; } }
+.status-ok { color: var(--success); }
+.status-ok path { stroke-dasharray: 1; animation: draw var(--dur-base) var(--ease); }
+.notice, .undo-message { animation: fade-in var(--dur-fast) var(--ease); }

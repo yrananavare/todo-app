@@ -90,6 +90,9 @@ Historical harnesses are retained for their matching preserved binaries;
 rebuilding historical milestones requires their matching source revision.
 This executable is not a signed installer or a verified public distribution.
 Capture/listing in the bundled native executable needs no running Vite server.
+The executable embeds its frontend: after UI changes, rebuild with
+`npm.cmd run native:build`. Running `npm.cmd run build` alone updates `dist`,
+not an existing `cue.exe`.
 
 Additional Rust checks:
 
@@ -97,6 +100,19 @@ Additional Rust checks:
 cargo fmt --manifest-path src-tauri\Cargo.toml --check
 cargo clippy --manifest-path src-tauri\Cargo.toml --all-targets -- -D warnings
 ```
+
+## Interface
+
+Cue has a grouped sidebar (Today; Tasks; Projects; Review; Library; then Planning
+settings, Manage groups and Backup & restore), one capture bar above every task
+screen, and a compact task list whose rows show deadline, plan, importance, project,
+tags and checklist progress as chips. Filters live in a collapsed **Filters** panel
+next to search, and active filters appear as removable chips. The sidebar becomes
+an icon rail below 900 px and a **Menu** disclosure below 641 px. Colors follow the
+Windows light/dark setting, with forced-colors and reduced-motion support. The
+keyboard icon in the page header lists the shortcuts (Ctrl+N, Ctrl+F, Ctrl+S, Esc).
+Design tokens live in `src/styles/tokens.css`; the [audit](docs/ui-audit.md) and
+[design and evidence](docs/ui-modernization.md) describe the redesign.
 
 ## Capture and persistence
 
