@@ -998,6 +998,33 @@ These are implementation clarifications, not scope reductions. Source/UI,
 file-backed tests and isolated native observations are mapped separately in
 the [acceptance register](milestone-3-acceptance.md).
 
+Third pass (ARM64 closure) clarifications. Storage keeps one *validated
+dataset* in memory between serialized mutations (section 15's single worker
+is unchanged). It is reused only while the epoch, generation and SQLite
+`PRAGMA data_version` all match the values recorded at the end of this
+process's own last commit; a foreign commit, any storage error or a Replace
+discards it, so a read never returns anything but the committed database. A
+mutation validates only what it touched against that dataset and rewrites only
+the plan rows it changed (unchanged entries keep their rows), while the
+whole-graph validator still runs on every other path and, in test builds, after
+every commit to assert that both agree. Observable behavior, receipts and
+guards are unchanged; this removed the per-action whole-graph re-read and
+re-validation that cost seconds at 10,000 tasks. New date plans are inserted in
+date order so the retained dataset equals a fresh `ORDER BY date` read.
+In the UI, a known-not-committed stale-intent rejection (`REVISION_CONFLICT`,
+`CATALOG_CHANGED`, `STALE_DATASET`, `STALE_IMPORT`, `PLAN_CONFLICT`,
+`SETTINGS_CONFLICT`, `REVIEW_CONFLICT`, `REVIEW_CANDIDATE_CHANGED`,
+`REVIEW_REMAINING_CONFIRMATION_REQUIRED`) leaves **Retry same operation**
+disabled, because resending the identical intent can only fail again; the
+draft is kept and the user reviews a fresh comparison (S10). An unknown
+outcome still offers the same-ID retry. A Planner conflict raised while a
+draft is dirty is announced in the live region, and **Ctrl+S** or Enter in the
+draft form while conflicted moves focus to the conflict heading (Save stays
+disabled) instead of failing silently, so the comparison is a few keystrokes
+away rather than behind the whole picker. After a review action the review
+re-reads itself once, except when the acknowledgement advanced the generation
+(then the shell's generation refresh already reloads it).
+
 **M3 design baseline is complete for the selected scope.** No application
 acceptance is implied by design completeness. The implementation and its
 remaining gates are recorded separately. The prototype is a design

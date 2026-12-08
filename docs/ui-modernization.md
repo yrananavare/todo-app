@@ -289,3 +289,14 @@ Class B (needs a new command, domain change or persisted preference): manual the
 override, saved views, quick-add syntax, inline title and priority edits from a row, bulk select
 and actions. Class A candidates left out by decision: Ctrl+K command palette, drag reordering in
 Plan day (Move up and Move down exist), a board view (see the recommendation in section 9).
+
+### 11.6 Integration with later milestone changes
+
+The UI revision `e627a24` was combined with `main` revision `3e014fb`, retaining its
+stale-intent retry guard, parallel planner reads, conflict focus handling and single review
+reload per acknowledged change. Native sources are unchanged from that `main` revision.
+Three tests in `States.test.tsx` were adapted to the Filters disclosure and the deadline
+and follow-up chips without dropping the original state checks. The combined App, M3, States
+and native-acceptance helper suites pass all 221 tests; the production frontend build passes.
+The native screenshots and performance evidence above describe the original UI verification,
+not a new native runtime run of this integration.

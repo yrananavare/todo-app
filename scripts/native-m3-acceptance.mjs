@@ -8,10 +8,18 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { completeNativeFileDialog, nativeWindowCommand } from "./native-windows.mjs";
 
 const args = process.argv.slice(2);
-const [executableArg, outputArg, mode, previousArg] = args;
-if (!executableArg || !outputArg || args.length > 4 ||
-    (mode !== undefined && (mode !== "--reopen" || !previousArg))) {
-  throw new Error("Usage: node scripts\\native-m3-acceptance.mjs <M3 acceptance exe> <unused evidence directory> [--reopen <prior JSON>]");
+const [executableArg, outputArg, mode, previousArg, phasesArg] = args;
+const usage = "Usage: node scripts\\native-m3-acceptance.mjs <M3 acceptance exe> <unused evidence directory> " +
+  "[--reopen <prior JSON> | --extend <prior JSON> <phase[,phase...]>]";
+if (!executableArg || !outputArg || args.length > 5 ||
+    (mode !== undefined && (!["--reopen", "--extend"].includes(mode) || !previousArg)) ||
+    (mode === "--extend") !== (phasesArg !== undefined)) {
+  throw new Error(usage);
+}
+const phases = phasesArg === undefined ? [] : phasesArg.split(",");
+const closure = mode === "--extend" ? await import("./native-m3-arm64.mjs") : null;
+if (closure && (phases.length === 0 || phases.some(phase => !closure.phaseNames.includes(phase)) || new Set(phases).size !== phases.length)) {
+  throw new Error(`${usage}\nKnown phases: ${closure.phaseNames.join(", ")}`);
 }
 const executable = resolve(executableArg);
 const verified = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
@@ -22,11 +30,11 @@ if (verified.status !== 0) throw new Error("Couldn't verify the native M3 accept
 if (verified.stdout.trim() !== "Cue (Acceptance M3)") throw new Error("Refusing to launch a non-M3-acceptance executable");
 if (!process.env.LOCALAPPDATA) throw new Error("Windows local application-data location is unavailable");
 const root = join(process.env.LOCALAPPDATA, "local.cue.desktop.acceptance.m3");
-const previous = mode === "--reopen" ? JSON.parse(readFileSync(resolve(previousArg), "utf8")) : null;
-if (mode === "--reopen" && (!previous || previous.identity !== "local.cue.desktop.acceptance.m3" ||
+const previous = mode ? JSON.parse(readFileSync(resolve(previousArg), "utf8")) : null;
+if (mode && (!previous || previous.identity !== "local.cue.desktop.acceptance.m3" ||
     typeof previous.dataRoot !== "string" || resolve(previous.dataRoot) !== root ||
     previous.failure || !/^[0-9a-f]{64}$/.test(previous.finalDataSha256))) {
-  throw new Error("Reopen requires successful evidence for the exact M3 acceptance identity");
+  throw new Error(`${mode === "--extend" ? "Extend" : "Reopen"} requires successful evidence for the exact M3 acceptance identity`);
 }
 if (!previous && existsSync(root)) throw new Error("Refusing to change existing M3 acceptance data; preserve it or use a verified --reopen");
 if (previous && !existsSync(root)) throw new Error("Reopen requires the existing M3 acceptance dataset");
@@ -900,6 +908,31 @@ async function scaleAndRestoreFlow(today, before) {
   evidence.finalTaskCount = final.data.tasks.length;
   evidence.reviewCheckpoint = null;
 }
+async function extendFlow(today) {
+  evidence.mode = "extend";
+  evidence.priorRun = { path: resolve(previousArg), runId: previous.runId, finalDataSha256: previous.finalDataSha256,
+    executableSha256: previous.executableSha256, architecture: previous.architecture };
+  evidence.phases = phases;
+  const harness = {
+    evidence, output, root, executable, today, phases, port,
+    get session() { return session; },
+    get app() { return app; },
+    delay, ipc, waitFor, fill, click, clickExpression, trustedClick, view, select, screenshot, reloadUi, native, dialogFile,
+    exportFull, allTasks, capture, updateTask, lifecycle, overview, moveTask, context, guard, vector, shifted, filters, query,
+    todayReady, chooseBackup, resolutions, applyPreview, withFileDialog, dataDigest, canonical, benchmarkFixture,
+    async restart() {
+      await closeClean();
+      app = launch();
+      session = await attach();
+      assert.equal(await native("$p.MainWindowTitle"), "Cue (Acceptance M3)");
+      await waitFor("document.querySelector('#task-title') && !document.querySelector('#task-title').disabled");
+    },
+  };
+  await closure.runClosure(harness, phases);
+  const final = await exportFull("final-state.cue.json");
+  evidence.finalDataSha256 = dataDigest(final.data);
+  evidence.finalTaskCount = final.data.tasks.length;
+}
 async function runScenarios() {
   const page = await allTasks();
   const today = page.localDate;
@@ -909,6 +942,7 @@ async function runScenarios() {
     evidence.finalDataSha256 = dataDigest(restored.data);
     evidence.finalTaskCount = restored.data.tasks.length;
     evidence.checks.nativeReopenFullGraph = true;
+    if (closure) await extendFlow(today);
     return;
   }
   await checkLegacyMigration(today);

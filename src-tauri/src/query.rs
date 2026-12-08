@@ -329,7 +329,7 @@ impl Storage {
         if let Some(id) = &r.detail_id {
             validate_id(id)?;
         }
-        let snapshot = self.snapshot()?;
+        let snapshot = self.snapshot_shared()?;
         let groups = catalog(&snapshot.0);
         let detail = r
             .detail_id
@@ -375,7 +375,7 @@ impl Storage {
         &mut self,
         mut r: QueryRequest,
         date: String,
-        snapshot: Option<(Dataset, String, i64)>,
+        snapshot: Option<(std::sync::Arc<Dataset>, String, i64)>,
     ) -> Result<Page, AppError> {
         if !valid_date(&date) || NaiveDate::parse_from_str(&date, "%Y-%m-%d").is_err() {
             return Err(AppError::new("DATE_EVALUATION_FAILED"));
@@ -398,7 +398,7 @@ impl Storage {
         let hash = database::fingerprint("query_tasks", &r)?;
         let (data, epoch, generation) = match snapshot {
             Some(snapshot) => snapshot,
-            None => self.snapshot()?,
+            None => self.snapshot_shared()?,
         };
         let offset = if let Some(id) = old_cursor {
             let c = self

@@ -30,6 +30,8 @@ const initialQuery: Query = { view: "inbox", projectId: null, search: "", status
   filterProjectId: null, tagIds: [], due: "any", sort: "newest", cursor: null, workModes: [], planned: { kind: "any" }, followUp: "any" };
 const hardStops = new Set(["SCHEMA_TOO_NEW", "SCHEMA_UNRECOGNIZED", "DATABASE_CORRUPT", "DATABASE_INVALID_DATA"]);
 const savedStatus = "Change saved on this device.";
+// The server rejected these because the draft's guards no longer match the data, so resending the identical intent can only fail again.
+const staleIntentCodes = new Set(["REVISION_CONFLICT", "CATALOG_CHANGED", "STALE_DATASET", "STALE_IMPORT", "PLAN_CONFLICT", "SETTINGS_CONFLICT", "REVIEW_CONFLICT", "REVIEW_CANDIDATE_CHANGED", "REVIEW_REMAINING_CONFIRMATION_REQUIRED"]);
 type Completion = (ack: Ack, task: TaskDetail | TaskSummary | null) => void;
 type Pending = { intent: Mutation; unknown: boolean; done: Completion; cancelNavigationOnFailure: boolean };
 type Dialog =
@@ -669,7 +671,7 @@ export default function App() {
           onClick={() => { const saved = acknowledged.current!; void settle(saved.ack, saved.done); }}>Refresh saved change</button>}
         {model.pending && <div className="actions">
           <button disabled={!!model.busy} onClick={() => void checkOperation()}>Check operation</button>
-          <button disabled={!!model.busy || !!model.conflict || !model.windowReady} onClick={() => {
+          <button disabled={!!model.busy || !!model.conflict || !model.windowReady || (!model.pending.unknown && !!model.error && staleIntentCodes.has(model.error.code))} onClick={() => {
             const pending = current.current.pending!;
             void execute(pending.intent, pending.done, { safeRetry: true, cancelNavigationOnFailure: pending.cancelNavigationOnFailure });
           }}>Retry same operation</button>

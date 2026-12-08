@@ -21,15 +21,23 @@ pub(crate) fn mutate<T: serde::Serialize>(
     if !frozen {
         store.unresolved_intent = Some((epoch.into(), id.into()));
     }
-    let result = (|| {
+    let result: Result<_, AppError> = (|| {
+        let cached = store.cache.as_ref().map(|c| {
+            (
+                c.epoch.clone(),
+                c.generation,
+                c.data_version,
+                c.data.clone(),
+            )
+        });
         let conn = store.ensure_open()?;
-        database::transaction(conn, || {
+        let (ack, data) = database::transaction(conn, || {
             if let Some((saved, mut ack)) = database::receipt(conn, epoch, id)? {
                 if hash != saved {
                     return Err(AppError::new("OPERATION_ID_CONFLICT"));
                 }
                 ack.replayed = true;
-                return Ok(ack);
+                return Ok((ack, None));
             }
             if frozen {
                 return Err(AppError::new("CHANGE_UNCONFIRMED"));
@@ -38,13 +46,18 @@ pub(crate) fn mutate<T: serde::Serialize>(
             if current != epoch {
                 return Err(AppError::new("STALE_DATASET"));
             }
-            let before = database::read_dataset(conn)?;
-            let mut after = before.clone();
+            // The write lock is held, so an unchanged epoch/generation/data_version proves the cached graph is current.
+            let version = database::data_version(conn)?;
+            let before = match cached {
+                Some((e, g, v, data)) if e == current && g == generation && v == version => data,
+                _ => std::sync::Arc::new(database::read_dataset(conn)?),
+            };
+            let mut after = (*before).clone();
             let effect = operation(&mut after, generation, database::capture_high_water(conn)?)?;
             after
-                .validate()
+                .validate_against(&before)
                 .map_err(|_| AppError::new("REFERENCE_MISSING"))?;
-            let changed = before != after;
+            let changed = *before != after;
             let generation = if changed {
                 checked_next(generation, "GENERATION_EXHAUSTED")?
             } else {
@@ -72,9 +85,32 @@ pub(crate) fn mutate<T: serde::Serialize>(
             database::insert_receipt(conn, kind, epoch, id, &hash, &ack)?;
             #[cfg(test)]
             crate::m3_tests::crash_at("before_receipt_commit");
-            Ok(ack)
-        })
+            Ok((
+                ack,
+                Some(if changed {
+                    std::sync::Arc::new(after)
+                } else {
+                    before
+                }),
+            ))
+        })?;
+        let version = database::data_version(conn).ok();
+        Ok((ack, data, version))
     })();
+    let result = result.map(|(ack, data, version)| {
+        // A replay changes nothing, so the existing cache stays valid.
+        if let Some(data) = data {
+            store.cache = version.map(|data_version| crate::storage::DatasetCache {
+                epoch: ack.result_epoch.clone(),
+                generation: ack.committed_generation,
+                data_version,
+                data,
+            });
+            #[cfg(test)]
+            crate::storage::verify_cache(store);
+        }
+        ack
+    });
     #[cfg(test)]
     if result.is_ok() {
         crate::m3_tests::crash_at("after_mutation_commit");
@@ -222,7 +258,7 @@ pub(crate) fn apply_update(data: &mut Dataset, r: &UpdateRequest) -> Result<Effe
 }
 impl Storage {
     pub fn catalog(&mut self) -> Result<CatalogResponse, AppError> {
-        let (data, epoch, generation) = self.snapshot()?;
+        let (data, epoch, generation) = self.snapshot_shared()?;
         let c = catalog(&data);
         Ok(CatalogResponse {
             epoch,
@@ -233,7 +269,7 @@ impl Storage {
     }
     pub fn detail(&mut self, id: String) -> Result<DetailResponse, AppError> {
         validate_id(&id)?;
-        let (data, epoch, generation) = self.snapshot()?;
+        let (data, epoch, generation) = self.snapshot_shared()?;
         let task = data
             .tasks
             .iter()
@@ -511,20 +547,54 @@ impl Storage {
         Ok(result)
     }
     pub(crate) fn snapshot(&mut self) -> Result<(Dataset, String, i64), AppError> {
+        let (data, epoch, generation) = self.snapshot_shared()?;
+        Ok(((*data).clone(), epoch, generation))
+    }
+    /// A complete, validated, canonical dataset at one epoch/generation. The decoded dataset is reused while the
+    /// epoch, generation and SQLite `data_version` are unchanged; any difference (including an external commit)
+    /// or any earlier failure re-reads and re-validates the whole graph inside a read transaction.
+    pub(crate) fn snapshot_shared(
+        &mut self,
+    ) -> Result<(std::sync::Arc<Dataset>, String, i64), AppError> {
         #[cfg(test)]
         {
             self.snapshot_reads += 1;
+        }
+        let (epoch, generation, version) = {
+            let conn = self.ensure_open()?;
+            let (epoch, generation) = database::meta(conn)?;
+            (epoch, generation, database::data_version(conn)?)
+        };
+        if let Some(cache) = &self.cache
+            && cache.epoch == epoch
+            && cache.generation == generation
+            && cache.data_version == version
+        {
+            return Ok((cache.data.clone(), epoch, generation));
+        }
+        self.cache = None;
+        #[cfg(test)]
+        {
+            self.dataset_reads += 1;
         }
         let conn = self.ensure_open()?;
         conn.execute_batch("BEGIN").map_err(AppError::sql)?;
         let result = (|| {
             let (epoch, generation) = database::meta(conn)?;
-            Ok((database::read_dataset(conn)?, epoch, generation))
+            let version = database::data_version(conn)?;
+            Ok((database::read_dataset(conn)?, epoch, generation, version))
         })();
         match result {
-            Ok(x) => {
+            Ok((data, epoch, generation, version)) => {
                 conn.execute_batch("COMMIT").map_err(AppError::sql)?;
-                Ok(x)
+                let data = std::sync::Arc::new(data);
+                self.cache = Some(crate::storage::DatasetCache {
+                    epoch: epoch.clone(),
+                    generation,
+                    data_version: version,
+                    data: data.clone(),
+                });
+                Ok((data, epoch, generation))
             }
             Err(e) => Err(database::rollback(conn, e, false)),
         }
