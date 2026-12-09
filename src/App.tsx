@@ -63,6 +63,7 @@ export default function App() {
   const [plannedDateInput, setPlannedDateInput] = useState<string | null>(null);
   const [todayCaptureOpen, setTodayCaptureOpen] = useState(false);
   const [todayDate, setTodayDate] = useState<string | null>(null);
+  const [todayCount, setTodayCount] = useState<number | undefined>(undefined);
   const current = useRef(model);
   const captureInput = useRef<HTMLInputElement>(null);
   const captureToggle = useRef<HTMLButtonElement>(null);
@@ -89,9 +90,10 @@ export default function App() {
   const dirty = () => dirtyEditor() || !!current.current.capture || current.current.otherDirty;
   const context = (epoch = current.current.page?.epoch ?? current.current.catalog!.epoch): Context =>
     ({ operationId: crypto.randomUUID(), requestEpoch: epoch });
+  const captureInline = (screen: Screen, view: View) => screen === "browse" && !historicalView(view);
   const focusCapture = () => {
     if (current.current.dialog) return;
-    if (current.current.screen === "today" || current.current.screen === "planning") {
+    if (!captureInline(current.current.screen, current.current.query.view)) {
       focusCaptureAfterOpen.current = true;
       setTodayCaptureOpen(true);
     }
@@ -168,16 +170,21 @@ export default function App() {
   const selectView = (view: View, projectId: string | null = null) => navigate(() => {
     if (searchTimer.current !== null) window.clearTimeout(searchTimer.current);
     setSearchDraft(""); setPlannedDateInput(null);
+    if (historicalView(view)) setTodayCaptureOpen(false);
     const query = { ...initialQuery, view, projectId, sort: view === "upcoming" ? "due" as const : view === "waiting" ? "follow_up" as const : "newest" as const };
     update({ screen: "browse", detail: null, draft: null, estimateDraft: "", conflict: null, otherDirty: false, query, pending: null, reviewEditing: null, componentKey: current.current.componentKey + 1 });
     void refresh(query);
   });
   const selectScreen = (screen: Screen) => navigate(() => {
     if (searchTimer.current !== null) window.clearTimeout(searchTimer.current);
-    if (screen === "today") { setTodayCaptureOpen(false); setTodayDate(null); }
+    setTodayCaptureOpen(false);
+    if (screen === "today") setTodayDate(null);
     update({ screen, detail: null, draft: null, estimateDraft: "", conflict: null, otherDirty: false, pending: null, reviewEditing: null, componentKey: current.current.componentKey + 1 });
   });
-  const openPlanner = (date: string, taskId: string | null = null) => navigate(() => update({ screen: "planning", planDate: date, planTaskId: taskId, detail: null, draft: null, estimateDraft: "", conflict: null, otherDirty: false, reviewEditing: null, componentKey: current.current.componentKey + 1 }));
+  const openPlanner = (date: string, taskId: string | null = null) => navigate(() => {
+    setTodayCaptureOpen(false);
+    update({ screen: "planning", planDate: date, planTaskId: taskId, detail: null, draft: null, estimateDraft: "", conflict: null, otherDirty: false, reviewEditing: null, componentKey: current.current.componentKey + 1 });
+  });
   const loadDetail = async (id: string, reviewEditing: ReviewEditing | null = null) => {
     if (current.current.detail?.task.id !== id)
       detailInvoker.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -626,9 +633,34 @@ export default function App() {
   };
   const liveStatus = model.busy === "load" ? model.page ? "Refreshing your tasks..." : "Opening your tasks..." :
     model.busy === "detail" ? "Opening task details..." : model.status;
-  const captureVisible = (model.screen !== "today" && model.screen !== "planning") || todayCaptureOpen || !!model.capture || model.error?.field === "title";
+  const isInlineCapture = captureInline(model.screen, model.query.view);
+  const captureVisible = isInlineCapture || todayCaptureOpen || !!model.capture || model.error?.field === "title";
   const todayActiveDate = todayDate ?? model.page?.localDate ?? localToday();
   const openDailyReview = model.planning?.reviewRuns.some(r => r.kind === "daily" && r.state === "open") ?? false;
+  const openWeeklyReview = model.planning?.reviewRuns.some(r => r.kind === "weekly" && r.state === "open") ?? false;
+  const todayPlannedCount = todayCount;
+  const showHeaderWip = !!model.planning && ((model.screen === "browse" && !historicalView(model.query.view)) || model.screen === "daily" || model.screen === "weekly");
+  const headerSubtitle = model.screen === "today" && model.page
+    ? `${weekdayName(todayActiveDate, uiLocale)}, ${shortDate(todayActiveDate, todayActiveDate, uiLocale)}`
+    : model.screen === "projects" && model.catalog
+      ? `${model.catalog.projects.length} ${model.catalog.projects.length === 1 ? "project" : "projects"}`
+      : model.screen === "groups" ? "Assignments only · never deletes tasks"
+        : model.screen === "settings" ? "Advisory defaults · never quotas"
+          : model.screen === "backup" ? "Plaintext v2 JSON · Local device"
+            : null;
+  const wipTooltip = model.planning
+    ? `Global WIP: ${model.planning.wip.count} started (${model.planning.wip.waitingCount} waiting) · ${model.planning.wip.limit === null ? "Warning off" : `advisory limit ${model.planning.wip.limit}`}. Warnings never block work.`
+    : "";
+  const renderQuickCaptureButton = () => !isInlineCapture && model.page && (
+    <button ref={captureToggle} type="button" className="compact" disabled={frozen}
+      aria-expanded={captureVisible} aria-controls="today-capture-slot"
+      onClick={() => {
+        if (captureVisible && !model.capture && model.error?.field !== "title") setTodayCaptureOpen(false);
+        else { focusCaptureAfterOpen.current = true; setTodayCaptureOpen(true); }
+      }}>
+      <Icon name="plus" />Quick capture <kbd aria-hidden="true">Ctrl+N</kbd>
+    </button>
+  );
   useEffect(() => {
     if (!focusCaptureAfterOpen.current || !captureVisible) return;
     focusCaptureAfterOpen.current = false;
@@ -669,39 +701,35 @@ export default function App() {
   return <>
     <div className="app-shell">
       <Sidebar frozen={frozen} screen={model.screen} view={model.query.view} projectId={model.query.projectId}
-        totals={model.page?.viewTotals} projects={model.catalog?.projects ?? []} onScreen={selectScreen} onView={selectView} />
-      <main className="work-area"><header className={model.screen === "today" ? "page-header is-today" : "page-header"}>
+        totals={model.page?.viewTotals} projects={model.catalog?.projects ?? []}
+        todayCount={todayPlannedCount} openReviews={{ daily: openDailyReview, weekly: openWeeklyReview }}
+        onScreen={selectScreen} onView={selectView} />
+      <main className="work-area"><header className={`page-header${model.screen === "today" ? " is-today" : ""}${model.screen === "planning" ? " is-planner" : ""}`}>
         <div className="page-title-group">
           <h1 tabIndex={-1}>{heading}</h1>
-          {model.screen === "today" && model.page && <span className="page-subtitle" title={todayActiveDate}>
-            {weekdayName(todayActiveDate, uiLocale)}, {shortDate(todayActiveDate, todayActiveDate, uiLocale)}
-          </span>}
+          {headerSubtitle && <span className="page-subtitle" title={model.screen === "today" ? todayActiveDate : undefined}>{headerSubtitle}</span>}
         </div>
         <div className="header-actions"><p className="status-line" role="status" aria-live="polite">
           {model.busy === "load" || model.busy === "detail" ? <Icon name="spinner" className="spinner" /> : liveStatus === savedStatus ? <Icon name="success" className="status-ok" /> : null}{liveStatus}</p>
+          {showHeaderWip && model.planning && <div className={`wip-pill ${model.planning.wip.overLimit ? "is-warning" : "is-quiet"}`} title={wipTooltip}>
+            {model.planning.wip.overLimit && <Icon name="warning" />}
+            <span aria-hidden="true">WIP {model.planning.wip.count}{model.planning.wip.limit !== null ? ` / ${model.planning.wip.limit}` : ""}</span>
+            <p className={`wip-line sr-only ${model.planning.wip.overLimit ? "warning-text" : "helper"}`}>
+              Global WIP: {model.planning.wip.count} started ({model.planning.wip.waitingCount} waiting) · {model.planning.wip.limit === null ? "Warning off" : `advisory limit ${model.planning.wip.limit}`}. Warnings never block work.
+            </p>
+          </div>}
           {model.screen === "today" && model.page && <div className="today-header-actions">
-            <button ref={captureToggle} type="button" className="compact" disabled={frozen}
-              aria-expanded={captureVisible} aria-controls="today-capture-slot"
-              onClick={() => {
-                if (captureVisible && !model.capture && model.error?.field !== "title") setTodayCaptureOpen(false);
-                else { focusCaptureAfterOpen.current = true; setTodayCaptureOpen(true); }
-              }}>
-              <Icon name="plus" />Quick capture <kbd aria-hidden="true">Ctrl+N</kbd>
-            </button>
+            {renderQuickCaptureButton()}
             <button type="button" className="compact" disabled={frozen} onClick={() => selectScreen("daily")}>
               <Icon name="review" />{openDailyReview ? "Resume daily review" : "Daily review"}
             </button>
             <button type="button" className="primary compact" disabled={frozen} onClick={() => openPlanner(todayActiveDate)}>Plan day</button>
           </div>}
-          {model.screen === "planning" && model.page && <div className="today-header-actions">
-            <button ref={captureToggle} type="button" className="compact" disabled={frozen}
-              aria-expanded={captureVisible} aria-controls="today-capture-slot"
-              onClick={() => {
-                if (captureVisible && !model.capture && model.error?.field !== "title") setTodayCaptureOpen(false);
-                else { focusCaptureAfterOpen.current = true; setTodayCaptureOpen(true); }
-              }}>
-              <Icon name="plus" />Quick capture <kbd aria-hidden="true">Ctrl+N</kbd>
-            </button>
+          {model.screen !== "today" && !isInlineCapture && model.page && <div className="today-header-actions">
+            {renderQuickCaptureButton()}
+            {model.screen === "projects" && <button type="button" className="compact" disabled={frozen} onClick={() => selectScreen("groups")}>
+              <Icon name="tag" />Manage projects
+            </button>}
           </div>}
           <button type="button" className="icon subtle" aria-label="Keyboard shortcuts" title="Keyboard shortcuts" onClick={() => update({ dialog: { kind: "shortcuts" } })}><Icon name="keyboard" /></button></div></header>
         {model.windowError && <section className="notice" role="alert"><p>Cue couldn't prepare or close its window safely. Reopen Cue before making changes.</p><p>Diagnostic ID: {model.windowError.diagnosticId}</p></section>}
@@ -746,13 +774,10 @@ export default function App() {
                 update({ undo: null }); finishTaskAction(undo.id, [], ack, canonical);
               });
           }}>Undo delete</button><button disabled={frozen} onClick={() => update({ undo: null })}>Dismiss</button></span></div>}
-        {model.planning && !["today", "planning"].includes(model.screen) && <p className={`wip-line ${model.planning.wip.overLimit ? "warning-text" : "helper"}`}>
-          {model.planning.wip.overLimit && <Icon name="warning" />}Global WIP: {model.planning.wip.count} started ({model.planning.wip.waitingCount} waiting) · {model.planning.wip.limit === null ? "Warning off" : `advisory limit ${model.planning.wip.limit}`}. Warnings never block work.
-        </p>}
         {!model.page && !model.busy && <button disabled={frozen} onClick={() => void refresh()}>Retry opening tasks</button>}
         <div id="today-capture-slot" className="today-capture-slot" hidden={!captureVisible}
           onKeyDown={e => {
-            if (e.key === "Escape" && (model.screen === "today" || model.screen === "planning") && !model.capture && model.error?.field !== "title") {
+            if (e.key === "Escape" && !isInlineCapture && !model.capture && model.error?.field !== "title") {
               e.preventDefault(); e.stopPropagation(); setTodayCaptureOpen(false); captureToggle.current?.focus();
             }
           }}>
@@ -789,7 +814,7 @@ export default function App() {
         {model.screen === "today" && model.page && <div className={`workspace-grid ${model.detail ? "has-editor" : ""}`}>
           <Today date={model.page.localDate} generation={model.page.generation} frozen={frozen} inShell
             catalog={model.catalog} selectedId={model.detail?.task.id ?? null}
-            onDateChange={setTodayDate}
+            onDateChange={setTodayDate} onPlannedCount={setTodayCount}
             onEdit={id => navigate(() => void loadDetail(id))} onPlan={openPlanner}
             onDailyReview={() => selectScreen("daily")}
             onComplete={(task, epoch, neighbours) => statusAction(task, epoch, neighbours)}
@@ -798,22 +823,38 @@ export default function App() {
         </div>}
         {model.screen !== "browse" && model.screen !== "today" && renderEditor()}
         {model.page && model.screen !== "today" && <div hidden={!!model.detail}>
-          {model.screen === "planning" && <Planner key={model.componentKey} {...m3Props} catalog={model.catalog} date={model.planDate ?? model.page.localDate} initialTaskId={model.planTaskId} onCancel={() => selectScreen("today")} />}
-          {model.screen === "settings" && model.planning && <PlanningSettings key={model.componentKey} {...m3Props} settings={model.planning.settings} epoch={model.page.epoch} onCancel={() => selectScreen("today")} />}
-          {(model.screen === "daily" || model.screen === "weekly") && <Review key={model.componentKey} {...m3Props} date={model.page.localDate} kind={model.screen}
+          {model.screen === "planning" && <Planner key={model.componentKey} {...m3Props} inShell catalog={model.catalog} date={model.planDate ?? model.page.localDate} initialTaskId={model.planTaskId} onCancel={() => selectScreen("today")} />}
+          {model.screen === "settings" && model.planning && <PlanningSettings key={model.componentKey} {...m3Props} inShell wip={model.planning.wip} settings={model.planning.settings} epoch={model.page.epoch} onCancel={() => selectScreen("today")} />}
+          {(model.screen === "daily" || model.screen === "weekly") && <Review key={model.componentKey} {...m3Props} inShell catalog={model.catalog} date={model.page.localDate} kind={model.screen}
             onClarify={value => { void loadDetail(value.candidate.entityId, value); }} onCapture={() => focusBrowse("capture")} onPause={() => selectScreen("today")}
-            onOpenProject={id => selectView("project", id)} />}
+            onOpenProject={id => selectView("project", id)} onPlanDay={date => openPlanner(date)} />}
         </div>}
-        {model.screen === "projects" && model.catalog && <section className="projects-screen"><p className="helper">Counts are all live open/completed tasks, independent of task search.</p>
+        {model.screen === "projects" && model.catalog && <section className="projects-screen" aria-label="Projects directory">
+          <p className="helper">Counts are all live open/completed tasks, independent of task search.</p>
           {model.catalog.projects.length === 0 && <p className="empty">No projects yet. Create one in Manage groups.</p>}
-          <ul className="project-list">{model.catalog.projects.map(g => <li className="card" key={g.id}><button className="project-link" disabled={frozen} onClick={() => selectView("project", g.id)}><Icon name="project" /><bdi>{g.name}</bdi></button>
-            <p className="project-stats">{g.openTasks} open · {g.completedTasks} completed · {g.actionableTasks} actionable · {g.waitingTasks} waiting{g.actionableTasks === 0 && <span className="warning-text"> · No actionable next action</span>}</p></li>)}</ul></section>}
-        {model.screen === "groups" && model.catalog && <Groups key={model.componentKey} catalog={model.catalog} frozen={frozen}
+          <ul className="project-list">{model.catalog.projects.map(g => {
+            const totalLive = g.openTasks + g.completedTasks;
+            const pct = totalLive > 0 ? Math.round((g.completedTasks / totalLive) * 100) : 0;
+            const stalled = g.actionableTasks === 0;
+            return <li className={`card project-card${stalled ? " is-stalled" : ""}`} key={g.id}>
+              <div className="project-card-head">
+                <button className="project-link" disabled={frozen} onClick={() => selectView("project", g.id)}><Icon name="project" /><bdi>{g.name}</bdi></button>
+                {stalled && <span className="project-warn-pill warning-text"><Icon name="warning" />No actionable next action</span>}
+              </div>
+              <div className="project-progress-row">
+                <div className="project-progress-track" aria-hidden="true"><div className="project-progress-fill" style={{ width: `${pct}%` }} /></div>
+                <span className="project-progress-pct">{pct}% done</span>
+              </div>
+              <p className="project-stats">{g.openTasks} open · {g.completedTasks} completed · {g.actionableTasks} actionable · {g.waitingTasks} waiting</p>
+            </li>;
+          })}</ul>
+        </section>}
+        {model.screen === "groups" && model.catalog && <Groups key={model.componentKey} inShell catalog={model.catalog} frozen={frozen}
           onDirty={otherDirty => update({ otherDirty })} onRemove={removeGroup}
           onClearPending={() => { if (!current.current.pending?.unknown) update({ pending: null, error: null }); }}
           onSave={(kind, id, name, expectedRevision, epoch, done) => void execute({ command: kind === "project" ? "save_project" : "save_tag",
             request: { context: context(epoch), id, name, expectedRevision } }, done)} />}
-        {model.screen === "backup" && model.page && <Backup key={model.componentKey} generation={model.page.generation} frozen={frozen && model.busy !== "files"}
+        {model.screen === "backup" && model.page && <Backup key={model.componentKey} inShell generation={model.page.generation} frozen={frozen && model.busy !== "files"}
           onDirty={otherDirty => update({ otherDirty })} onBusy={busy => update({ busy: busy ? "files" : null })}
           onClearPending={() => { if (!current.current.pending?.unknown) update({ pending: null, error: null }); }}
           onMutation={(intent, done) => void execute(intent, done)} />}

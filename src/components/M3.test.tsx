@@ -525,3 +525,30 @@ it("Planner supports drag-and-drop reordering of chosen tasks", async () => {
   const titlesAfter = [...view.container.querySelectorAll(".plan-entry-title")].map(el => el.textContent);
   expect(titlesAfter).toEqual(["Second task", "Known effort"]);
 });
+
+it("Review renders GTD catalog chips, step checkmarks, and right-rail Plan day action", async () => {
+  const projectId = "44444444-4444-4444-8444-444444444444";
+  const tagId = "55555555-5555-4555-8555-555555555555";
+  const catalog: Catalog = { epoch, generation: 1,
+    projects: [{ ...groupM3, id: projectId, name: "Launch", revision: 1, createdAt: now, updatedAt: now, affectedTasks: 1, openTasks: 1, completedTasks: 0 }],
+    tags: [{ ...groupM3, id: tagId, name: "Deep work", revision: 1, createdAt: now, updatedAt: now, affectedTasks: 1, openTasks: 1, completedTasks: 0 }] };
+  const run = { id: "66666666-6666-4666-8666-666666666666", kind: "daily" as const, anchorOn: date, step: 0, state: "open" as const, requestEpoch: epoch, startedAt: now, updatedAt: now, closedAt: null, revision: 1 };
+  const taskWithCatalog: TaskSummary = { ...row, projectId, tagIds: [tagId], importance: "high", estimateMinutes: 45, dueOn: "2026-12-01" };
+  vi.mocked(m3Api.day).mockResolvedValue({ ...snap, reviewRuns: [run] });
+  vi.mocked(m3Api.review).mockResolvedValue({ epoch, generation: 1, localDate: date, run, step: 0, settings: snap.settings, total: 1,
+    steps: [{ total: 1, reviewed: 0, remaining: 1 }, { total: 2, reviewed: 2, remaining: 0 }, { total: 0, reviewed: 0, remaining: 0 }, { total: 0, reviewed: 0, remaining: 0 }],
+    counts: { total: 1, reviewed: 0, remaining: 1 }, acknowledgedEntities: 2, noLongerAvailable: 0, remainingEntities: 1,
+    planning: snap, nextCursor: null,
+    candidates: [{ entityKind: "task", entityId: taskId, revision: 1, signature: "sig-1", changedSinceReviewed: false,
+      reasons: [{ kind: "overdue", label: "Overdue deadline", date: "2026-12-01", ageDays: null, threshold: null, clockWarning: false }], task: taskWithCatalog, project: null }] });
+  const onPlanDay = vi.fn();
+  const view = render(<Review {...props()} kind="daily" date={date} inShell catalog={catalog} onClarify={vi.fn()} onCapture={vi.fn()} onPause={vi.fn()} onPlanDay={onPlanDay} />);
+  await screen.findByRole("heading", { name: "Known effort" });
+  expect(view.container.querySelector("h2")).toHaveClass("sr-only");
+  expect(screen.getByText("Launch")).toBeInTheDocument();
+  expect(screen.getByText("Deep work")).toBeInTheDocument();
+  expect(screen.getByText("45 min")).toBeInTheDocument();
+  expect(view.container.querySelectorAll(".review-steps button")[1]).toHaveClass("is-step-done");
+  await userEvent.click(screen.getByRole("button", { name: "Open Plan day" }));
+  expect(onPlanDay).toHaveBeenCalledWith(date);
+});

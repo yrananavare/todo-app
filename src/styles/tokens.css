@@ -30,6 +30,11 @@
   --scrim: rgb(10 20 15 / 45%);
   --shadow-card: 0 1px 2px rgb(10 25 18 / 8%);
   --shadow-raised: 0 8px 24px rgb(10 25 18 / 18%);
+  --scroll-size: 10px;
+  --scroll-track: transparent;
+  --scroll-thumb: rgb(79 95 88 / 28%);
+  --scroll-thumb-hover: rgb(79 95 88 / 52%);
+  --scroll-thumb-active: rgb(17 112 90 / 74%);
 
   /* Type */
   --font-sans: "Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
@@ -118,6 +123,9 @@
     --scrim: rgb(0 0 0 / 55%);
     --shadow-card: none;
     --shadow-raised: 0 8px 24px rgb(0 0 0 / 50%);
+    --scroll-thumb: rgb(167 184 175 / 26%);
+    --scroll-thumb-hover: rgb(167 184 175 / 48%);
+    --scroll-thumb-active: rgb(95 208 162 / 72%);
   }
 }
 

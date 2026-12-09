@@ -53,15 +53,17 @@ export function BrowseList({ page, query, catalog, loading, stale, frozen, filte
   const remaining = page ? page.total - page.tasks.length : 0;
   const disabled = frozen || stale;
   return <>
-    {view === "completed" && <p className="helper" id="completed-status-help">Completed contains only Done tasks; status filtering is unavailable.</p>}
-    {view === "upcoming" && <p className="helper" id="upcoming-sort-help">Upcoming groups deadlines by Overdue, Due today, Next 7 days, and Later, then sorts by date.</p>}
-    {view === "project" && catalog && !catalog.projects.some(g => g.id === query.projectId) && <p className="helper">This project is no longer in your collection.</p>}
-    <div className="list-heading"><h2>{page ? `${page.total} matching tasks` : "Tasks"}</h2></div>
+    <div className="browse-meta-row">
+      <div className="list-heading"><h2>{page ? `${page.total} matching tasks` : "Tasks"}</h2></div>
+      {view === "inbox" && <p className="helper">Live open active-mode work with no project; Waiting and Someday have their own views.</p>}
+      {view === "completed" && <p className="helper" id="completed-status-help">Completed contains only Done tasks; status filtering is unavailable.</p>}
+      {view === "upcoming" && <p className="helper" id="upcoming-sort-help">Upcoming groups deadlines by Overdue, Due today, Next 7 days, and Later, then sorts by date.</p>}
+      {view === "waiting" && <p className="helper" id="waiting-sort-help">Only live open waiting work, ordered by follow-up date with undated work last. Follow-ups are not deadlines and never automatically unblock a task.</p>}
+      {view === "someday" && <p className="helper">Only live open Someday work. Deferring never changes a real deadline; activating never automatically plans.</p>}
+      {view === "trash" && <p className="helper">Deleted tasks stay here until you restore them. There is no expiry or permanent-delete action.</p>}
+      {view === "project" && catalog && !catalog.projects.some(g => g.id === query.projectId) && <p className="helper">This project is no longer in your collection.</p>}
+    </div>
     {stale && <p className="helper">Showing the previous result until this query refreshes. Don't interpret it as the new view.</p>}
-    {view === "inbox" && <p className="helper">Live open active-mode work with no project; Waiting and Someday have their own views.</p>}
-    {view === "waiting" && <p className="helper" id="waiting-sort-help">Only live open waiting work, ordered by follow-up date with undated work last. Follow-ups are not deadlines and never automatically unblock a task.</p>}
-    {view === "someday" && <p className="helper">Only live open Someday work. Deferring never changes a real deadline; activating never automatically plans.</p>}
-    {view === "trash" && <p className="helper">Deleted tasks stay here until you restore them. There is no expiry or permanent-delete action.</p>}
     {!page && loading && <Skeleton />}
     {page && page.tasks.length === 0 && (filtered
       ? <EmptyState icon="search" title="No tasks match this view and its filters.">Change the search or remove a filter to see more.</EmptyState>

@@ -444,3 +444,79 @@ Verification (final production preview and synthetic data):
 
 Evidence is retained in `files\ui-preview\shots\planner-opt1-verify`.
 
+### 11.10 Quiet Sage Pill scrollbars & pane scroll polish (Style A)
+
+Tokenized custom scrollbar styling and consistent pane scroll behavior across Cue
+(`src/styles/tokens.css`, `src/styles/base.css`, `src/styles/layout.css`, `src/styles/screens.css`):
+
+- **Quiet Sage Pill thumb (`--scroll-size: 10px`, transparent track):** Inset `3px` transparent
+  border (`background-clip: content-box`, `border-radius: var(--r-full)`) renders a slim ~4–5 px
+  floating rounded pill inside a 10 px grab target with no arrow buttons. Uses muted sage tints
+  in Light (`rgb(79 95 88 / 28%)` idle → `52%` hover) and Dark (`rgb(167 184 175 / 26%)` idle →
+  `48%` hover), shifting to Cue's forest-green / mint `--accent` while actively dragging.
+- **WebView2 & High Contrast compatibility:** Standard `scrollbar-width`/`scrollbar-color`
+  fallback is gated under `@supports not selector(::-webkit-scrollbar)` so Chromium 121+
+  WebView2 preserves rounded inset pills; `@media (forced-colors: active)` resets scrollbars
+  to native Windows High Contrast defaults.
+- **Zero layout jump & contained scrolling:** Added `scrollbar-gutter: stable` on desktop
+  scrolling panes (`.sidebar-panels` at ≥900 px, `.planner-pane-body` at ≥1120 px, and
+  split-pane `.browse`/`.today`/`.editor` at ≥1280 px), `overscroll-behavior: contain` across
+  dialogs, split panes, tag filter grids, and notice `<pre>` blocks, and `scroll-padding-block`
+  for keyboard focus clearance.
+
+### 11.11 App-wide visual cohesion pass (All 5 Pillars)
+
+Unified the remaining 9 screens (`Daily review`, `Weekly review`, `Projects`, `Manage groups`,
+`Planning settings`, `Backup & restore`, Browse views, and final `Plan day` header/baseline
+polish) with Today Option A and Plan day Option 1 (`src/App.tsx`, `src/components/Sidebar.tsx`,
+`src/components/Review.tsx`, `src/components/Groups.tsx`, `src/components/PlanningSettings.tsx`,
+`src/components/Backup.tsx`, `src/components/BrowseList.tsx`, `src/components/Planning.tsx`,
+`src/styles/layout.css`, `src/styles/screens.css`), using existing IPC commands with no
+native-source changes:
+
+- **Pillar 1 — Unified app shell, quiet WIP header pill & sidebar hierarchy:** Collapsed the
+  top Inbox capture bar behind the `+ Quick capture Ctrl+N` header toggle on all non-capture
+  screens (`Today`, `Plan day`, `Projects`, `Daily review`, `Weekly review`, `Planning
+  settings`, `Manage groups`, `Backup & restore`, and historical views `Completed`, `Archived`,
+  `Trash`) while keeping `#task-title` mounted for `Ctrl+N` / `Escape` and drafts. Replaced
+  the noisy full-width global WIP line with a compact header `WIP N / M` pill shown only on
+  active task and review views (retaining exact screen-reader and S12 text inside `.sr-only`).
+  Added quiet uppercase sidebar section kickers (`Tasks`, `Projects`, `Reviews`, `Library`,
+  `Settings & data`), Today/Projects counts, and active emerald checkpoint dots on open Daily
+  and Weekly reviews, with tightened desktop nav rhythm so all sidebar sections fit cleanly at
+  900 px without scrolling.
+- **Pillar 2 — Modernized Daily & Weekly Review (`Review.tsx`):** Upgraded to a 1440 px wide
+  workspace with a sticky `320 px` right context rail (`Review progress` meter + `Finish`
+  button + `Saved plan` with `Open Plan day`), a compact single-row checkpoint bar, step cards
+  with completion checkmarks, an `.input-shell` step filter (preserving exact `Search review`
+  and `Clear review search` button contracts), Cue GTD chips using `catalog`, and 2-tier
+  primary/secondary candidate action bars separated by 12 px gaps (moving the first candidate
+  from 605 px up to 321 px).
+- **Pillar 3 — Unified 2-column directory & admin screens:** Replaced narrow nested containers
+  and duplicate visible `h2` headings with balanced `1160 px` 2-column grids across `Projects`
+  (health progress bars + stalled warning pills + `Manage projects` header shortcut), `Manage
+  groups` (side-by-side Projects and Tags cards with visually clean `Rename`/`Remove` buttons
+  retaining full `<span className="sr-only">` names for accessibility and native harnesses),
+  `Planning settings` (`Advisory defaults` beside a live `How Cue uses these` reference card),
+  and `Backup & restore` (`Portable backup` beside `Recovery copies`).
+- **Pillar 4 — Harmonized Browse toolbar & metadata row:** Aligned `.toolbar` search/filter/sort
+  heights with Today/Plan day and paired `.browse .list-heading h2` (`N matching tasks`) with
+  the view helper on one compact `.browse-meta-row` while preserving every M2 selector.
+- **Pillar 5 — Final Plan day polish:** Hid the duplicate `Plan day — date` subheading visually
+  when hosted inside the shell (`inShell`, keeping `h2` focusable/accessible for native checks)
+  and compressed redundant clean-state baseline prose visually until the draft becomes dirty
+  (retaining all S12/S18 nodes in the DOM).
+
+Verification (live WebView2 `rich` scenario + full frontend suite):
+
+- Full frontend suite: 15 files / 318 tests passed (including new shell cohesion and Review
+  GTD-chip/rail regressions); `tsc && vite build` passed cleanly.
+- Live WebView2 audit across `1440×900` Light/Dark, `1024×768`, and `320×760` passed with 0
+  console/CSP/network entries, 0 px horizontal overflow, 0 compact 44 px hit-area overlaps, and
+  zero desktop sidebar scrolling at 900 px.
+- The 17-step M2/M3 native DOM-contract rehearsal passed 17/17 with 0 console/CSP entries.
+
+Evidence is retained in `files\ui-preview\shots\cohesion-after`.
+
+
+

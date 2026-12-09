@@ -112,6 +112,8 @@ dialog {
   margin: auto;
   padding: var(--sp-6);
   overflow: auto;
+  overscroll-behavior: contain;
+  scroll-padding-block: var(--sp-3);
   border: 1px solid var(--line);
   border-radius: var(--r-3);
   background: var(--surface);
@@ -137,6 +139,29 @@ dialog p { margin-top: var(--sp-3); color: var(--muted); }
   border: 0;
 }
 
+/* Quiet Sage Pill scrollbars (Windows WebView2 / Chromium).
+   Keep standard scrollbar-width/color gated to non-WebKit engines so Chromium 121+ preserves inset rounded pills. */
+::-webkit-scrollbar { width: var(--scroll-size); height: var(--scroll-size); }
+::-webkit-scrollbar-track { background: var(--scroll-track); }
+::-webkit-scrollbar-thumb {
+  min-height: 32px;
+  border: 3px solid transparent;
+  border-radius: var(--r-full);
+  background-color: var(--scroll-thumb);
+  background-clip: content-box;
+}
+::-webkit-scrollbar-thumb:hover { border-width: 2px; background-color: var(--scroll-thumb-hover); }
+::-webkit-scrollbar-thumb:active { border-width: 2px; background-color: var(--scroll-thumb-active); }
+::-webkit-scrollbar-button { display: none; width: 0; height: 0; }
+::-webkit-scrollbar-corner { background: transparent; }
+
+@supports not selector(::-webkit-scrollbar) {
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--scroll-thumb) var(--scroll-track);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after, ::backdrop { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
 }
@@ -146,4 +171,10 @@ dialog p { margin-top: var(--sp-3); color: var(--muted); }
   button.primary { background: ButtonFace; color: ButtonText; border-color: ButtonText; }
   button[aria-pressed="true"] { border: 2px solid Highlight; padding-inline: calc(var(--sp-4) - 1px); }
   :focus-visible { outline: 2px solid Highlight; }
+  ::-webkit-scrollbar { width: auto; height: auto; }
+  ::-webkit-scrollbar-track,
+  ::-webkit-scrollbar-thumb,
+  ::-webkit-scrollbar-thumb:hover,
+  ::-webkit-scrollbar-thumb:active { border: 0; border-radius: 0; background: initial; }
+  ::-webkit-scrollbar-button { display: initial; width: auto; height: auto; }
 }

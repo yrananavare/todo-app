@@ -1,14 +1,20 @@
-import { useEffect, useRef, useState } from "react";
-import { validDate, type Ack } from "../lib/m2";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { formatMinutes, plannedLabel, uiLocale } from "../lib/dates";
+import { statusLabel, validDate, type Ack, type Catalog, type Importance, type TaskSummary } from "../lib/m2";
 import { dailySteps, m3Api, weeklySteps, type Candidate, type PlanChange, type PlanningSnapshot, type ReviewAction, type ReviewKind, type ReviewPage } from "../lib/m3";
 import { messages, safeError, type AppError } from "../lib/tasks";
-import { Planner, PlanningSummary, TaskFacts, type M3Props } from "./Planning";
+import { Planner, PlanningSummary, type M3Props } from "./Planning";
+import { Chip, type Tone } from "./ui/Chip";
+import { EmptyState } from "./ui/EmptyState";
+import { Icon } from "./ui/Icon";
 export type ReviewEditing = { candidate: Candidate; page: ReviewPage };
 const localTime = (iso: string) => {
   const time = new Date(iso);
   return Number.isNaN(time.getTime()) ? iso : time.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
 };
-export function Review(p: M3Props & { kind: ReviewKind; date: string; onClarify: (value: ReviewEditing) => void; onCapture: () => void; onPause: () => void; onOpenProject?: (projectId: string) => void }) {
+const importanceTone: Record<Exclude<Importance, "none">, Tone> = { high: "danger", medium: "warning", low: "info" };
+const capitalize = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
+export function Review(p: M3Props & { kind: ReviewKind; date: string; inShell?: boolean; catalog?: Catalog | null; onClarify: (value: ReviewEditing) => void; onCapture: () => void; onPause: () => void; onOpenProject?: (projectId: string) => void; onPlanDay?: (date: string) => void }) {
   const [snapshot, setSnapshot] = useState<PlanningSnapshot | null>(null);
   const [page, setPage] = useState<ReviewPage | null>(null);
   const [busy, setBusy] = useState(false);
@@ -147,99 +153,212 @@ export function Review(p: M3Props & { kind: ReviewKind; date: string; onClarify:
     if (page.remainingEntities) p.confirm(`Finish with ${page.remainingEntities} items left to review?`, "This is a distinct count of entities with remaining categories, including skipped steps. No skipped task is changed or acknowledged.", "Finish with remaining items", commit);
     else commit();
   };
-  if (planner && page) return <Planner {...p} date={page.run.anchorOn} initialTaskId={planner.candidate?.entityId} onCancel={() => { setPlanner(null); p.onDirty(false); void load(); }}
+  const projectNames = useMemo(() => new Map((p.catalog?.projects ?? []).map(g => [g.id, g.name])), [p.catalog]);
+  const tagNames = useMemo(() => new Map((p.catalog?.tags ?? []).map(g => [g.id, g.name])), [p.catalog]);
+  const renderTaskChips = (task: TaskSummary, localDate: string) => {
+    const open = task.status !== "done" && !task.archivedAt && !task.trashedAt;
+    const isOverdue = !!task.dueOn && open && task.dueOn < localDate;
+    const dueToday = !!task.dueOn && open && task.dueOn === localDate;
+    const dueTone: Tone = isOverdue ? "danger" : dueToday ? "warning" : "neutral";
+    const projectName = task.projectId ? projectNames.get(task.projectId) : null;
+    const followTone: Tone = task.workMode === "waiting" && open && !!task.followUpOn && task.followUpOn <= localDate ? "warning" : "neutral";
+    return <div className="planner-chips review-task-chips">
+      {task.status === "in_progress" && <Chip tone="info">{statusLabel[task.status]}</Chip>}
+      {task.status === "done" && <Chip tone="success" icon="done">{statusLabel[task.status]}</Chip>}
+      <Chip icon="clock" tone={task.estimateMinutes === null && open ? "warning" : "neutral"}>
+        {task.estimateMinutes === null ? "Estimate unknown" : formatMinutes(task.estimateMinutes)}
+      </Chip>
+      {task.dueOn && <Chip tone={dueTone} icon={isOverdue ? "warning" : "calendar"}>
+        {`Deadline ${task.dueOn}${isOverdue ? " (overdue)" : ""}`}
+      </Chip>}
+      {projectName && <Chip icon="project"><bdi>{projectName}</bdi></Chip>}
+      {task.importance !== "none" && <Chip tone={importanceTone[task.importance]} icon={task.importance === "high" ? "flag" : undefined}>{capitalize(task.importance)}</Chip>}
+      {task.tagIds.slice(0, 3).map(id => {
+        const name = tagNames.get(id);
+        return name ? <Chip key={id} icon="tag"><bdi>{name}</bdi></Chip> : null;
+      })}
+      {task.subtaskCount > 0 && <Chip icon="checklist">{task.completedSubtaskCount}/{task.subtaskCount}</Chip>}
+      {task.plannedOn && <Chip tone="info" icon="plan">{plannedLabel(task.plannedOn, localDate, uiLocale)}</Chip>}
+      {task.workMode === "waiting" && <Chip tone="warning" icon="waiting">{`${open ? "Blocked" : "Historical blocker"}: ${task.waitingReason ?? ""}`}</Chip>}
+      {task.workMode === "waiting" && <Chip tone={followTone} icon="calendar">{`${open ? "Follow-up" : "Historical follow-up"}: ${task.followUpOn ?? "No date"} (not a deadline or reminder)`}</Chip>}
+      {task.workMode === "someday" && <Chip tone="warning" icon="someday">Someday</Chip>}
+    </div>;
+  };
+  if (planner && page) return <Planner {...p} catalog={p.catalog} date={page.run.anchorOn} initialTaskId={planner.candidate?.entityId} onCancel={() => { setPlanner(null); p.onDirty(false); void load(); }}
     submitPlan={planner.candidate ? (change, source) => submitPlanned(planner.candidate!, change, source) : undefined} />;
   const finishStep = !!page && p.kind === "daily" && page.step === 3;
-  return <section aria-label={`${p.kind} review`} aria-busy={busy}><h2 ref={heading} tabIndex={-1}>{p.kind === "daily" ? "Daily review" : "Weekly review"}</h2>
-    <p>Each selected action saves immediately. Closing pauses this local checkpoint; cancelling later does not undo earlier saved actions.</p>
-    <p role="status">{message}</p>
+  const totalStepItems = page ? page.steps.reduce((acc, s) => acc + s.total, 0) : 0;
+  const remainingStepItems = page ? page.steps.reduce((acc, s) => acc + s.remaining, 0) : 0;
+  const reviewedStepItems = Math.max(0, totalStepItems - remainingStepItems);
+  return <section className="review-screen" aria-label={`${p.kind} review`} aria-busy={busy}>
+    <h2 ref={heading} tabIndex={-1} className={p.inShell ? "sr-only" : undefined}>{p.kind === "daily" ? "Daily review" : "Weekly review"}</h2>
+    {message && <p role="status" className="review-status">{message}</p>}
+    {!message && <p role="status" className="sr-only">{message}</p>}
     {snapshot?.migrationDisclosure && <p className="notice">Earlier progress history was not recorded. Existing tasks use creation/completion dates until meaningful progress is explicitly recorded.</p>}
     {error && <div className="notice warning" role="alert"><p>{messages[error.code]} Earlier results remain visible.</p><button disabled={disabled} onClick={() => void load()}>Refresh review</button></div>}
-    {!snapshot && <p>Loading review state...</p>}
-    {snapshot && !page && <><p>No unfinished {p.kind} review. A new review evaluates current data; earlier Keep marks do not hide still-stale work.</p>
-      {snapshot.reviewRuns.filter(r => r.kind === p.kind && r.state !== "open").map(r => <p key={r.id}>Previous review: {r.state}, anchored {r.anchorOn}. Saved actions remain.</p>)}
-      <button className="primary" disabled={disabled} onClick={start}>Start {p.kind} review</button></>}
-    {page && <><p>Anchored {page.run.anchorOn} · Reviewing current data for {page.localDate} · saved checkpoint: {steps[page.run.step]}</p>
-      <div className="actions"><button disabled={disabled} onClick={p.onPause}>Continue later</button>
-        <button disabled={disabled || followDirty} onClick={start}>Start fresh</button></div>
-      {followDirty && <p className="notice warning">Not saved: finish or cancel the follow-up draft before changing steps, applying another action, or finishing the review.</p>}
-      <nav className="review-steps" aria-label="Review steps">{steps.map((label, step) => <button key={label} disabled={disabled || followDirty}
-        aria-current={page.step === step ? "step" : undefined} onClick={() => {
-          if (page.step === step) return;
-          p.onMutation({ command: "advance_review", request: {
-            context: { operationId: crypto.randomUUID(), requestEpoch: page.epoch }, expectedGeneration: page.generation, runId: page.run.id,
-            expectedRevision: page.run.revision, step,
-          } }, ack => { setQuery(""); setSubmitted(""); reloadAfter(ack); });
-        }}>
-        <span className="step-num">{step + 1}.</span>{" "}<span className="step-label">{label}</span>{" "}<span className="step-count">({page.steps[step].remaining} remaining / {page.steps[step].total} total)</span></button>)}</nav>
-      <h3 id="review-step-heading" tabIndex={-1}>{steps[page.step]}</h3>
-      {finishStep ? <p>Review the saved plan and remaining items below, then finish when ready.</p> :
-        <p>{page.counts.total} current candidates; {page.counts.reviewed} reviewed; {page.counts.remaining} remaining before search.</p>}
-      <p>{page.acknowledgedEntities} distinct entities have an acknowledged action in this run. Changed work can still need review again.</p>
-      {page.noLongerAvailable > 0 && <p>{page.noLongerAvailable} previously reviewed entities are no longer available. Their old IDs cannot authorize actions.</p>}
-      {!finishStep && <form className="inline-form" onSubmit={e => { e.preventDefault(); if (!composing) setSubmitted(query); }}><label htmlFor="review-search">Search this review step</label>
-        <div className="inline-fields"><input id="review-search" value={query} disabled={disabled} onChange={e => setQuery(e.target.value)}
-          onCompositionStart={() => setComposing(true)} onCompositionEnd={() => setComposing(false)}
-          onKeyDown={e => { if (e.key === "Enter" && (composing || e.nativeEvent.isComposing || e.keyCode === 229)) e.preventDefault(); }} /><button disabled={disabled}>Search review</button>
-          <button type="button" disabled={disabled} onClick={() => { setQuery(""); setSubmitted(""); }}>Clear review search</button></div></form>}
-      {!finishStep && page.candidates.length === 0 && <p>{submitted ? "No matches in this step." : "No remaining candidates in this step. Other steps may still need review."}</p>}
-      <ul className="task-list candidate-list">{page.candidates.map(c => <li className="task-row" key={`${c.entityKind}:${c.entityId}`}>
-        <h4 id={`review-item-${c.entityKind}-${c.entityId}`} tabIndex={-1}><bdi>{c.task?.title ?? c.project?.name}</bdi></h4>
-        {c.changedSinceReviewed && <p className="warning-text">Changed since reviewed</p>}
-        <ul className="review-reasons">{c.reasons.map((r, i) => <li key={i}>{r.label}{r.date && ` · ${r.date}`}{r.clockWarning && " · Clock is earlier than the recorded progress date"}</li>)}</ul>
-        {c.project && <p className="task-meta">{c.project.openTasks} open · {c.project.completedTasks} completed · {c.project.actionableTasks} actionable · {c.project.waitingTasks} waiting</p>}
-        {c.task && <TaskFacts task={c.task} date={page.localDate} />}
-        {c.task && <p>Last progress: {localTime(c.task.lastProgressAt)}. Last explicitly reviewed: {c.task.lastReviewedAt ? localTime(c.task.lastReviewedAt) : "Not yet"}.</p>}
-        <fieldset className="actions review-actions" disabled={followDirty}><legend className="sr-only">Review actions for <bdi>{c.task?.title ?? c.project?.name}</bdi></legend>
-          <button className="primary" disabled={disabled} onClick={() => act(c, { kind: c.entityKind === "project" ? "review_project" : "keep" })}>Keep / acknowledge</button>
-          {c.task ? <><button className="compact" disabled={disabled} onClick={() => p.onClarify({ candidate: c, page })}>Clarify</button>
-            <button className="compact" disabled={disabled} onClick={() => act(c, { kind: "archive" })}>Archive</button>
-            <button className="compact" disabled={disabled} onClick={() => {
-              const remaining = c.task!.subtaskCount - c.task!.completedSubtaskCount;
-              if (remaining) p.confirm(`Complete task and ${remaining} remaining subtasks?`, "Completion and review acknowledgement commit together.", "Complete task and subtasks", () => act(c, { kind: "complete", completeRemainingSubtasks: true }));
-              else act(c, { kind: "complete", completeRemainingSubtasks: false });
-            }}>Complete</button>
-            {c.task.workMode !== "someday" && <button className="compact" disabled={disabled} onClick={() => defer(c)}>Defer to Someday</button>}
-            {c.task.workMode === "someday" && <button className="compact" disabled={disabled} onClick={() => act(c, { kind: "activate" })}>Activate (without planning)</button>}
-            {c.task.workMode === "waiting" && <button className="compact" disabled={disabled} onClick={() => p.confirm("Resolve Waiting?", "Clear the blocker and follow-up; retain started state, deadline and plan. This does not itself record progress.", "Resolve waiting", () => act(c, { kind: "resolve_waiting" }))}>Resolve waiting</button>}
-            <button className="compact" disabled={disabled} onClick={() => setPlanner({ candidate: c })}>Plan deliberately</button>
-            {c.task.plannedOn && <button className="compact" disabled={disabled} onClick={() => act(c, { kind: "defer", choice: "unplan", planGuard: { date: c.task!.plannedOn!, expectedRevision: c.task!.planRevision } })}>Remove from plan</button>}
-            {c.task.workMode !== "someday" && <button className="compact" disabled={disabled} onClick={() => act(c, { kind: "progress" })}>Mark progress</button>}
-          </> : <>{p.onOpenProject && c.project && <button className="compact" disabled={disabled} onClick={() => p.onOpenProject!(c.project!.id)}>Inspect project tasks</button>}
-            <button className="compact" disabled={disabled} onClick={p.onCapture}>Capture an action, then explicitly assign its project</button></>}
-        </fieldset>
-        {c.task?.workMode === "waiting" && <form onSubmit={e => {
-          e.preventDefault();
-          const raw = follow[c.entityId] ?? c.task!.followUpOn ?? "";
-          if (raw !== "" && !validDate(raw)) {
-            setFollowError(old => ({ ...old, [c.entityId]: messages.DATE_INVALID }));
-            document.getElementById(`follow-${c.entityId}`)?.focus();
-            return;
-          }
-          setFollowError(old => { const next = { ...old }; delete next[c.entityId]; return next; });
-          act(c, { kind: "defer", choice: "follow_up", followUpOn: raw || null }, reviewed(c, () => {
-            setFollow(old => { const next = { ...old }; delete next[c.entityId]; return next; });
-          }));
-        }}>
-          <label htmlFor={`follow-${c.entityId}`}>Change follow-up (YYYY-MM-DD, blank clears)</label>
-          <input id={`follow-${c.entityId}`} inputMode="numeric" placeholder="YYYY-MM-DD" disabled={disabled}
-            aria-invalid={!!followError[c.entityId]} aria-describedby={followError[c.entityId] ? `follow-err-${c.entityId}` : undefined}
-            value={follow[c.entityId] ?? c.task.followUpOn ?? ""} onChange={e => {
-              p.onEditDraft?.();
-              setFollowError(old => { const next = { ...old }; delete next[c.entityId]; return next; });
-              setFollow({ ...follow, [c.entityId]: e.target.value });
-            }} />
-          {followError[c.entityId] && <p id={`follow-err-${c.entityId}`} role="alert" className="field-error">{followError[c.entityId]}</p>}
-          <div className="actions"><button disabled={disabled}>Save follow-up and acknowledge</button><button type="button" disabled={disabled} onClick={() => {
-            setFollow(old => { const next = { ...old }; delete next[c.entityId]; return next; });
+    {!snapshot && <p className="helper">Loading review state...</p>}
+    {snapshot && !page && <div className="card review-start-card">
+      <div className="review-start-head">
+        <span className="empty-icon"><Icon name="review" /></span>
+        <div>
+          <h3>{p.kind === "daily" ? "Ready for a daily reset?" : "Ready for your weekly review?"}</h3>
+          <p className="helper">Each selected action saves immediately. Closing pauses this local checkpoint; cancelling later does not undo earlier saved actions.</p>
+        </div>
+      </div>
+      <p>No unfinished {p.kind} review. A new review evaluates current data; earlier Keep marks do not hide still-stale work.</p>
+      {snapshot.reviewRuns.filter(r => r.kind === p.kind && r.state !== "open").map(r => <p key={r.id} className="helper">Previous review: {r.state}, anchored {r.anchorOn}. Saved actions remain.</p>)}
+      <div className="actions"><button className="primary" disabled={disabled} onClick={start}>Start {p.kind} review</button></div>
+    </div>}
+    {page && <div className="review-layout">
+      <div className="review-main">
+        <div className="review-run-bar">
+          <div className="review-run-meta">
+            <p className="helper">Anchored {page.run.anchorOn} · Reviewing current data for {page.localDate} · saved checkpoint: {steps[page.run.step]}</p>
+            <p className="review-save-note">Each selected action saves immediately. Closing pauses this local checkpoint; cancelling later does not undo earlier saved actions.</p>
+          </div>
+          <div className="review-run-actions">
+            <button className="compact" disabled={disabled} onClick={p.onPause}>Continue later</button>
+            <button className="compact subtle" disabled={disabled || followDirty} onClick={start}>Start fresh</button>
+          </div>
+        </div>
+        {followDirty && <p className="notice warning">Not saved: finish or cancel the follow-up draft before changing steps, applying another action, or finishing the review.</p>}
+        <nav className={`review-steps is-${p.kind}`} aria-label="Review steps">{steps.map((label, step) => {
+          const stats = page.steps[step];
+          const done = stats.total > 0 && stats.remaining === 0;
+          return <button key={label} className={done ? "is-step-done" : undefined} disabled={disabled || followDirty}
+            aria-current={page.step === step ? "step" : undefined} onClick={() => {
+              if (page.step === step) return;
+              p.onMutation({ command: "advance_review", request: {
+                context: { operationId: crypto.randomUUID(), requestEpoch: page.epoch }, expectedGeneration: page.generation, runId: page.run.id,
+                expectedRevision: page.run.revision, step,
+              } }, ack => { setQuery(""); setSubmitted(""); reloadAfter(ack); });
+            }}>
+            <span className="review-step-top">
+              <span className="step-num">{step + 1}.</span>
+              {done && <Icon name="done" className="step-done-icon" />}
+            </span>{" "}
+            <span className="step-label">{label}</span>{" "}
+            <span className="step-count">({stats.remaining} remaining / {stats.total} total)</span>
+          </button>;
+        })}</nav>
+        <div className="review-step-bar">
+          <div className="review-step-heading-group">
+            <h3 id="review-step-heading" tabIndex={-1}>{steps[page.step]}</h3>
+            {finishStep ? <p className="helper">Review the saved plan and remaining items below, then finish when ready.</p> :
+              <p className="helper">{page.counts.total} current candidates; {page.counts.reviewed} reviewed; {page.counts.remaining} remaining before search.</p>}
+            {page.noLongerAvailable > 0 && <p className="helper">{page.noLongerAvailable} previously reviewed entities are no longer available. Their old IDs cannot authorize actions.</p>}
+          </div>
+          {!finishStep && <form className="review-search-form" onSubmit={e => { e.preventDefault(); if (!composing) setSubmitted(query); }}>
+            <label htmlFor="review-search" className="sr-only">Search this review step</label>
+            <div className={query || submitted ? "input-shell review-search-shell has-text" : "input-shell review-search-shell"}>
+              <input id="review-search" value={query} disabled={disabled} placeholder="Filter this step…" onChange={e => setQuery(e.target.value)}
+                onCompositionStart={() => setComposing(true)} onCompositionEnd={() => setComposing(false)}
+                onKeyDown={e => { if (e.key === "Enter" && (composing || e.nativeEvent.isComposing || e.keyCode === 229)) e.preventDefault(); }} />
+              <button type="button" className="icon compact subtle review-search-clear" disabled={disabled} title="Clear review search"
+                onClick={() => { setQuery(""); setSubmitted(""); }}><Icon name="close" /><span className="sr-only">Clear review search</span></button>
+              <button type="submit" className="icon compact subtle review-search-submit" disabled={disabled} title="Search review">
+                <Icon name="search" /><span className="sr-only">Search review</span>
+              </button>
+            </div>
+          </form>}
+        </div>
+        {!finishStep && page.candidates.length === 0 && <EmptyState icon={submitted ? "search" : "done"}
+          title={submitted ? "No matches in this step." : "Step clear"}>
+          {submitted ? "Clear the search to return to all candidates in this step." : "No remaining candidates in this step. Other steps may still need review."}
+        </EmptyState>}
+        <ul className="task-list candidate-list">{page.candidates.map(c => <li className={`task-row review-card${c.changedSinceReviewed ? " is-changed" : ""}`} key={`${c.entityKind}:${c.entityId}`}>
+          <div className="review-card-head">
+            <h4 id={`review-item-${c.entityKind}-${c.entityId}`} tabIndex={-1}><bdi>{c.task?.title ?? c.project?.name}</bdi></h4>
+            <ul className="review-reasons">{c.reasons.map((r, i) => <li key={i}>{r.label}{r.date && ` · ${r.date}`}{r.clockWarning && " · Clock is earlier than the recorded progress date"}</li>)}</ul>
+          </div>
+          {c.changedSinceReviewed && <p className="warning-text review-changed-note">Changed since reviewed</p>}
+          {c.project && <div className="planner-chips review-task-chips">
+            <Chip icon="project">{c.project.openTasks} open</Chip>
+            <Chip tone={c.project.actionableTasks === 0 ? "warning" : "info"}>{c.project.actionableTasks} actionable</Chip>
+            {c.project.waitingTasks > 0 && <Chip tone="warning" icon="waiting">{c.project.waitingTasks} waiting</Chip>}
+            <Chip tone="success" icon="done">{c.project.completedTasks} completed</Chip>
+          </div>}
+          {c.task && renderTaskChips(c.task, page.localDate)}
+          {c.task && <p className="review-timestamps">Last progress: {localTime(c.task.lastProgressAt)} · Last explicitly reviewed: {c.task.lastReviewedAt ? localTime(c.task.lastReviewedAt) : "Not yet"}</p>}
+          <fieldset className="actions review-actions" disabled={followDirty}><legend className="sr-only">Review actions for <bdi>{c.task?.title ?? c.project?.name}</bdi></legend>
+            <div className="review-actions-primary">
+              <button className="primary compact" disabled={disabled} onClick={() => act(c, { kind: c.entityKind === "project" ? "review_project" : "keep" })}>Keep / acknowledge</button>
+              {c.task ? <>
+                <button className="compact" disabled={disabled} onClick={() => setPlanner({ candidate: c })}>Plan deliberately</button>
+                <button className="compact" disabled={disabled} onClick={() => p.onClarify({ candidate: c, page })}>Clarify</button>
+                <button className="compact" disabled={disabled} onClick={() => {
+                  const remaining = c.task!.subtaskCount - c.task!.completedSubtaskCount;
+                  if (remaining) p.confirm(`Complete task and ${remaining} remaining subtasks?`, "Completion and review acknowledgement commit together.", "Complete task and subtasks", () => act(c, { kind: "complete", completeRemainingSubtasks: true }));
+                  else act(c, { kind: "complete", completeRemainingSubtasks: false });
+                }}>Complete</button>
+              </> : <>
+                {p.onOpenProject && c.project && <button className="compact" disabled={disabled} onClick={() => p.onOpenProject!(c.project!.id)}>Inspect project tasks</button>}
+                <button className="compact" disabled={disabled} onClick={p.onCapture}>Capture an action, then explicitly assign its project</button>
+              </>}
+            </div>
+            {c.task && <div className="review-actions-secondary">
+              {c.task.workMode !== "someday" && <button className="compact subtle" disabled={disabled} onClick={() => defer(c)}>Defer to Someday</button>}
+              {c.task.workMode === "someday" && <button className="compact subtle" disabled={disabled} onClick={() => act(c, { kind: "activate" })}>Activate (without planning)</button>}
+              {c.task.workMode === "waiting" && <button className="compact subtle" disabled={disabled} onClick={() => p.confirm("Resolve Waiting?", "Clear the blocker and follow-up; retain started state, deadline and plan. This does not itself record progress.", "Resolve waiting", () => act(c, { kind: "resolve_waiting" }))}>Resolve waiting</button>}
+              {c.task.plannedOn && <button className="compact subtle" disabled={disabled} onClick={() => act(c, { kind: "defer", choice: "unplan", planGuard: { date: c.task!.plannedOn!, expectedRevision: c.task!.planRevision } })}>Remove from plan</button>}
+              {c.task.workMode !== "someday" && <button className="compact subtle" disabled={disabled} onClick={() => act(c, { kind: "progress" })}>Mark progress</button>}
+              <button className="compact subtle" disabled={disabled} onClick={() => act(c, { kind: "archive" })}>Archive</button>
+            </div>}
+          </fieldset>
+          {c.task?.workMode === "waiting" && <form className="review-followup-form" onSubmit={e => {
+            e.preventDefault();
+            const raw = follow[c.entityId] ?? c.task!.followUpOn ?? "";
+            if (raw !== "" && !validDate(raw)) {
+              setFollowError(old => ({ ...old, [c.entityId]: messages.DATE_INVALID }));
+              document.getElementById(`follow-${c.entityId}`)?.focus();
+              return;
+            }
             setFollowError(old => { const next = { ...old }; delete next[c.entityId]; return next; });
-          }}>Cancel follow-up draft</button></div></form>}
-      </li>)}</ul>
-      {page.nextCursor && <button className="load-more" disabled={disabled} onClick={() => void load(true)}>Load more review candidates</button>}
-      {(page.step === 2 && p.kind === "daily" || page.step === 5 && p.kind === "weekly") && <div className="actions"><button disabled={disabled || followDirty} onClick={() => setPlanner({ candidate: null })}>Open normal planner</button></div>}
-      <section className="review-finish"><p>{page.remainingEntities} distinct items still have at least one remaining category across this review.</p>
-        <h3>Saved plan for {page.planning.plan.date}</h3><PlanningSummary snapshot={page.planning} />
-        <button className="primary" disabled={disabled || followDirty} onClick={finish}>{page.remainingEntities ? `Finish with ${page.remainingEntities} items left to review` : "Finish review"}</button></section>
-    </>}
+            act(c, { kind: "defer", choice: "follow_up", followUpOn: raw || null }, reviewed(c, () => {
+              setFollow(old => { const next = { ...old }; delete next[c.entityId]; return next; });
+            }));
+          }}>
+            <label htmlFor={`follow-${c.entityId}`}>Change follow-up (YYYY-MM-DD, blank clears)</label>
+            <div className="field-line">
+              <input id={`follow-${c.entityId}`} inputMode="numeric" placeholder="YYYY-MM-DD" disabled={disabled}
+                aria-invalid={!!followError[c.entityId]} aria-describedby={followError[c.entityId] ? `follow-err-${c.entityId}` : undefined}
+                value={follow[c.entityId] ?? c.task.followUpOn ?? ""} onChange={e => {
+                  p.onEditDraft?.();
+                  setFollowError(old => { const next = { ...old }; delete next[c.entityId]; return next; });
+                  setFollow({ ...follow, [c.entityId]: e.target.value });
+                }} />
+              <button className="compact" disabled={disabled}>Save follow-up and acknowledge</button>
+              <button type="button" className="compact subtle" disabled={disabled} onClick={() => {
+                setFollow(old => { const next = { ...old }; delete next[c.entityId]; return next; });
+                setFollowError(old => { const next = { ...old }; delete next[c.entityId]; return next; });
+              }}>Cancel follow-up draft</button>
+            </div>
+            {followError[c.entityId] && <p id={`follow-err-${c.entityId}`} role="alert" className="field-error">{followError[c.entityId]}</p>}
+          </form>}
+        </li>)}</ul>
+        {page.nextCursor && <button className="load-more" disabled={disabled} onClick={() => void load(true)}>Load more review candidates</button>}
+        {(page.step === 2 && p.kind === "daily" || page.step === 5 && p.kind === "weekly") && <div className="actions"><button disabled={disabled || followDirty} onClick={() => setPlanner({ candidate: null })}>Open normal planner</button></div>}
+      </div>
+
+      <aside className="review-rail" aria-label="Review progress and saved plan">
+        <section className="review-finish card">
+          <div className="today-rail-kicker">Review progress</div>
+          {totalStepItems > 0 && <meter className="capacity-meter review-meter" min={0} max={totalStepItems} value={reviewedStepItems} aria-label="Reviewed step entries" />}
+          <p className="review-rail-count">
+            {page.acknowledgedEntities} distinct entities have an acknowledged action in this run. Changed work can still need review again.
+          </p>
+          <p className="helper">{page.remainingEntities} distinct items still have at least one remaining category across this review.</p>
+          <button className="primary review-finish-btn" disabled={disabled || followDirty} onClick={finish}>
+            {page.remainingEntities ? `Finish with ${page.remainingEntities} items left to review` : "Finish review"}
+          </button>
+          <div className="review-rail-divider" />
+          <div className="review-rail-plan-head">
+            <h3>Saved plan for {page.planning.plan.date}</h3>
+            {p.onPlanDay && <button type="button" className="compact subtle" disabled={disabled || followDirty} onClick={() => p.onPlanDay!(page.planning.plan.date)}>Open Plan day</button>}
+          </div>
+          <PlanningSummary snapshot={page.planning} layout="rail" />
+        </section>
+      </aside>
+    </div>}
   </section>;
 }

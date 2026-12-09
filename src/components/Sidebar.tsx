@@ -15,26 +15,32 @@ type Props = {
   projectId: string | null;
   totals: Totals | undefined;
   projects: Group[];
+  todayCount?: number;
+  openReviews?: { daily: boolean; weekly: boolean };
   onScreen: (screen: Screen) => void;
   onView: (view: View, projectId?: string | null) => void;
 };
 
-function NavItem({ icon, current, disabled, count, nested, onClick, children }:
-  { icon?: IconName; current: boolean; disabled: boolean; count?: number | string; nested?: boolean; onClick: () => void; children: ReactNode }) {
+function NavItem({ icon, current, disabled, count, countHidden, liveDot, nested, onClick, children }:
+  { icon?: IconName; current: boolean; disabled: boolean; count?: number | string; countHidden?: boolean; liveDot?: boolean; nested?: boolean; onClick: () => void; children: ReactNode }) {
   return <button type="button" className={nested ? "nav-item nested" : "nav-item"} disabled={disabled}
     aria-current={current ? "page" : undefined} onClick={onClick}>
     {icon && <Icon name={icon} />}
     <span className="nav-label">{children}</span>
-    {count !== undefined && <>{" "}<span className="nav-count">{count}</span></>}
+    {liveDot && <span className="nav-live-dot" aria-hidden="true" title="Review in progress" />}
+    {count !== undefined && <>{" "}<span className="nav-count" aria-hidden={countHidden || undefined}>{count}</span></>}
   </button>;
 }
 
-const NavGroup = ({ label, children }: { label?: string; children: ReactNode }) =>
-  <div className="nav-group" role={label ? "group" : undefined} aria-label={label}>{children}</div>;
+const NavGroup = ({ label, heading, children }: { label?: string; heading?: string; children: ReactNode }) =>
+  <div className="nav-group" role={label ? "group" : undefined} aria-label={label}>
+    {heading && <span className="nav-kicker" aria-hidden="true">{heading}</span>}
+    {children}
+  </div>;
 
 /** App navigation. Wide: full sidebar. Medium: icon rail. Narrow: a Menu disclosure (state lives here and is never persisted).
  *  The open menu covers the page, so it closes on Escape and when focus leaves it: focus must never land on a control hidden behind it. */
-export function Sidebar({ frozen, screen, view, projectId, totals, projects, onScreen, onView }: Props) {
+export function Sidebar({ frozen, screen, view, projectId, totals, projects, todayCount, openReviews, onScreen, onView }: Props) {
   const [open, setOpen] = useState(false);
   const toggle = useRef<HTMLButtonElement>(null);
   const go = (action: () => void) => () => {
@@ -42,8 +48,8 @@ export function Sidebar({ frozen, screen, view, projectId, totals, projects, onS
     if (open) { setOpen(false); toggle.current?.focus(); }
   };
   const browsing = (value: ListView) => screen === "browse" && view === value;
-  const screenItem = (target: Exclude<Screen, "browse">, icon: IconName, label: string) =>
-    <NavItem icon={icon} current={screen === target} disabled={frozen} onClick={go(() => onScreen(target))}>{label}</NavItem>;
+  const screenItem = (target: Exclude<Screen, "browse">, icon: IconName, label: string, opts?: { count?: number | string; liveDot?: boolean }) =>
+    <NavItem icon={icon} current={screen === target} disabled={frozen} count={opts?.count} countHidden liveDot={opts?.liveDot} onClick={go(() => onScreen(target))}>{label}</NavItem>;
   const viewItem = ([value, icon]: [ListView, IconName]) =>
     <NavItem key={value} icon={icon} current={browsing(value)} disabled={frozen} count={totals?.[value] ?? "—"} onClick={go(() => onView(value))}>{viewLabels[value]}</NavItem>;
 
@@ -59,18 +65,21 @@ export function Sidebar({ frozen, screen, view, projectId, totals, projects, onS
     </div>
     <div className="sidebar-panels" id="sidebar-panels">
       <nav aria-label="Task views">
-        <NavGroup>{screenItem("today", "today", "Today")}</NavGroup>
-        <NavGroup label="Tasks">{taskViews.map(viewItem)}</NavGroup>
-        <NavGroup label="Projects">
-          {screenItem("projects", "project", "Projects")}
+        <NavGroup>{screenItem("today", "today", "Today", { count: todayCount })}</NavGroup>
+        <NavGroup label="Tasks" heading="Tasks">{taskViews.map(viewItem)}</NavGroup>
+        <NavGroup label="Projects" heading="Projects">
+          {screenItem("projects", "project", "Projects", { count: projects.length })}
           {projects.map(g => <NavItem key={g.id} nested current={screen === "browse" && view === "project" && projectId === g.id} disabled={frozen}
             count={g.openTasks} onClick={go(() => onView("project", g.id))}><bdi>{g.name}</bdi></NavItem>)}
         </NavGroup>
-        <NavGroup label="Review">{screenItem("daily", "review", "Daily review")}{screenItem("weekly", "review", "Weekly review")}</NavGroup>
-        <NavGroup label="Library">{libraryViews.map(viewItem)}</NavGroup>
+        <NavGroup label="Review" heading="Reviews">
+          {screenItem("daily", "review", "Daily review", { liveDot: openReviews?.daily })}
+          {screenItem("weekly", "review", "Weekly review", { liveDot: openReviews?.weekly })}
+        </NavGroup>
+        <NavGroup label="Library" heading="Library">{libraryViews.map(viewItem)}</NavGroup>
       </nav>
       <nav aria-label="Settings and data">
-        <NavGroup>
+        <NavGroup heading="Settings & data">
           {screenItem("settings", "settings", "Planning settings")}
           {screenItem("groups", "tag", "Manage groups")}
           {screenItem("backup", "backup", "Backup & restore")}

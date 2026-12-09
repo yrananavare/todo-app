@@ -2142,3 +2142,27 @@ it("Today collapses the Inbox capture bar into a header toggle, opens on click o
   expect(slot).not.toHaveAttribute("hidden");
   expect(input).toHaveValue("Keep draft");
 });
+it("Cohesion shell collapses capture on admin/review/historical views, suppresses WIP on admin screens, and marks open reviews in Sidebar", async () => {
+  w.wip = { count: 4, waitingCount: 1, limit: 3, overLimit: true };
+  w.review = { run: runOf({ id: uid(501), kind: "daily", anchorOn: today, step: 0, state: "open" }), candidates: [] };
+  const user = await startApp();
+  const slot = document.getElementById("today-capture-slot")!;
+  expect(slot).not.toHaveAttribute("hidden");
+  expect(document.querySelector(".wip-pill.is-warning")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Daily review" }).querySelector(".nav-live-dot")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Weekly review" }).querySelector(".nav-live-dot")).not.toBeInTheDocument();
+
+  for (const label of ["Planning settings", "Manage groups", "Backup & restore", "Projects"]) {
+    await user.click(screen.getByRole("button", { name: label }));
+    await screen.findByRole("heading", { level: 1, name: label });
+    expect(slot).toHaveAttribute("hidden");
+    expect(screen.getByRole("button", { name: "Quick capture" })).toHaveAttribute("aria-expanded", "false");
+    expect(document.querySelector(".wip-pill")).not.toBeInTheDocument();
+  }
+
+  await user.keyboard("{Control>}n{/Control}");
+  expect(slot).not.toHaveAttribute("hidden");
+  expect(screen.getByLabelText("Add to Inbox")).toHaveFocus();
+  await user.keyboard("{Escape}");
+  expect(slot).toHaveAttribute("hidden");
+});

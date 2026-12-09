@@ -61,11 +61,12 @@ const attentionSections: ("carryovers" | "deadlines" | "followups")[] = ["carryo
 const attentionActions: Record<"carryovers" | "deadlines" | "followups", string> = {
   carryovers: "Inspect carryovers", deadlines: "Inspect deadlines", followups: "Inspect due follow-ups",
 };
-export function Today({ date, frozen, generation, inShell = false, catalog = null, selectedId = null, onDateChange, onEdit, onPlan, onComplete, onStart, onProgress, onDailyReview }: {
+export function Today({ date, frozen, generation, inShell = false, catalog = null, selectedId = null, onDateChange, onPlannedCount, onEdit, onPlan, onComplete, onStart, onProgress, onDailyReview }: {
   date: string; frozen: boolean; generation: number;
   inShell?: boolean;
   catalog?: Catalog | null; selectedId?: string | null;
   onDateChange?: (date: string) => void;
+  onPlannedCount?: (count: number) => void;
   onEdit: (id: string) => void;
   onPlan: (date: string, taskId?: string | null) => void;
   onComplete?: (task: TaskSummary, epoch: string, neighbours: string[]) => void;
@@ -89,6 +90,7 @@ export function Today({ date, frozen, generation, inShell = false, catalog = nul
   const current = useRef({ page, section, submitted, filters, activeDate }); current.current = { page, section, submitted, filters, activeDate };
   useEffect(() => { setActiveDate(date); }, [date]);
   useEffect(() => { onDateChange?.(page?.localDate ?? activeDate); }, [page?.localDate, activeDate]);
+  useEffect(() => { if (page) onPlannedCount?.(page.capacity.entryCount); }, [page?.capacity.entryCount]);
   useEffect(() => {
     const selected = listRef.current?.querySelector<HTMLElement>('.title-button[aria-current="true"]');
     if (selectedId && selected?.getClientRects().length) selected.scrollIntoView({ block: "nearest", inline: "nearest" });
@@ -322,7 +324,7 @@ const estimatePresets = [10, 15, 20, 30, 45, 60, 90] as const;
 type PickerTab = "all" | "attention" | "inbox" | "waiting" | "someday";
 type AttentionKind = "carryover" | "deadline" | "followup";
 
-export function Planner(p: M3Props & { date: string; initialTaskId?: string | null; catalog?: Catalog | null; onCancel: () => void; submitPlan?: (change: PlanChange, snapshot: PlanningSnapshot) => Promise<string | null> }) {
+export function Planner(p: M3Props & { date: string; initialTaskId?: string | null; catalog?: Catalog | null; inShell?: boolean; onCancel: () => void; submitPlan?: (change: PlanChange, snapshot: PlanningSnapshot) => Promise<string | null> }) {
   const [date, setDate] = useState(p.date);
   const [dateInput, setDateInput] = useState(p.date);
   const [base, setBase] = useState<PlanningSnapshot | null>(null);
@@ -812,10 +814,10 @@ export function Planner(p: M3Props & { date: string; initialTaskId?: string | nu
   };
   const hasPickerFilters = !!search || !!submitted || mode !== "any" || pickerTab !== "all" || pickerSort !== "newest" || unplannedOnly || showCompleted;
 
-  return <section className="planner" aria-label="Plan day editor" aria-busy={busy}>
+  return <section className={`planner${p.inShell ? " is-in-shell" : ""}${dirty ? " is-dirty" : " is-clean"}`} aria-label="Plan day editor" aria-busy={busy}>
     <div className="planner-header">
       <div className="planner-header-left">
-        <h2 ref={heading} tabIndex={-1} className="planner-heading">Plan day — {date}</h2>
+        <h2 ref={heading} tabIndex={-1} className={p.inShell ? "planner-heading sr-only" : "planner-heading"}>Plan day — {date}</h2>
         <div className="planner-date-stepper" role="group" aria-label="Quick date switch">
           <button type="button" className="icon compact subtle" disabled={disabled} aria-label="Previous day" title="Previous day" onClick={() => requestDateSwitch(addDays(date, -1))}><Icon name="chevron-left" /></button>
           <button type="button" className="compact" disabled={disabled} aria-pressed={date === localDate} onClick={() => requestDateSwitch(localDate)}>Today · {shortDate(localDate, localDate, uiLocale)}</button>

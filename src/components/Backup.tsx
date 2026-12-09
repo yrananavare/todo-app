@@ -3,10 +3,11 @@ import { m2Api, type Ack, type ImportPreview, type Mutation, type Recovery, type
 import { messages, safeError, type AppError } from "../lib/tasks";
 import { capacityText, type Plan, type PlanVector } from "../lib/m3";
 import { PlanDifferences, PlanList } from "./PlanView";
+import { Icon } from "./ui/Icon";
 import { Select } from "./ui/Select";
 
 type Props = {
-  frozen: boolean; generation: number;
+  frozen: boolean; generation: number; inShell?: boolean;
   onMutation: (intent: Mutation, done: (ack: Ack) => void) => void;
   onBusy: (busy: boolean) => void; onDirty: (dirty: boolean) => void;
   onClearPending?: () => void;
@@ -124,21 +125,45 @@ export function Backup(p: Props) {
   const taskConflicts = conflicts.filter(c => c.kind === "task");
   const visibleConflicts = groupConflicts.length ? groupConflicts : taskConflicts.length ? taskConflicts : conflicts;
   return <section className="backup" aria-labelledby="backup-heading" aria-busy={working}>
-    <h2 id="backup-heading">Backup &amp; restore</h2>
-    <p className="helper">Backup v2 contains the entire collection, including Completed, Archived, Trash, unused groups, all day plans/reservations, Waiting/Someday metadata and planning settings. Local review checkpoints are not a portable journal. Backups are plaintext, not encrypted.</p>
-    <p className="helper">Supported JSON size: 25 MiB. Larger collections require Cue's documented offline data-folder backup. Recovery copies are never automatically deleted.</p>
-    <div className="actions"><button className="primary" disabled={disabled || !!selection} onClick={() => void run(async () => {
-      const result = await m2Api.export();
-      setStatus(result.status === "cancelled" ? "Export cancelled. No backup was saved." :
-        `Backup saved: ${result.counts.tasks} tasks, ${result.counts.projects} projects, ${result.counts.tags} tags. ${result.path} · ${result.exportedAt} · SHA-256 ${result.digest}`);
-    })}>Export all data</button>
-      <button disabled={disabled} onClick={() => choose()}>Choose backup</button></div>
-    {working && <p role="status">Preparing and validating the selected backup...</p>}
+    <h2 id="backup-heading" className={p.inShell ? "sr-only" : undefined}>Backup &amp; restore</h2>
+    {working && <p role="status" className="backup-working">Preparing and validating the selected backup...</p>}
     {status && <p role="status" className="backup-result">{status}</p>}
     {error && <div role="alert" className="notice"><p>{messages[error.code]}</p><p>Code: {error.code} · Diagnostic ID: {error.diagnosticId}</p>
       {error.field && <p>Field: {error.field}</p>}
       {error.jsonPointer !== undefined && <p>JSON path: {error.jsonPointer || "(document)"}</p>}
       {!!error.additionalIssues && <p>{error.additionalIssues} additional validation issues.</p>}</div>}
+    <div className="backup-grid">
+      <section className="card backup-portable" aria-label="Portable backup">
+        <div className="list-heading">
+          <h3 className="wb-pane-title"><Icon name="backup" />Portable backup</h3>
+        </div>
+        <p className="helper">Backup v2 contains the entire collection, including Completed, Archived, Trash, unused groups, all day plans/reservations, Waiting/Someday metadata and planning settings. Local review checkpoints are not a portable journal. Backups are plaintext, not encrypted.</p>
+        <p className="helper">Supported JSON size: 25 MiB. Larger collections require Cue's documented offline data-folder backup. Recovery copies are never automatically deleted.</p>
+        <div className="actions"><button className="primary" disabled={disabled || !!selection} onClick={() => void run(async () => {
+          const result = await m2Api.export();
+          setStatus(result.status === "cancelled" ? "Export cancelled. No backup was saved." :
+            `Backup saved: ${result.counts.tasks} tasks, ${result.counts.projects} projects, ${result.counts.tags} tags. ${result.path} · ${result.exportedAt} · SHA-256 ${result.digest}`);
+        })}>Export all data</button>
+          <button disabled={disabled} onClick={() => choose()}>Choose backup</button></div>
+      </section>
+      <section className="card recovery-copies">
+        <div className="list-heading">
+          <h3 className="wb-pane-title"><Icon name="clock" />Recovery copies{copies ? <>{" "}<span className="section-count">{copies.length}</span></> : null}</h3>
+          <button className="compact subtle" disabled={disabled} onClick={() => void run(async () => setCopies(await m2Api.recoveries()))}><Icon name="refresh" />Refresh recovery copies</button>
+        </div>
+        {copies === null ? <p className="helper">Recovery copies have not been loaded. Refresh recovery copies to retry.</p> : copies.length === 0 && <p className="empty">No recovery copies yet.</p>}
+        <ul className="group-list">{copies?.map(c => <li key={c.id}><div>
+          <strong>{c.reason === "migration" ? "Pre-migration SQLite copy" : "Pre-import JSON copy"}</strong><p>{c.timestamp} · {c.counts.tasks} tasks</p>
+          <p>{c.formatVersion ? `Portable format v${c.formatVersion}` : "SQLite snapshot"}{c.schemaVersion && ` · source schema v${c.schemaVersion}`}</p>
+          <p>{c.reason === "migration" ? "Preserved before schema migration" : c.outcome === "committed" ? "Import committed" : c.outcome === "notApplied" ? "Import not applied" : "Operation outcome unknown"}</p>
+          <p className="helper">{c.path}</p><details><summary>Recovery identity</summary>
+            {c.reason === "import" && <p>Operation {c.operationId} · generation {c.sourceGeneration}</p>}
+            <p>SHA-256 {c.digest}</p></details>
+          {c.reason === "migration" && <p className="helper">Preview converts the verified SQLite snapshot into a size-limited JSON import. The original remains unchanged.</p>}</div>
+          <button className="compact" disabled={disabled} onClick={() => choose(c.id)}>Preview this recovery copy</button>
+        </li>)}</ul>
+      </section>
+    </div>
     {selection && <section className="import-preview" aria-label="Import preview">
       <h3><bdi>{selection.fileName}</bdi></h3><p>Backup format v{selection.formatVersion} · exported {selection.exportedAt}</p>
       <p>{selection.counts.tasks} tasks · {selection.counts.projects} projects · {selection.counts.tags} tags · {selection.counts.archived} archived · {selection.counts.trashed} in Trash</p>
@@ -255,20 +280,6 @@ export function Backup(p: Props) {
             onClick={apply}>Create recovery copy and {mode === "replace" ? "replace" : "merge"}</button></div>
       </>}
     </section>}
-    <section className="recovery-copies"><div className="list-heading"><h3>Recovery copies</h3>
-      <button disabled={disabled} onClick={() => void run(async () => setCopies(await m2Api.recoveries()))}>Refresh recovery copies</button></div>
-      {copies === null ? <p>Recovery copies have not been loaded. Refresh recovery copies to retry.</p> : copies.length === 0 && <p>No recovery copies yet.</p>}
-      <ul className="group-list">{copies?.map(c => <li key={c.id}><div>
-        <strong>{c.reason === "migration" ? "Pre-migration SQLite copy" : "Pre-import JSON copy"}</strong><p>{c.timestamp} · {c.counts.tasks} tasks</p>
-        <p>{c.formatVersion ? `Portable format v${c.formatVersion}` : "SQLite snapshot"}{c.schemaVersion && ` · source schema v${c.schemaVersion}`}</p>
-        <p>{c.reason === "migration" ? "Preserved before schema migration" : c.outcome === "committed" ? "Import committed" : c.outcome === "notApplied" ? "Import not applied" : "Operation outcome unknown"}</p>
-        <p className="helper">{c.path}</p><details><summary>Recovery identity</summary>
-          {c.reason === "import" && <p>Operation {c.operationId} · generation {c.sourceGeneration}</p>}
-          <p>SHA-256 {c.digest}</p></details>
-        {c.reason === "migration" && <p className="helper">Preview converts the verified SQLite snapshot into a size-limited JSON import. The original remains unchanged.</p>}</div>
-        <button className="compact" disabled={disabled} onClick={() => choose(c.id)}>Preview this recovery copy</button>
-      </li>)}</ul>
-    </section>
   </section>;
 }
 function PlanConflictEditor({ local, incoming, titles, disabled, onResolve }: {
