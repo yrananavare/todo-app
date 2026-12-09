@@ -93,6 +93,7 @@ edit, restore, menu, device.
 | **PageHeader** | `h1` (page 24/32), optional subtitle (date on Today), actions slot, live status line | `h1` keeps `tabIndex={-1}` and receives focus on screen change; exactly one `role="status"` for the save status |
 | **CaptureBar** | One 48 px line: plus icon, input, counter (shown while typing), `Add` button. Hint copy shown on focus (always visible at 640 px and below) and always linked by `aria-describedby` | Label "Add to Inbox" (visually hidden), input `#task-title`, submit button named "Add to Inbox"; IME and paste guards unchanged |
 | **Toolbar** | Search field (input plus trailing Clear and Search icon buttons), Filters button with active count and `aria-expanded`, Sort select, Refresh icon button | All current names kept: Search, Clear search, Search all tasks, Refresh, Sort |
+| **Select** | Shared native dropdown across sorting, filters, task editing, the planner and restore mode. A decorative inline chevron is inset 12 px from the trailing edge; 40 px of trailing padding reserves space between option text and the arrow | Native labels, keyboard selection, disabled states and popup behavior stay intact. The arrow cannot intercept clicks, follows text direction and uses system colors in forced-colors mode |
 | **FilterPanel + chips** | Inline disclosure with the existing controls in a responsive grid; active filters as removable chips; "Clear filters" in the panel, "Clear search and filters" beside the chips | Labels unchanged; tags stay a `fieldset` named "Tags (any selected tag)"; chip remove buttons named "Remove filter: ..." |
 | **TaskRow** | 44 px circular complete control, title button (`.title-button`, `data-task-id`), chip row (due, status, importance, project, tags, checklist, estimate, mode, planned), Waiting reason line, optional action cluster for Waiting/Someday, Restore in Trash. States: hover, focus, selected (editor open), pending, done (muted, struck after commit), stale (disabled) | Complete control name stays `Complete <title>` / `Reopen <title>` (`aria-label`). Its only visible content is the circle, so there is no visible label to mismatch (WCAG 2.5.3). A visually hidden `Complete` / `Done` keeps the exact `textContent` the native M2 completion timing polls. Row stays one `li`; selected title carries `aria-current="true"` |
 | **Chip** | Icon plus text, tones: neutral, accent, info, warning, danger, success | Never color-only; tone text and icon are paired; SR-only suffix where meaning needs it ("High importance", "2 of 5 checklist items done") |
@@ -100,7 +101,7 @@ edit, restore, menu, device.
 | **EmptyState** | Icon, heading (existing copy), one supporting sentence, one action | Heading text unchanged ("A clear place to start.", "No live waiting tasks.") |
 | **Skeleton** | 5 placeholder rows with a shimmer; `aria-hidden` | Never shown as or instead of an empty state; status text still says "Opening your tasks..." |
 | **Notice** | Icon plus title plus body plus actions; tones danger, warning, info, success | `role="alert"` where it is today; Technical details disclosure unchanged |
-| **DetailPane (editor)** | Header (Back, status), sections: Details, Status and priority, Schedule, Organize, Checklist, Plan link, Lifecycle, Saved metadata; sticky Save/Cancel with a dirty indicator | Same labels, ids and order of fields; `region` named "Task details"; conflict region keeps its name and buttons |
+| **DetailPane (editor)** | Header (Back, title, dirty indicator that wraps rather than squeezing the title), sections: Details, Status and priority, Schedule, Organize, Checklist, Plan link, Progress, Lifecycle, Saved metadata; sticky Save/Cancel. Checklist actions move below their field when the editor content is 480 px or narrower | Same labels, ids and order of fields; `region` named "Task details"; conflict region keeps its name and buttons. Routine progress precedes Archive/Trash in both visual and keyboard order |
 | **Meter** | Native `<meter>` for capacity, WIP and checklist progress, with the existing sentence as visible caption | Text equivalent always present (`.planning-summary` keeps its sentences); unknown effort is a separate warning chip, never a fill |
 | **SegmentedControl** | Toggle buttons with counts (Today sections) | Keeps `role="group"` and `aria-pressed` |
 | **Stepper** | Numbered circles, labels, remaining counts | Button text still starts "2." (the visible step number); `aria-current="step"` |
@@ -144,6 +145,7 @@ edit, restore, menu, device.
 - **Pending**: a row or pane in flight shows a spinner; the prior list stays visible; no completion styling until the acknowledgement.
 - **Motion**: check draw and chip fade only, 120-180 ms; the existing global reduced-motion rule disables all.
 - **Responsive**: min window 640x480; at 320 CSS px (200% zoom) nav is a disclosure menu and content is one column; chips wrap.
+- **Split panes**: from 1280 px, the list and editor share the viewport space remaining below the header and capture bar, and scroll independently. Each scroller reserves space for its sticky controls. The work area can scroll when alerts need more room, without shrinking the panes below a usable minimum.
 - **Performance**: `TaskRow` is `React.memo`; icons are static; rows use `content-visibility: auto` with an intrinsic size; typing in capture never re-renders rows.
 
 ## 9. Slice plan and impact
@@ -300,3 +302,39 @@ and follow-up chips without dropping the original state checks. The combined App
 and native-acceptance helper suites pass all 221 tests; the production frontend build passes.
 The native screenshots and performance evidence above describe the original UI verification,
 not a new native runtime run of this integration.
+
+### 11.7 Task-details spacing follow-up
+
+The task-details review produced these corrections:
+
+| Finding | Correction |
+|---|---|
+| Checklist action hit areas reached into the input edges | 12 px gaps separate fields, rows and compact actions. A pane-width container query moves actions below the field at 480 px or narrower, including the 440 px split pane. Its checklist inputs now measure 301.6 px instead of about 185 px |
+| Save/Cancel started below the visible split pane | From 1280 px, the list and editor share the remaining viewport height and scroll independently. Save/Cancel is visible immediately; long notices can scroll the work area without collapsing the panes |
+| The dirty badge squeezed the heading at 320 px | The heading cannot shrink, the empty status container is hidden, and the dirty badge wraps to a separate line when necessary |
+| Mark progress touched Archive/Delete | Routine progress precedes lifecycle actions in both visual and keyboard order, with a 16 px group gap and a divider |
+| Field and section spacing was inconsistent | Block-level text controls remove baseline spacing; labels have 4 px control gaps, fields have 16 px separation, helpers have 8 px top spacing, and nested fieldsets have 24 px section spacing |
+
+The work area and both scrolling panes are positioned containing blocks. This keeps absolute
+screen-reader labels and timestamps from creating phantom outer scrollbars. Opening a lower
+list item also scrolls the selected row into view without taking focus from the editor's Title;
+Back returns focus to the visible invoker.
+
+Follow-up verification used the final production preview and synthetic data:
+
+- App, M3 and States: 198 tests passed, including new footer-order and selected-row regressions.
+  The production frontend and normal Windows executable were rebuilt; the executable contains
+  the final frontend asset names.
+- Ten layout combinations passed at widths from 320 to 1440 px, including short windows,
+  light/dark themes and forced-colors emulation. Checks cover initial Save/Cancel visibility,
+  heading fit, checklist edge hit targets, field spacing, action separation and both document
+  and work-area overflow. The geometry run reported no console or CSP entries.
+- Six All tasks/Upcoming cases passed independent scrolling, selected-row visibility, editor
+  focus, return focus and long-notice overflow checks.
+- 660 trusted Tab/Shift+Tab stops at 1024, 1366 and 320 px remained unobscured; sticky section
+  headers retained their pinning.
+- The 17-step native DOM-contract rehearsal passed with no console or CSP entries. This is
+  not a rerun of the full M2/M3 native acceptance suites; native sources were not changed.
+
+Evidence is retained in the session's `files\ui-preview\shots\task-details-fixed-final`
+and `task-details-fixed-final-focus` folders. Earlier results above remain historical.

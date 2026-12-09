@@ -4,6 +4,7 @@ import { capacityText, emptyFilters, m3Api, type DraftPreview, type Overview, ty
 import { messages, safeError } from "../lib/tasks";
 import { PlanDifferences, PlanList, titlesOf } from "./PlanView";
 import { Chip } from "./ui/Chip";
+import { Select } from "./ui/Select";
 
 export type M3Props = {
   frozen: boolean; generation: number; active?: boolean; onDirty: (dirty: boolean) => void;
@@ -511,8 +512,8 @@ export function Planner(p: M3Props & { date: string; initialTaskId?: string | nu
         <div className="inline-fields"><input id="picker-search" value={search} disabled={disabled} onChange={e => setSearch(e.target.value)}
           onCompositionStart={() => setComposing(true)} onCompositionEnd={() => setComposing(false)}
           onKeyDown={e => { if (e.key === "Enter" && (composing || e.nativeEvent.isComposing || e.keyCode === 229)) e.preventDefault(); }} /><button disabled={disabled}>Search picker</button></div></form>
-      <label htmlFor="picker-mode">Picker work mode</label><select id="picker-mode" value={mode} disabled={disabled} onChange={e => setMode(e.target.value as typeof mode)}>
-        <option value="any">All work modes</option><option value="active">Active</option><option value="waiting">Waiting</option><option value="someday">Someday</option></select>
+      <label htmlFor="picker-mode">Picker work mode</label><Select id="picker-mode" value={mode} disabled={disabled} onChange={e => setMode(e.target.value as typeof mode)}>
+        <option value="any">All work modes</option><option value="active">Active</option><option value="waiting">Waiting</option><option value="someday">Someday</option></Select>
       <div className="actions"><button disabled={disabled} onClick={() => { setSearch(""); setSubmitted(""); setMode("any"); }}>Clear picker filters</button></div>
       <p className="helper">{picker?.total ?? "…"} matching tasks. Complete results are paged in blocks of 100.</p>
       {pickerError && <div className="notice warning" role="alert"><p>{pickerError} Your plan draft is unchanged.</p>

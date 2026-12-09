@@ -1,4 +1,4 @@
-/* Shared primitives: icon, chip, notice, empty state, skeleton, card, spinner. */
+/* Shared primitives: icon, select, chip, notice, empty state, skeleton, card, spinner. */
 .icon {
   display: inline-block;
   flex: none;
@@ -48,6 +48,25 @@
 }
 @media (forced-colors: active) {
   .input-shell { border-color: CanvasText; }
+}
+
+/* Keep the native select and popup; replace only the edge-hugging browser arrow. */
+.select-control { position: relative; display: grid; width: 100%; min-width: 0; }
+.select-control > select { appearance: none; padding-inline-end: var(--sp-10); }
+.select-control > .icon {
+  position: absolute;
+  inset-inline-end: var(--sp-3);
+  top: 50%;
+  transform: translateY(-50%);
+  width: var(--sp-4);
+  height: var(--sp-4);
+  color: var(--muted);
+  pointer-events: none;
+}
+.select-control > select:disabled + .icon { opacity: 0.6; }
+@media (forced-colors: active) {
+  .select-control > .icon { color: FieldText; }
+  .select-control > select:disabled + .icon { color: GrayText; opacity: 1; }
 }
 
 .chip {

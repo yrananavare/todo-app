@@ -3,6 +3,7 @@ import { m2Api, type Ack, type ImportPreview, type Mutation, type Recovery, type
 import { messages, safeError, type AppError } from "../lib/tasks";
 import { capacityText, type Plan, type PlanVector } from "../lib/m3";
 import { PlanDifferences, PlanList } from "./PlanView";
+import { Select } from "./ui/Select";
 
 type Props = {
   frozen: boolean; generation: number;
@@ -143,12 +144,12 @@ export function Backup(p: Props) {
       <p>{selection.counts.tasks} tasks · {selection.counts.projects} projects · {selection.counts.tags} tags · {selection.counts.archived} archived · {selection.counts.trashed} in Trash</p>
       <p>{selection.counts.plans} plans · {selection.counts.reservations} reservations · {selection.counts.unknownEstimates} unestimated reservations</p>
       {preview?.compatibility && <p className="notice warning">{preview.compatibility}</p>}
-      <label htmlFor="import-mode">Restore mode</label><select id="import-mode" value={mode} disabled={disabled}
+      <label htmlFor="import-mode">Restore mode</label><Select id="import-mode" value={mode} disabled={disabled}
         onChange={e => {
           p.onClearPending?.();
           const next = e.target.value as "merge" | "replace"; setMode(next); setResolutions([]);
           void run(() => compute(selection, next, []));
-        }}><option value="merge">Merge - keep absent local records</option><option value="replace">Replace all - adopt the entire backup</option></select>
+        }}><option value="merge">Merge - keep absent local records</option><option value="replace">Replace all - adopt the entire backup</option></Select>
       <div className="actions"><button disabled={disabled} onClick={cancel}>Cancel import</button>
         {preview && <button disabled={disabled} onClick={reviewAgain}>Refresh preview</button>}
         {!preview && !working && <button disabled={disabled} onClick={() => void run(() => compute(selection, mode, resolutions))}>Retry preview</button>}</div>

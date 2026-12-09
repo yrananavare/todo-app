@@ -4,6 +4,7 @@ import { editable, importances, normalizeNotes, statuses, statusLabel, validDate
 import { normalizeTitle } from "../lib/title";
 import { Chip } from "./ui/Chip";
 import { Icon } from "./ui/Icon";
+import { Select } from "./ui/Select";
 
 type Props = {
   detail: Detail; draft: EditableTask; catalog: Catalog; frozen: boolean; dirty: boolean; today: string;
@@ -173,20 +174,20 @@ export function TaskEditor(p: Props) {
         <p className={notesLength > 10000 ? "helper over" : "helper"}>{notesLength} / 10,000 characters. Tabs and newlines are preserved.</p>
         <h3 className="editor-section">Status and priority</h3>
         <div className="form-grid">
-          <div><label htmlFor="edit-status">Status</label><select id="edit-status" value={p.draft.status}
+          <div><label htmlFor="edit-status">Status</label><Select id="edit-status" value={p.draft.status}
             onChange={e => change({ status: e.target.value as EditableTask["status"] })}>
-            {statuses.filter(s => p.draft.workMode !== "someday" || s !== "in_progress").map(s => <option key={s} value={s}>{statusLabel[s]}</option>)}</select></div>
-          <div><label htmlFor="edit-importance">Importance</label><select id="edit-importance" value={p.draft.importance}
+            {statuses.filter(s => p.draft.workMode !== "someday" || s !== "in_progress").map(s => <option key={s} value={s}>{statusLabel[s]}</option>)}</Select></div>
+          <div><label htmlFor="edit-importance">Importance</label><Select id="edit-importance" value={p.draft.importance}
             onChange={e => change({ importance: e.target.value as EditableTask["importance"] })}>
-            {importances.map(s => <option key={s} value={s}>{s[0].toUpperCase() + s.slice(1)}</option>)}</select></div>
+            {importances.map(s => <option key={s} value={s}>{s[0].toUpperCase() + s.slice(1)}</option>)}</Select></div>
         </div>
         <label htmlFor="edit-mode">Work mode (separate from status)</label>
-        <select id="edit-mode" value={p.draft.workMode} onChange={e => {
+        <Select id="edit-mode" value={p.draft.workMode} onChange={e => {
           const workMode = e.target.value as EditableTask["workMode"];
           change({ workMode, waitingReason: workMode === "waiting" ? p.draft.waitingReason ?? "" : null,
             followUpOn: workMode === "waiting" ? p.draft.followUpOn : null,
             ...(workMode === "someday" && p.draft.status === "in_progress" ? { status: "todo" as const } : {}) });
-        }}><option value="active">Active</option><option value="waiting">Waiting</option><option value="someday">Someday</option></select>
+        }}><option value="active">Active</option><option value="waiting">Waiting</option><option value="someday">Someday</option></Select>
         {p.draft.workMode === "waiting" && <>
           <label htmlFor="edit-reason">Blocking reason (required, plain text)</label>
           <textarea id="edit-reason" dir="auto" rows={3} value={p.draft.waitingReason ?? ""} aria-invalid={p.validation?.field === "edit-reason"}
@@ -226,12 +227,12 @@ export function TaskEditor(p: Props) {
         {p.draft.dueOn && validDate(p.draft.dueOn) && <p className="helper">{deadlineLabel(p.draft.dueOn, p.today,
           p.detail.task.status !== "done" && !p.detail.task.archivedAt && !p.detail.task.trashedAt, uiLocale).text}</p>}
         <h3 className="editor-section">Organize</h3>
-        <label htmlFor="edit-project">Project</label><select id="edit-project" value={p.draft.projectId ?? ""}
+        <label htmlFor="edit-project">Project</label><Select id="edit-project" value={p.draft.projectId ?? ""}
           onChange={e => change({ projectId: e.target.value || null })}>
           <option value="">No project (Inbox when open)</option>
           {p.draft.projectId && !p.catalog.projects.some(g => g.id === p.draft.projectId) &&
             <option value={p.draft.projectId}>Removed project - choose again</option>}
-          {p.catalog.projects.map(g => <option key={g.id} value={g.id}>{g.name}</option>)}</select>
+          {p.catalog.projects.map(g => <option key={g.id} value={g.id}>{g.name}</option>)}</Select>
         <fieldset className="tag-options"><legend>Tags</legend>
           {p.catalog.tags.length === 0 && <p className="helper">Create tags in Manage groups.</p>}
           {p.catalog.tags.map(g => <label key={g.id}><input type="checkbox" checked={p.draft.tagIds.includes(g.id)}
@@ -271,8 +272,10 @@ export function TaskEditor(p: Props) {
       {p.dirty && <p>Save or cancel task edits before changing its plan link.</p>}
       {!p.detail.task.plannedOn && (p.detail.task.status === "done" || p.detail.task.archivedAt || p.detail.task.trashedAt) && <p>Only live unfinished work can be newly planned. Existing unavailable reservations can still be inspected and removed.</p>}
     </section>
+    {p.reviewMode && <p className="helper">Review actions acknowledge this candidate atomically. Use the ordinary task views for Trash/restore, or return to review for deliberate planning.</p>}
+    {p.onProgress && !p.detail.task.archivedAt && !p.detail.task.trashedAt && p.detail.task.status !== "done" && p.detail.task.workMode !== "someday" &&
+      <div className="actions progress-actions"><button type="button" disabled={p.frozen || p.dirty} onClick={p.onProgress}>Mark progress</button></div>}
     <div className="actions lifecycle-actions">
-      {p.reviewMode && <p>Review actions acknowledge this candidate atomically. Use the ordinary task views for Trash/restore, or return to review for deliberate planning.</p>}
       {p.detail.task.trashedAt ? <button className="primary" disabled={p.frozen || p.reviewMode} onClick={() => p.onLifecycle("restore")}>Restore task</button> : <>
         <button disabled={p.frozen || p.dirty} aria-describedby={p.dirty ? "lifecycle-dirty-help" : undefined}
           onClick={() => p.onLifecycle(p.detail.task.archivedAt ? "unarchive" : "archive")}>{p.detail.task.archivedAt ? "Unarchive" : "Archive"}</button>
@@ -281,8 +284,6 @@ export function TaskEditor(p: Props) {
       </>}
     </div>
     {p.dirty && <p id="lifecycle-dirty-help" className="helper">Save or cancel your edits before archiving or deleting.</p>}
-    {p.onProgress && !p.detail.task.archivedAt && !p.detail.task.trashedAt && p.detail.task.status !== "done" && p.detail.task.workMode !== "someday" &&
-      <button disabled={p.frozen || p.dirty} onClick={p.onProgress}>Mark progress</button>}
     <details className="metadata"><summary>Saved metadata</summary><dl>
       <dt>Created</dt><dd><time dateTime={p.detail.task.createdAt}>{p.detail.task.createdAt}</time></dd>
       <dt>Updated</dt><dd>{p.detail.task.updatedAt}</dd><dt>Revision</dt><dd>{p.detail.task.revision}</dd>

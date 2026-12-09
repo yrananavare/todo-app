@@ -19,7 +19,7 @@
   font-variant-numeric: tabular-nums;
 }
 .sort-field { display: inline-flex; align-items: center; gap: var(--sp-2); margin: 0; color: var(--muted); font-weight: var(--fw-regular); }
-.sort-field select { width: auto; min-width: 11rem; }
+.sort-field .select-control { width: auto; min-width: 11rem; }
 
 .query-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); margin-bottom: var(--sp-3); }
 .chip-button {
@@ -116,31 +116,64 @@ button.complete-control:hover:not(:disabled):not([aria-disabled="true"]) { backg
 .workspace-grid.has-editor .browse { display: none; }
 .browse, .editor { min-width: 0; }
 @media (min-width: 1280px) {
-  .workspace-grid.has-editor { grid-template-columns: minmax(0, 1fr) var(--detail-w); align-items: start; }
-  .workspace-grid.has-editor .browse { display: block; }
-  .workspace-grid.has-editor .editor { position: sticky; top: var(--sp-4); max-height: calc(100vh - 2 * var(--sp-4)); overflow-y: auto; scroll-padding-block-end: 5rem; }
+  /* Split panes share the space below the page chrome, rather than each claiming a full viewport. */
+  .work-area:has(> .workspace-grid.has-editor) {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    height: 100dvh;
+    min-height: 0;
+    padding-block-end: var(--sp-4);
+    overflow-y: auto;
+  }
+  .work-area:has(> .workspace-grid.has-editor) > :not(.workspace-grid) { flex-shrink: 0; }
+  .workspace-grid.has-editor {
+    flex: 1;
+    min-height: calc(4 * var(--control-h));
+    grid-template-columns: minmax(0, 1fr) var(--detail-w);
+    grid-template-rows: minmax(0, 1fr);
+  }
+  /* Keep absolute screen-reader labels and timestamps inside their scrolling pane. */
+  .workspace-grid.has-editor .browse,
+  .workspace-grid.has-editor .editor { position: relative; min-height: 0; overflow-y: auto; }
+  .workspace-grid.has-editor .browse { display: block; scroll-padding-block: var(--sp-2); }
+  .workspace-grid.has-editor .browse:has(.section-header) { scroll-padding-block-start: 2.75rem; }
+  .workspace-grid.has-editor .editor { scroll-padding-block-end: 5rem; }
 }
 
 /* Task editor */
-.editor { padding: var(--sp-5); }
-.editor-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-1) var(--sp-3); margin-bottom: var(--sp-2); }
-.editor-head h2 { flex: 1; min-width: 0; }
+.editor { padding: var(--sp-5); container: task-details / inline-size; }
+.editor-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2) var(--sp-3); margin-bottom: var(--sp-4); }
+.editor-head h2 { flex: 1 0 auto; }
 .editor-head > button { margin-inline-start: calc(var(--sp-3) * -1); }
 .editor-state { display: inline-flex; gap: var(--sp-2); }
+.editor-state:empty { display: none; }
 .editor form > fieldset { margin: 0; padding: 0; border: 0; }
-.editor-section { margin: var(--sp-5) 0 var(--sp-1); padding-top: var(--sp-4); border-top: 1px solid var(--line); color: var(--muted); font-size: var(--fs-small); line-height: var(--lh-small); }
-.editor .helper { margin-top: var(--sp-1); }
+.editor input:not([type="checkbox"]):not([type="radio"]), .editor textarea { display: block; }
+.editor form > fieldset > label, .editor .form-grid label { margin-top: var(--sp-4); }
+.editor form > fieldset > label:first-of-type,
+.editor form > fieldset > .editor-section + label,
+.editor .editor-section + .form-grid label { margin-top: 0; }
+.editor form > fieldset > fieldset { margin-block: var(--sp-6); }
+.editor legend { font-weight: var(--fw-semibold); }
+.editor-section { margin: var(--sp-4) 0 var(--sp-3); padding-top: var(--sp-2); border-top: 1px solid var(--line); font-size: var(--fs-body); line-height: var(--lh-body); }
+.editor .helper { margin-top: var(--sp-2); }
 .helper.over { color: var(--danger); font-weight: var(--fw-semibold); }
 .form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 var(--sp-3); }
 .lifecycle-label { display: flex; align-items: center; gap: var(--sp-2); margin-bottom: var(--sp-3); padding: var(--sp-2) var(--sp-3); border-radius: var(--r-2); background: var(--neutral-subtle); color: var(--muted); }
-.date-shortcuts { display: flex; flex-wrap: wrap; gap: var(--sp-2); margin-top: var(--sp-2); }
+.date-shortcuts { display: flex; flex-wrap: wrap; gap: var(--sp-3); margin-top: var(--sp-2); }
 .editor .tag-options label { display: inline-flex; align-items: center; min-height: var(--control-h); margin: 0 var(--sp-4) 0 0; font-weight: var(--fw-regular); overflow-wrap: anywhere; }
-.checklist { display: grid; gap: var(--sp-1); margin: 0 0 var(--sp-3); padding: 0; list-style: none; }
-.checklist-item { display: grid; grid-template-columns: var(--hit) minmax(0, 1fr) auto; align-items: center; gap: var(--sp-1); }
+.checklist { display: grid; gap: var(--sp-3); margin: 0 0 var(--sp-4); padding: 0; list-style: none; }
+.checklist-item { display: grid; grid-template-columns: var(--hit) minmax(0, 1fr) auto; align-items: center; gap: var(--sp-3); }
 .check-complete { display: flex; align-items: center; justify-content: center; min-height: var(--hit); margin: 0; }
-.checklist-actions { display: inline-flex; gap: var(--sp-3); } /* 32 px buttons + 12 px gap = 44 px pitch, so hit areas never overlap */
+.checklist-actions { display: inline-flex; gap: var(--sp-3); } /* Leave room for the compact buttons' 44 px hit areas. */
+@container task-details (max-width: 480px) {
+  .checklist-item { grid-template-columns: var(--hit) minmax(0, 1fr); }
+  .checklist-actions { grid-column: 2; justify-self: end; }
+}
 .editor-actions { position: sticky; bottom: 0; z-index: 1; margin: var(--sp-5) calc(var(--sp-5) * -1) 0; padding: var(--sp-3) var(--sp-5); border-top: 1px solid var(--line); background: var(--surface); }
 .plan-link, .lifecycle-actions { margin-top: var(--sp-4); padding-top: var(--sp-4); border-top: 1px solid var(--line); }
+.plan-link { display: grid; justify-items: start; gap: var(--sp-2); }
 .plan-link p { color: var(--muted); }
 .metadata { margin-top: var(--sp-4); }
 .notice-actions { display: flex; flex-wrap: wrap; gap: var(--sp-2); margin-top: var(--sp-3); }
@@ -228,7 +261,7 @@ button.complete-control:hover:not(:disabled):not([aria-disabled="true"]) { backg
 .import-preview { margin: var(--sp-4) 0; padding: var(--sp-5); border: 1px solid var(--line); border-radius: var(--r-3); background: var(--surface); box-shadow: var(--shadow-card); }
 .import-preview > h3 { font-size: var(--fs-section); line-height: var(--lh-section); }
 .import-preview > p { margin-top: var(--sp-1); overflow-wrap: anywhere; }
-.import-preview > select { max-width: 24rem; }
+.import-preview > .select-control { max-width: 24rem; }
 .import-preview .notice { margin: var(--sp-3) 0; }
 .preview-counts { margin: var(--sp-4) 0 var(--sp-2); font-weight: var(--fw-semibold); }
 .conflict { margin: var(--sp-4) 0; padding: var(--sp-4); border: 1px solid var(--line); border-radius: var(--r-2); background: var(--canvas); }
@@ -257,8 +290,6 @@ button.complete-control:hover:not(:disabled):not([aria-disabled="true"]) { backg
 @media (max-width: 400px) {
   .form-grid { grid-template-columns: minmax(0, 1fr); }
   .import-preview { padding: var(--sp-3); }
-  .checklist-item { grid-template-columns: var(--hit) minmax(0, 1fr); }
-  .checklist-actions { grid-column: 2; justify-self: end; }
 }
 
 @media (forced-colors: active) {
@@ -271,7 +302,7 @@ button.complete-control:hover:not(:disabled):not([aria-disabled="true"]) { backg
 @media (max-width: 640px) {
   .search-form { flex-basis: 100%; }
   .sort-field { flex: 1; }
-  .sort-field select { flex: 1; min-width: 0; }
+  .sort-field .select-control { flex: 1; min-width: 0; }
   .task-groups .task-row { padding-inline-end: var(--sp-3); }
   .editor { padding: var(--sp-3); }
   .editor-actions { margin-inline: calc(var(--sp-3) * -1); padding-inline: var(--sp-3); }

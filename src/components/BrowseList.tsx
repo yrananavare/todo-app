@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import { bucket, followBucket } from "../lib/dates";
 import type { Catalog, Page, Query, TaskSummary, View } from "../lib/m2";
 import { TaskRow, type RowActions } from "./TaskRow";
@@ -44,6 +44,11 @@ type Props = {
 
 export function BrowseList({ page, query, catalog, loading, stale, frozen, filtered, selectedId, actions, onLoadMore }: Props) {
   const groups = useMemo(() => groupTasks(page, query.view), [page, query.view]);
+  const list = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const selected = list.current?.querySelector<HTMLElement>('.title-button[aria-current="true"]');
+    if (selectedId && selected?.getClientRects().length) selected.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [selectedId]);
   const view = query.view;
   const remaining = page ? page.total - page.tasks.length : 0;
   const disabled = frozen || stale;
@@ -63,7 +68,7 @@ export function BrowseList({ page, query, catalog, loading, stale, frozen, filte
       : view === "waiting" ? <EmptyState icon="waiting" title="No live waiting tasks.">Tasks you mark as waiting on someone or something show up here.</EmptyState>
         : view === "someday" ? <EmptyState icon="someday" title="No Someday tasks. Deferring never changes a real deadline.">Park ideas here when they are not for now.</EmptyState>
           : <EmptyState icon={emptyIcon[view]} title="A clear place to start.">{emptyHint[view]}</EmptyState>)}
-    <div className="task-groups">
+    <div className="task-groups" ref={list}>
       {groups.map(group => <section className="task-group" key={group.key}>
         {group.label && <div className={urgent(group.label) ? "section-header urgent" : "section-header"}>
           {urgent(group.label) && <Icon name="warning" />}<h3>{group.label}</h3><span className="section-count">{group.tasks.length}</span></div>}

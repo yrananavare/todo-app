@@ -337,6 +337,26 @@ it("returns editor focus to its title invoker and keeps checklist add/reorder/re
   await user.click(screen.getByRole("button", { name: "Remove checklist item" }));
   expect(screen.getByRole("button", { name: "Add checklist item" })).toHaveFocus();
 });
+it("places routine task actions before archive and delete in the keyboard order", async () => {
+  const { user } = await start(); await open(user);
+  const editor = within(screen.getByRole("region", { name: "Task details" }));
+  editor.getByRole("button", { name: "Mark progress" }).focus();
+  await user.tab();
+  expect(editor.getByRole("button", { name: "Archive" })).toHaveFocus();
+  await user.tab();
+  expect(editor.getByRole("button", { name: "Delete to Trash" })).toHaveFocus();
+});
+it("keeps the selected row visible when opening a split-pane editor without taking focus from the title", async () => {
+  const { user } = await start();
+  const invoker = screen.getByRole("button", { name: saved.title });
+  const scroll = vi.fn();
+  const rects = [new DOMRect(0, 0, 200, 44)];
+  vi.spyOn(invoker, "getClientRects").mockReturnValue(Object.assign(rects, { item: (i: number) => rects[i] ?? null }));
+  Object.defineProperty(invoker, "scrollIntoView", { value: scroll });
+  await open(user);
+  expect(scroll).toHaveBeenCalledWith({ block: "nearest", inline: "nearest" });
+  expect(screen.getByLabelText("Title")).toHaveFocus();
+});
 it("Ctrl+N preserves a capture draft and Ctrl+F closes only a clean editor", async () => {
   const { user, input } = await start(); await user.type(input, "Still a draft");
   await user.keyboard("{Control>}n{/Control}");
