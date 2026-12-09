@@ -6,9 +6,9 @@ import { Modal } from "./Modal";
 import { Planner, Today, type M3Props } from "./Planning";
 import { PlanningSettings } from "./PlanningSettings";
 import { Review } from "./Review";
-import { capacityText, m3Api, type PlanningSnapshot, type ReviewPage } from "../lib/m3";
-import { m2Api, type Ack, type Page, type TaskSummary } from "../lib/m2";
-import { planningFixture, taskM3 } from "../test/m3Fixtures";
+import { capacityText, emptyFilters, m3Api, type PlanningSnapshot, type ReviewPage } from "../lib/m3";
+import { m2Api, type Ack, type Catalog, type Page, type TaskSummary } from "../lib/m2";
+import { groupM3, planningFixture, taskM3 } from "../test/m3Fixtures";
 
 vi.mock("../lib/m2", async original => ({ ...await original<typeof import("../lib/m2")>(), m2Api: { query: vi.fn(), detail: vi.fn() } }));
 vi.mock("../lib/m3", async original => ({ ...await original<typeof import("../lib/m3")>(), m3Api: { day: vi.fn(), overview: vi.fn(), preview: vi.fn(), review: vi.fn() } }));
@@ -356,4 +356,172 @@ it("associates a settings validation error with the invalid field", async () => 
   fireEvent.change(input, { target: { value: "4" } });
   expect(input).toHaveAttribute("aria-invalid", "false");
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+});
+it("Today surfaces GTD chips, groups focus picks on unfiltered Ready, and preserves flat order while searching", async () => {
+  const projectId = "44444444-4444-4444-8444-444444444444";
+  const tagId = "55555555-5555-4555-8555-555555555555";
+  const otherId = "33333333-3333-4333-8333-333333333333";
+  const catalog: Catalog = { epoch, generation: 1,
+    projects: [{ ...groupM3, id: projectId, name: "Website relaunch", revision: 1, createdAt: now, updatedAt: now, affectedTasks: 1, openTasks: 1, completedTasks: 0 }],
+    tags: [{ ...groupM3, id: tagId, name: "Deep work", revision: 1, createdAt: now, updatedAt: now, affectedTasks: 1, openTasks: 1, completedTasks: 0 }] };
+  const nextTask: TaskSummary = { ...row, id: otherId, title: "Call bank", status: "todo", importance: "none", estimateMinutes: null, plannedOn: date, dueOn: "2026-12-06" };
+  const focusTask: TaskSummary = { ...row, id: taskId, title: "Draft homepage copy", status: "in_progress", importance: "high", estimateMinutes: 90,
+    plannedOn: date, dueOn: date, projectId, tagIds: [tagId], subtaskCount: 5, completedSubtaskCount: 2 };
+  const richSnap: PlanningSnapshot = { ...snap,
+    plan: { date, entries: [{ taskId: otherId, focus: false }, { taskId, focus: true }], budgetMinutes: 150, revision: 2, createdAt: now, updatedAt: now },
+    capacity: { ...snap.capacity, entryCount: 3, focusCount: 1, knownMinutes: 110, completedMinutes: 20, unknownCount: 1, budgetMinutes: 150 },
+    reviewRuns: [{ ...reviewRun, kind: "daily" }] };
+  vi.mocked(m3Api.overview).mockImplementation(async (_date, section) => ({ ...richSnap, section, tasks: [nextTask, focusTask], total: 2, nextCursor: null }));
+  const onDailyReview = vi.fn();
+  render(<Today date={date} generation={1} frozen={false} catalog={catalog} onEdit={vi.fn()} onPlan={vi.fn()} onDailyReview={onDailyReview} />);
+  await screen.findByRole("heading", { level: 3, name: "Ready (2)" });
+  expect(screen.getByText("20 min done")).toBeInTheDocument();
+  expect(screen.getByText("At least 1 h 30 min left")).toBeInTheDocument();
+  expect(screen.getByRole("heading", { level: 4, name: /Focus picks/ })).toBeInTheDocument();
+  expect(screen.getByRole("heading", { level: 4, name: /Planned next/ })).toBeInTheDocument();
+  const focusRow = screen.getByRole("button", { name: "Draft homepage copy" }).closest("li")!;
+  expect(within(focusRow).getByText("Website relaunch")).toBeInTheDocument();
+  expect(within(focusRow).getByText("Deep work")).toBeInTheDocument();
+  expect(within(focusRow).getByText("1 h 30 min")).toBeInTheDocument();
+  expect(within(focusRow).getByText(/2\/5/)).toBeInTheDocument();
+  expect(within(focusRow).getByText("Due today")).toBeInTheDocument();
+  expect(focusRow.textContent).not.toMatch(/Already planned/);
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: "Resume daily review" }));
+  expect(onDailyReview).toHaveBeenCalledTimes(1);
+  await user.type(screen.getByLabelText("Search title or notes in this section"), "a");
+  await user.click(screen.getByRole("button", { name: "Search section" }));
+  await waitFor(() => expect(screen.queryByRole("heading", { level: 4, name: /Focus picks/ })).not.toBeInTheDocument());
+  const titles = screen.getAllByRole("button", { name: /Call bank|Draft homepage copy/ });
+  expect(titles[0]).toHaveAccessibleName("Call bank");
+});
+it("Today forwards quick status, priority and context-tag filters and clears them on reset or section change", async () => {
+  const tagId = "55555555-5555-4555-8555-555555555555";
+  const catalog: Catalog = { epoch, generation: 1, projects: [],
+    tags: [{ ...groupM3, id: tagId, name: "Quick win", revision: 1, createdAt: now, updatedAt: now, affectedTasks: 1, openTasks: 1, completedTasks: 0 }] };
+  render(<Today date={date} generation={1} frozen={false} catalog={catalog} onEdit={vi.fn()} onPlan={vi.fn()} />);
+  const user = userEvent.setup();
+  await screen.findByRole("heading", { name: "Ready (0)" });
+  const toggle = screen.getByRole("button", { name: "Filters" });
+  expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await user.click(toggle);
+  expect(toggle).toHaveAttribute("aria-expanded", "true");
+  await user.click(screen.getByRole("button", { name: "In progress" }));
+  await waitFor(() => expect(m3Api.overview).toHaveBeenLastCalledWith(date, "ready", "", expect.objectContaining({ statuses: ["in_progress"] }), null));
+  await user.click(screen.getByRole("button", { name: "Quick win" }));
+  await waitFor(() => expect(m3Api.overview).toHaveBeenLastCalledWith(date, "ready", "", expect.objectContaining({ statuses: ["in_progress"], tagIds: [tagId] }), null));
+  expect(screen.getByRole("button", { name: "Filters 2" })).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Clear filters" }));
+  await waitFor(() => expect(m3Api.overview).toHaveBeenLastCalledWith(date, "ready", "", emptyFilters, null));
+  await user.click(screen.getByRole("button", { name: "High priority" }));
+  await waitFor(() => expect(m3Api.overview).toHaveBeenLastCalledWith(date, "ready", "", expect.objectContaining({ importances: ["high"] }), null));
+  await user.click(screen.getByRole("button", { name: "Completed" }));
+  await waitFor(() => expect(m3Api.overview).toHaveBeenLastCalledWith(date, "completed", "", emptyFilters, null));
+});
+it("Today invokes inline Complete, Start and Mark progress actions from Ready rows", async () => {
+  const startedId = "33333333-3333-4333-8333-333333333333";
+  const todoTask: TaskSummary = { ...row, id: taskId, title: "Todo task", status: "todo", plannedOn: date };
+  const startedTask: TaskSummary = { ...row, id: startedId, title: "Started task", status: "in_progress", plannedOn: date };
+  const daySnap: PlanningSnapshot = { ...snap, plan: { date, entries: [{ taskId, focus: false }, { taskId: startedId, focus: false }], budgetMinutes: null, revision: 1, createdAt: now, updatedAt: now },
+    capacity: { ...snap.capacity, entryCount: 2, knownMinutes: 90 } };
+  vi.mocked(m3Api.overview).mockResolvedValue({ ...daySnap, section: "ready", tasks: [todoTask, startedTask], total: 2, nextCursor: null });
+  const onComplete = vi.fn(), onStart = vi.fn(), onProgress = vi.fn();
+  render(<Today date={date} generation={1} frozen={false} onEdit={vi.fn()} onPlan={vi.fn()} onComplete={onComplete} onStart={onStart} onProgress={onProgress} />);
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: "Start Todo task" }));
+  expect(onStart).toHaveBeenCalledWith(todoTask, epoch);
+  await user.click(screen.getByRole("button", { name: "Mark progress on Started task" }));
+  expect(onProgress).toHaveBeenCalledWith(startedTask, epoch, 1);
+  await user.click(screen.getByRole("button", { name: "Complete Todo task" }));
+  expect(onComplete).toHaveBeenCalledWith(todoTask, epoch, [startedId]);
+});
+
+it("Planner supports quick date stepping and draft-only capacity presets", async () => {
+  const tomorrow = "2026-12-08";
+  vi.mocked(m3Api.day).mockImplementation(async d => ({ ...snap, plan: { ...snap.plan, date: d } }));
+  const p = props();
+  render(<Planner {...p} date={date} onCancel={vi.fn()} />);
+  const user = userEvent.setup();
+  await screen.findByRole("heading", { name: "Plan day — 2026-12-07" });
+  await user.click(screen.getByRole("button", { name: /^Tomorrow/ }));
+  await screen.findByRole("heading", { name: `Plan day — ${tomorrow}` });
+  await user.click(screen.getByRole("button", { name: "4h" }));
+  expect(screen.getByLabelText(/Full-day capacity/)).toHaveValue("240");
+  expect(screen.getByText("● Not saved")).toBeInTheDocument();
+  expect(p.onMutation).not.toHaveBeenCalled();
+  await user.click(screen.getByRole("button", { name: "Clear capacity budget" }));
+  expect(screen.getByLabelText(/Full-day capacity/)).toHaveValue("");
+});
+
+it("Planner picker hides completed tasks by default and supports attention, inbox, sort and unplanned filters", async () => {
+  const doneTask: TaskSummary = { ...row, id: "33333333-3333-4333-8333-333333333333", title: "Finished work", status: "done", completedAt: now };
+  const carryoverTask: TaskSummary = { ...row, id: "44444444-4444-4444-8444-444444444444", title: "Carryover work", plannedOn: "2026-12-06", planRevision: 1 };
+  const richSnap: PlanningSnapshot = { ...snap, attention: { carryovers: 1, deadlines: 0, followups: 0, distinctTasks: 1 } };
+  vi.mocked(m3Api.day).mockResolvedValue(richSnap);
+  vi.mocked(m3Api.overview).mockImplementation(async (_d, section) => ({ ...richSnap, section,
+    tasks: section === "carryovers" ? [carryoverTask] : [], total: section === "carryovers" ? 1 : 0, nextCursor: null }));
+  vi.mocked(m2Api.query).mockResolvedValue({ ...page, tasks: [row, doneTask], total: 2 });
+  render(<Planner {...props()} date={date} onCancel={vi.fn()} />);
+  const user = userEvent.setup();
+  await screen.findByText("Known effort");
+  expect(screen.queryByText("Finished work")).not.toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Show done (1)" }));
+  expect(screen.getByText("Finished work")).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: /Needs attention/ }));
+  await screen.findByText("Carryover work");
+  await user.click(screen.getByRole("button", { name: /Inbox/ }));
+  await waitFor(() => expect(m2Api.query).toHaveBeenLastCalledWith(expect.objectContaining({ view: "inbox" })));
+  await user.click(screen.getByRole("button", { name: "Unplanned" }));
+  await waitFor(() => expect(m2Api.query).toHaveBeenLastCalledWith(expect.objectContaining({ planned: { kind: "unplanned" } })));
+  await user.selectOptions(screen.getByLabelText("Sort candidates"), "due");
+  await waitFor(() => expect(m2Api.query).toHaveBeenLastCalledWith(expect.objectContaining({ sort: "due" })));
+});
+
+it("Planner saves an inline quick estimate and silently rebases generation without a false plan conflict", async () => {
+  const unsized: TaskSummary = { ...row, title: "Book dentist", estimateMinutes: null };
+  vi.mocked(m2Api.query).mockResolvedValue({ ...page, tasks: [unsized], total: 1 });
+  const { subtaskCount: _, completedSubtaskCount: _completed, ...fields } = unsized;
+  vi.mocked(m2Api.detail).mockResolvedValueOnce({ epoch, generation: 1, task: { ...fields, notes: "", subtasks: [] }, catalog: { epoch, generation: 1, projects: [], tags: [] } })
+    .mockResolvedValue({ epoch, generation: 2, task: { ...fields, notes: "", subtasks: [], estimateMinutes: 20, revision: 2 }, catalog: { epoch, generation: 2, projects: [], tags: [] } });
+  const p = { ...props(), onMutation: vi.fn((_intent, done: (ack: Ack) => void) => done({} as Ack)) };
+  const view = render(<Planner {...p} date={date} onCancel={vi.fn()} />);
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: "Add to plan" }));
+  await user.click(screen.getByRole("button", { name: "Add estimate for Book dentist" }));
+  await user.click(screen.getByRole("button", { name: "20m" }));
+  await user.click(screen.getByRole("button", { name: "Save estimate" }));
+  expect(p.onMutation).toHaveBeenCalledWith(expect.objectContaining({ command: "update_task", request: expect.objectContaining({
+    task: expect.objectContaining({ estimateMinutes: 20 }),
+  }) }), expect.any(Function));
+  const gen2Snap = { ...snap, generation: 2 };
+  vi.mocked(m3Api.day).mockResolvedValue(gen2Snap);
+  vi.mocked(m3Api.overview).mockImplementation(async (_d, section) => ({ ...gen2Snap, section, tasks: [], total: 0, nextCursor: null }));
+  view.rerender(<Planner {...p} generation={2} date={date} onCancel={vi.fn()} />);
+  await waitFor(() => expect(screen.queryByRole("region", { name: "Plan conflict" })).not.toBeInTheDocument());
+  expect(screen.getByText("● Not saved")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Save plan" })).toBeEnabled();
+  await user.click(screen.getByRole("button", { name: "Save plan" }));
+  expect(p.onMutation).toHaveBeenLastCalledWith(expect.objectContaining({ command: "save_day_plan", request: expect.objectContaining({
+    expectedGeneration: 2,
+    plans: [{ date, budgetMinutes: null, entries: [{ taskId, focus: false }] }],
+  }) }), expect.any(Function));
+});
+
+it("Planner supports drag-and-drop reordering of chosen tasks", async () => {
+  const second: TaskSummary = { ...row, id: "33333333-3333-4333-8333-333333333333", title: "Second task", captureOrder: 2 };
+  const full: PlanningSnapshot = { ...snap, plan: { date, entries: [{ taskId, focus: false }, { taskId: second.id, focus: false }], budgetMinutes: null, revision: 1, createdAt: now, updatedAt: now },
+    capacity: { ...snap.capacity, entryCount: 2, knownMinutes: 90 } };
+  vi.mocked(m3Api.day).mockResolvedValue(full);
+  vi.mocked(m3Api.overview).mockImplementation(async (_d, section) => ({ ...full, section, tasks: section === "ready" ? [row, second] : [], total: section === "ready" ? 2 : 0, nextCursor: null }));
+  vi.mocked(m2Api.query).mockResolvedValue({ ...page, tasks: [], total: 0 });
+  const view = render(<Planner {...props()} date={date} onCancel={vi.fn()} />);
+  await screen.findByText("Chosen work — complete ordered vector (2)");
+  const rows = view.container.querySelectorAll<HTMLLIElement>(".plan-entries > li");
+  const dataTransfer = { effectAllowed: "move", dropEffect: "move", setData: vi.fn() };
+  fireEvent.dragStart(rows[1], { dataTransfer });
+  fireEvent.dragOver(rows[0], { dataTransfer });
+  fireEvent.drop(rows[0], { dataTransfer });
+  expect(screen.getByRole("status")).toHaveTextContent("Moved “Second task” to position 1 of 2. Not saved.");
+  const titlesAfter = [...view.container.querySelectorAll(".plan-entry-title")].map(el => el.textContent);
+  expect(titlesAfter).toEqual(["Second task", "Known effort"]);
 });

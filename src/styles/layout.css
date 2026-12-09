@@ -50,17 +50,29 @@
 .nav-count { color: var(--muted); font-size: var(--fs-caption); font-variant-numeric: tabular-nums; }
 
 .work-area { width: 100%; min-width: 0; max-width: calc(var(--content-max) + 2 * var(--sp-8)); margin-inline: auto; padding: var(--sp-6) var(--sp-8) var(--sp-10); }
-.work-area:has(.workspace-grid.has-editor) { max-width: 1440px; }
+.work-area:has(.workspace-grid.has-editor),
+.work-area:has(.today-layout),
+.work-area:has(.planner) { max-width: 1440px; }
+.work-area:has(.today-layout),
+.work-area:has(.planner) { padding-top: var(--sp-3); }
+.work-area:has(.planner) > .page-header { margin-bottom: var(--sp-2); }
+@media (min-width: 1120px) {
+  .work-area:has(.planner-workbench) { padding-bottom: var(--sp-3); }
+}
 
 /* Sticky bars must never hide the control that has focus (WCAG 2.2 SC 2.4.11): reserve their height when scrolling to it. */
 html { scroll-padding-block-start: var(--sticky-top); }
 html:has(.section-header) { scroll-padding-block-start: calc(var(--sticky-top) + 2.75rem); }
 html:has(.editor-actions) { scroll-padding-block-end: 5rem; }
 
-.page-header { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-1) var(--sp-4); min-height: var(--control-h); margin-bottom: var(--sp-3); }
-.page-header h1 { flex: 1 1 12rem; min-width: 0; overflow-wrap: anywhere; }
-.header-actions { display: inline-flex; align-items: center; gap: var(--sp-1); }
+.page-header { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2) var(--sp-4); min-height: var(--control-h); margin-bottom: var(--sp-3); }
+.page-title-group { display: flex; flex: 1 1 auto; flex-wrap: wrap; align-items: baseline; gap: var(--sp-1) var(--sp-3); min-width: 0; }
+.page-header h1 { min-width: 0; overflow-wrap: anywhere; }
+.page-subtitle { color: var(--muted); font-size: var(--fs-body); line-height: var(--lh-body); font-weight: var(--fw-medium); white-space: nowrap; }
+.header-actions { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); }
 .status-line { display: inline-flex; align-items: center; gap: var(--sp-2); min-height: 24px; color: var(--muted); font-size: var(--fs-small); line-height: var(--lh-small); overflow-wrap: anywhere; }
+.status-line:empty { display: none; }
+.today-capture-slot[hidden] { display: none; }
 
 .capture { margin-bottom: var(--sp-4); }
 .capture-line { min-height: 48px; padding: 1px 1px 1px var(--sp-4); border-radius: var(--r-3); box-shadow: var(--shadow-card); }

@@ -142,6 +142,17 @@ const commit = async (intent: Mutation): Promise<Ack> => {
     case "apply_import":
       return { ...ackFor(intent, { kind: "import", added: 0, updated: 0, unchanged: 0, keptLocal: 0, removed: 0,
         groupChanges: { projects: { added: 0, updated: 0, removed: 0 }, tags: { added: 0, updated: 0, removed: 0 } } }), recoveryCopyId: intent.request.context.operationId };
+    case "set_task_status": {
+      const { id, revision } = intent.request.version;
+      const status = intent.request.status;
+      w.tasks = w.tasks.map(t => t.id !== id ? t : { ...t, revision: revision + 1, status, completedAt: status === "done" ? stamp : null });
+      return ackFor(intent, { kind: "task", taskId: id, revision: revision + 1, changed: true });
+    }
+    case "mark_task_progress": {
+      const { id, expectedRevision } = intent.request;
+      w.tasks = w.tasks.map(t => t.id !== id ? t : { ...t, revision: expectedRevision + 1, lastProgressAt: stamp });
+      return ackFor(intent, { kind: "task", taskId: id, revision: expectedRevision + 1, changed: true });
+    }
     case "set_task_lifecycle": {
       const { id, revision } = intent.request.version;
       const action = intent.request.action;
@@ -2082,4 +2093,52 @@ it("S18 unavailable plan reservation: deleting a planned task names that its res
   const row = (await screen.findByRole("button", { name: "Draft checklist" })).closest("li")!;
   expect(within(row).getByText("In Trash · reservation still counts; content is not active work.")).toBeInTheDocument();
   expect(screen.getByText(/^1 saved reservations across all plan sections/)).toBeInTheDocument();
+});
+it("Today keeps the plan mounted alongside Task details and executes Start, Mark progress and Complete inline", async () => {
+  const readyTask = summaryOf(uid(81), "Ready work", { status: "todo", plannedOn: today, estimateMinutes: 30 });
+  const activeTask = summaryOf(uid(82), "In flight work", { status: "in_progress", plannedOn: today, estimateMinutes: 45 });
+  w.tasks = [readyTask, activeTask];
+  w.days[today] = { budgetMinutes: 120, entries: entriesOf(readyTask, activeTask), revision: 1 };
+  const user = await startApp();
+  await user.click(screen.getByRole("button", { name: "Today" }));
+  const readyTitle = await screen.findByRole("button", { name: "Ready work" });
+  await user.click(readyTitle);
+  await screen.findByRole("region", { name: "Task details" });
+  expect(screen.getByRole("region", { name: "Today plan" })).toBeInTheDocument();
+  expect(readyTitle).toHaveAttribute("aria-current", "true");
+  await user.click(screen.getByRole("button", { name: "Back to tasks" }));
+  await user.click(screen.getByRole("button", { name: "Start Ready work" }));
+  expect(m2Api.mutate).toHaveBeenCalledWith(expect.objectContaining({ command: "set_task_status", request: expect.objectContaining({ version: { id: readyTask.id, revision: 1 }, status: "in_progress" }) }));
+  await screen.findByRole("button", { name: "Mark progress on Ready work" });
+  const markProgress = screen.getByRole("button", { name: "Mark progress on In flight work" });
+  await waitFor(() => expect(markProgress).toBeEnabled());
+  await user.click(markProgress);
+  expect(m2Api.mutate).toHaveBeenCalledWith(expect.objectContaining({ command: "mark_task_progress", request: expect.objectContaining({ id: activeTask.id, expectedRevision: 1 }) }));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Complete In flight work" })).toBeEnabled());
+  await user.click(screen.getByRole("button", { name: "Complete In flight work" }));
+  expect(m2Api.mutate).toHaveBeenCalledWith(expect.objectContaining({ command: "set_task_status", request: expect.objectContaining({ version: { id: activeTask.id, revision: 2 }, status: "done" }) }));
+  await waitFor(() => expect(screen.queryByRole("button", { name: "In flight work" })).not.toBeInTheDocument());
+});
+it("Today collapses the Inbox capture bar into a header toggle, opens on click or Ctrl+N, and preserves drafts on Escape", async () => {
+  const user = await startApp();
+  await user.click(screen.getByRole("button", { name: "Today" }));
+  const toggle = await screen.findByRole("button", { name: "Quick capture" });
+  const slot = document.getElementById("today-capture-slot")!;
+  expect(toggle).toHaveAttribute("aria-expanded", "false");
+  expect(slot).toHaveAttribute("hidden");
+  expect(screen.getByRole("button", { name: "Plan day" })).toBeEnabled();
+  await user.keyboard("{Control>}n{/Control}");
+  expect(toggle).toHaveAttribute("aria-expanded", "true");
+  expect(slot).not.toHaveAttribute("hidden");
+  const input = screen.getByLabelText("Add to Inbox");
+  expect(input).toHaveFocus();
+  await user.keyboard("{Escape}");
+  expect(slot).toHaveAttribute("hidden");
+  expect(toggle).toHaveFocus();
+  await user.click(toggle);
+  expect(input).toHaveFocus();
+  await user.type(input, "Keep draft");
+  await user.keyboard("{Escape}");
+  expect(slot).not.toHaveAttribute("hidden");
+  expect(input).toHaveValue("Keep draft");
 });

@@ -338,3 +338,109 @@ Follow-up verification used the final production preview and synthetic data:
 
 Evidence is retained in the session's `files\ui-preview\shots\task-details-fixed-final`
 and `task-details-fixed-final-focus` folders. Earlier results above remain historical.
+
+### 11.8 Today screen GTD execution improvements
+
+Execution-focused Option A redesign of Today (`src/components/Planning.tsx`, `src/App.tsx`,
+`src/styles/layout.css`, `src/styles/screens.css`), using existing IPC commands with no
+native-source changes:
+
+- **Tasks-first layout with Right Context Rail (≥1220 px):** Merged the duplicate Today header
+  into the top page header (`Today` + date subtitle, `Quick capture`, `Daily review` /
+  `Resume daily review`, `Plan day`), collapsed the Inbox capture bar behind the `Quick capture`
+  header toggle on Today (`#task-title` stays mounted; opens via click or `Ctrl+N`, closes via
+  `Escape` when clean while always keeping drafts/errors visible), and moved `Today's pace`
+  (`PlanningSummary`) and `Needs attention` (`Carryovers`, `Deadline attention`,
+  `Due follow-ups`) into a sticky right context rail. All seven section buttons remain inside
+  `[role="group"][aria-label="Today sections"]` via `display: contents` with unchanged
+  `button.textContent`. Tasks now start at **158 px** from the top at 1280×768, 1440×900, and
+  1600×900 (down from 507 px), keeping all five seeded Ready tasks above the fold.
+- **Inline execution controls & trailing actions:** Added one-click Complete/Reopen circles on
+  live Today rows, contextual `Start` (`todo` → `in_progress`) and `Mark progress`
+  (`in_progress`) actions on Ready rows, and moved actions plus the quiet icon `Inspect or
+  remove from plan` button to the trailing right edge (wrapping cleanly below titles at ≤560 px
+  container width). Today's Waiting section continues to show blocker and follow-up details
+  without offering inline resolution (S14).
+- **GTD decision signals and Focus grouping:** Replaced plain `TaskFacts` prose on Today with
+  Cue's chip anatomy (status, estimate or unknown-effort warning, relative deadline, importance,
+  project, context tags, checklist progress) and removed redundant `active` and same-day
+  `Already planned` text on plan tabs (`Planned today` still appears on attention tabs).
+  Unfiltered single-page Ready views visually group `Focus picks` above `Planned next` using
+  `h4` subheadings (keeping `h3` as `Ready (N)` and preserving flat backend order during search).
+- **Single-row toolbar & quick GTD filters:** Combined Plan tabs, a compact inline search box
+  (retaining exact `Search section` and `Clear search` buttons), and a collapsible `Filters`
+  panel (`In progress`, `High priority`, context tags, `Clear filters`) backed by
+  `get_planning_overview`'s existing `filters` parameter.
+- **Seamless split-pane Task Details on Today (≥1280 px):** Mounted Today inside
+  `.workspace-grid`. Opening a task swaps Task Details into the right pane while keeping the
+  task list anchored at the top of the left pane (folding Pace/Attention below the list so the
+  list does not jump) with independent scroll containers, selected-row highlight, and zero
+  outer work-area overflow.
+
+Verification (final production preview and synthetic data):
+
+- Full frontend suite: 15 files / 312 tests passed (including Today GTD chip, Focus grouping,
+  quick filter, inline execution, split-pane, and collapsible `Ctrl+N`/`Escape` capture tests);
+  `tsc && vite build` passed.
+- Seven Today native layouts (1600×900, 1280×768, 1440×900 dark and forced colors, 1024×768,
+  640×480, 320×760) passed horizontal-overflow, right-rail geometry (`firstRowTop: 158 px` at
+  1280/1440/1600 px), compact hit-area (both collapsed and expanded filters at 320 px),
+  split-pane overflow (`workAreaOverflow: 0`), Quick capture toggle, quick filter, and zero
+  console/CSP checks.
+- Nine keyboard focus walks (660 Tab/Shift+Tab stops) and the 17-step M2/M3 native DOM-contract
+  rehearsal passed with zero console/CSP entries. Rebuilt `src-tauri\target\release\cue.exe` and
+  verified it embeds the final frontend assets (`src-tauri` unchanged).
+
+Evidence is retained in `files\ui-preview\shots\today-opt-a-final` and `today-opt-a-focus`.
+
+### 11.9 Plan day Dual-Pane Planning Workbench (Option 1)
+
+Dual-pane redesign of Plan day (`src/components/Planning.tsx`, `src/App.tsx`,
+`src/components/ui/Icon.tsx`, `src/styles/layout.css`, `src/styles/screens.css`), using
+existing IPC commands with no native-source changes:
+
+- **Dual-pane side-by-side layout (≥1120 px):** Collapsed the redundant top Inbox capture bar
+  behind a `Quick capture` header toggle on Plan day (preserving `Ctrl+N`/`Escape` and drafts),
+  widened `.work-area:has(.planner)` to 1440 px, and placed **Choose work deliberately** on the
+  left beside **Chosen work** on the right in independently scrolling viewport-fit panes. Both
+  panes, the live capacity meter, and `Save plan` remain visible above the fold with zero
+  blind scrolling. Below 1120 px, a sticky live capacity strip with a `Your plan` / `Choose
+  work` segmented switcher keeps remaining load and focus status visible while picking.
+- **1-click date stepping & capacity presets:** Added `<`, `Today`, `Tomorrow`, and `>`
+  dirty-guarded date steppers alongside the explicit `#plan-date` / `Review date` form, and
+  inline capacity presets (`2h`, `3h`, `4h`, `6h`, `Clear`) with a live hour-and-minute readout
+  next to `#plan-budget`.
+- **Smart GTD candidate picker:** Added `All open`, `Needs attention` (carryovers, deadlines,
+  and due follow-ups), `Inbox`, `Waiting`, and `Someday` tabs, candidate sorting (`Newest`,
+  `Deadline ↑`, `Importance`, `Follow-up`), an `Unplanned` toggle, default hiding of completed
+  tasks with a `Show done` toggle, and rich Cue chip metadata on every candidate row.
+- **Compact chosen cards, drag-and-drop, and inline quick-estimate:** Replaced stacked 4-button
+  prose cards with compact rows featuring drag-and-drop reordering, order badges, GTD chips, a
+  Focus star checkbox (`Focus pick`), compact `Move up` / `Move down` / `Edit task / estimate` /
+  `Remove from plan` icon controls, and a sticky atomic-save footer + staged consequences strip.
+  Unestimated (and sized) open chosen tasks expose a clickable `+ Add estimate` / duration chip
+  that opens an inline quick-estimate popover (`10m`–`90m` presets or custom minutes).
+- **Zero false self-conflict on metadata edits:** Added `trySilentRebase` in `Planner`'s
+  background refresh check so saving an inline quick estimate or returning from full Task
+  Details while a plan draft is dirty silently rebases `base`, `sources`, and `details`
+  whenever only task metadata changed (same epoch, same target and staged source plan
+  revisions, and unchanged task eligibility), keeping `Save plan` enabled and recalculating the
+  live draft preview immediately while preserving full `Plan conflict` comparison for any real
+  plan or eligibility change.
+
+Verification (final production preview and synthetic data):
+
+- Full frontend suite: 15 files / 316 tests passed (including 4 new Option 1 Planner tests
+  covering date stepping + budget presets, smart picker tabs/sort/unplanned/completed hiding,
+  inline quick-estimate + silent generation rebase, and drag-and-drop reordering);
+  `tsc && vite build` passed.
+- Seven Plan day native layouts (1440×900 light/dirty/dark, 1280×768, 1024×768 plan/picker,
+  and 320×760 plan/picker) passed zero horizontal/work-area overflow, zero compact 44 px
+  hit-area overlap, single-row search bar alignment, inline quick-estimate and full Task
+  Details zero-conflict rebase, and clean atomic Save checks.
+- The 17-step M2/M3 native DOM-contract rehearsal passed with 0 console/CSP entries. Rebuilt
+  `src-tauri\target\release\cue.exe` and verified it embeds the final frontend assets
+  (`src-tauri` unchanged).
+
+Evidence is retained in `files\ui-preview\shots\planner-opt1-verify`.
+
