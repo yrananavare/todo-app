@@ -518,5 +518,50 @@ Verification (live WebView2 `rich` scenario + full frontend suite):
 
 Evidence is retained in `files\ui-preview\shots\cohesion-after`.
 
+### 11.12 Customer-focused validation errors & calm recovery cards (Option A)
+
+Redesigned validation and error presentation across all 9 surfaces (`src/App.tsx`,
+`src/components/CaptureBar.tsx`, `src/components/TaskEditor.tsx`,
+`src/components/PlanningSettings.tsx`, `src/components/Groups.tsx`,
+`src/components/BrowseControls.tsx`, `src/components/Planning.tsx`,
+`src/components/Review.tsx`, `src/components/Backup.tsx`, `src/components/ui/Icon.tsx`,
+`src/lib/tasks.ts`, `src/lib/m2.ts`, `src/styles/components.css`, `src/styles/layout.css`,
+`src/styles/screens.css`):
+
+- **Inline Quick Capture validation (zero layout jump):** Routed client/server title
+  validation errors into `CaptureBar`'s caption row (`#field-error` with an error icon,
+  replacing the passive hint while invalid and clearing on the next keystroke or task open)
+  instead of raising a page-level crash banner with `Diagnostic ID` / `Write outcome`.
+- **Inline duplicate-name handling in Manage groups:** Routed known `notCommitted`
+  `NAME_CONFLICT` / `NAME_INVALID` / `NAME_TOO_LONG` save errors directly into `#group-error`
+  beneath `#group-name` (no global crash banner or `Check operation` bar) and replaced
+  `"Unicode normalization and case folding"` helper jargon with plain uniqueness copy.
+- **Per-field error attachment & silent-error fixes:** Moved `#editor-field-error` in Task
+  Details directly beneath the exact invalid field (Title, Notes, Blocking reason, Follow-up,
+  Estimate, Deadline, or specific Checklist item) with `7.5rem` editor bottom scroll padding
+  plus `scrollIntoView({ block: "nearest" })` so sticky `Save changes` never obscures it.
+  Split Planning Settings validation into field-specific messages directly under each field;
+  added `#planned-filter-error` to Browse's `Planned on` filter; merged Plan day's invalid
+  date cue (suppressing the duplicate yellow banner), added live budget validation feedback,
+  and linked `aria-invalid` / `aria-describedby` on the Quick estimate popover.
+- **Customer-First Calm Recovery Cards (`Backup` & global storage errors):** Replaced heavy
+  crimson-on-pink alert blocks with calm left-rail surface cards (`.calm-notice`) leading
+  with a plain headline, data-safety reassurance, integrated action hierarchy, and collapsed
+  `Support details` / `Technical details` disclosures (with a 1-click Copy button) keeping
+  every diagnostic field intact in the DOM without overwhelming customers.
+
+Verification (live WebView2 `rich` scenario + full frontend suite):
+
+- Full frontend suite: 15 files / 320 tests passed (including new inline capture, group
+  duplicate, per-field editor, Browse filter, and collapsed Backup support-details tests);
+  `tsc && vite build` passed cleanly.
+- Live WebView2 verification confirmed 0 px layout shift on Quick Capture (`yBefore: 239`,
+  `yAfter: 239`), real SQLite `NAME_CONFLICT` inline routing on Manage groups, unobscured
+  inline Task Details errors above sticky Save controls, 0 horizontal overflow, and 17/17
+  M2/M3 DOM-contract rehearsal steps passing with 0 console/CSP entries.
+
+Evidence is retained in `files\ui-preview\shots\validation-verify`.
+
+
 
 

@@ -38,6 +38,7 @@ const paths = {
   down: "M12 5v14M6 13l6 6 6-6",
   grip: "M9 6h.01M9 12h.01M9 18h.01M15 6h.01M15 12h.01M15 18h.01",
   edit: "M4 20l1-4L16.5 4.5a2 2 0 0 1 3 3L8 19zM14 7l3 3",
+  copy: "M9 9h10v10H9zM5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1",
   restore: "M4 9h10a6 6 0 0 1 0 12H8M4 9l4-4M4 9l4 4",
   menu: "M4 6h16M4 12h16M4 18h16",
   device: "M4 5h16a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1zM9 20h6M12 16v4",

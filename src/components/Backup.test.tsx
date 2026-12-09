@@ -254,3 +254,19 @@ it("compares a conflicting day plan by task title and difference, never as raw J
   await p.user.click(within(group).getByRole("button", { name: "Use backup plan" }));
   expect(m2Api.preview).toHaveBeenLastCalledWith(id, "merge", [{ kind: "plan", id: "2026-12-07", choice: "backup" }]);
 });
+
+it("shows a calm customer recovery card with Support details collapsed by default on invalid backup files", async () => {
+  vi.mocked(m2Api.choose).mockRejectedValueOnce({ code: "BACKUP_INVALID", diagnosticId: id, writeOutcome: "notApplicable", field: "tasks[0].title", jsonPointer: "/tasks/0/title", additionalIssues: 3 });
+  const p = mount();
+  await p.user.click(screen.getByRole("button", { name: "Choose backup" }));
+  const alert = await screen.findByRole("alert");
+  expect(alert).toHaveClass("calm-notice");
+  expect(within(alert).getByRole("heading", { name: "This file isn't a valid Cue backup." })).toBeInTheDocument();
+  expect(within(alert).getByText(/Nothing was imported/)).toBeInTheDocument();
+  const details = alert.querySelector<HTMLDetailsElement>("details.support-details")!;
+  expect(details).toBeInTheDocument();
+  expect(details.open).toBe(false);
+  expect(details).toHaveTextContent(/BACKUP_INVALID/);
+  await p.user.click(within(alert).getByRole("button", { name: "Dismiss" }));
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+});

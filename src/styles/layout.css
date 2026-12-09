@@ -108,10 +108,13 @@ html:has(.editor-actions) { scroll-padding-block-end: 5rem; }
 .capture-line { min-height: 48px; padding: 1px 1px 1px var(--sp-4); border-radius: var(--r-3); box-shadow: var(--shadow-card); }
 .capture-line > .icon { color: var(--accent); }
 .capture button[type="submit"] { padding-inline: var(--sp-5); border-radius: calc(var(--r-3) - 2px); }
-.capture-meta { display: flex; justify-content: space-between; gap: var(--sp-3); min-height: var(--lh-caption); margin-top: var(--sp-1); padding-inline: var(--sp-1); color: var(--muted); font-size: var(--fs-caption); line-height: var(--lh-caption); }
+.capture-meta { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--sp-3); min-height: var(--lh-caption); margin-top: var(--sp-1); padding-inline: var(--sp-1); color: var(--muted); font-size: var(--fs-caption); line-height: var(--lh-caption); }
 .capture-hint, .counter { visibility: hidden; }
 .capture-hint { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.capture:focus-within :is(.capture-hint, .counter), .capture.has-text :is(.capture-hint, .counter) { visibility: visible; }
+.capture-error { margin-top: 0; font-size: var(--fs-caption); line-height: var(--lh-caption); }
+.capture-error > .icon { width: 14px; height: 14px; margin-top: 1px; }
+.capture:focus-within :is(.capture-hint, .counter), .capture.has-text :is(.capture-hint, .counter), .capture.has-error .counter { visibility: visible; }
+.capture.has-error .capture-line { box-shadow: 0 0 0 1px var(--danger), 0 0 0 4px color-mix(in srgb, var(--danger) 14%, transparent); }
 .counter { white-space: nowrap; font-variant-numeric: tabular-nums; }
 .counter.over { color: var(--danger); font-weight: var(--fw-semibold); }
 

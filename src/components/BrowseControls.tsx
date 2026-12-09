@@ -102,13 +102,19 @@ export function BrowseControls(p: Props) {
         else { p.onPlannedInput(null); p.onQuery({ planned: { kind } }); }
       }}><option value="any">Any plan assignment</option><option value="unplanned">Unplanned</option><option value="before_today">Before today</option>
         <option value="today">Today</option><option value="after_today">After today</option><option value="on_date">On a date</option></Select></label>
-      {query.planned?.kind === "on_date" && <label>Planned on (YYYY-MM-DD, not deadline)<input type="text" inputMode="numeric" placeholder="YYYY-MM-DD" disabled={frozen}
-        value={p.plannedDateInput ?? query.planned.date}
-        aria-invalid={p.plannedDateInput !== null && !validDate(p.plannedDateInput)}
-        onChange={e => {
-          const value = e.target.value; p.onPlannedInput(value);
-          if (validDate(value)) p.onQuery({ planned: { kind: "on_date", date: value } });
-        }} /></label>}
+      {query.planned?.kind === "on_date" && (() => {
+        const invalidPlanned = p.plannedDateInput !== null && !validDate(p.plannedDateInput);
+        return <label>Planned on (YYYY-MM-DD, not deadline)<input type="text" inputMode="numeric" placeholder="YYYY-MM-DD" disabled={frozen}
+          value={p.plannedDateInput ?? query.planned.date}
+          aria-invalid={invalidPlanned}
+          aria-describedby={invalidPlanned ? "planned-filter-error" : undefined}
+          onChange={e => {
+            const value = e.target.value; p.onPlannedInput(value);
+            if (validDate(value)) p.onQuery({ planned: { kind: "on_date", date: value } });
+          }} />
+          {invalidPlanned && <span id="planned-filter-error" role="alert" className="field-error"><Icon name="error" /><span>Enter a real date in YYYY-MM-DD format.</span></span>}
+        </label>;
+      })()}
       {query.view === "waiting" && <label>Follow-up filter<Select disabled={frozen} value={query.followUp ?? "any"} onChange={e => p.onQuery({ followUp: e.target.value as Query["followUp"] })}>
         <option value="any">All follow-ups</option><option value="due">Due / overdue follow-up</option><option value="future">Future follow-up</option><option value="none">No follow-up date</option></Select></label>}
       <label>Status<Select disabled={frozen || query.view === "completed"} aria-describedby={query.view === "completed" ? "completed-status-help" : undefined}

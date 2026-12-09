@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { Settings, Wip } from "../lib/m3";
 import type { M3Props } from "./Planning";
 import { Chip } from "./ui/Chip";
+import { Icon } from "./ui/Icon";
 
 export function PlanningSettings(p: M3Props & { settings: Settings; epoch: string; inShell?: boolean; wip?: Wip | null; onCancel: () => void }) {
   const [base, setBase] = useState({ settings: p.settings, epoch: p.epoch, generation: p.generation });
@@ -25,8 +26,11 @@ export function PlanningSettings(p: M3Props & { settings: Settings; epoch: strin
   const save = () => {
     if (p.frozen || conflict) return;
     const range = (s: string, min: number, max: number) => /^\d+$/.test(s) && Number.isInteger(Number(s)) && Number(s) >= min && Number(s) <= max;
-    const invalid = !range(focus, 1, 99) ? "settings-focus" : wip !== "" && !range(wip, 1, 99) ? "settings-wip" : !range(stale, 0, 3650) ? "settings-stale" : null;
-    if (invalid) { setInvalidField(invalid); setError("Enter focus 1–99, optional WIP 1–99, and stale days 0–3,650. Zero stale days turns highlighting off."); document.getElementById(invalid)?.focus(); return; }
+    const invalid = !range(focus, 1, 99) ? { field: "settings-focus", msg: "Enter focus 1–99." }
+      : wip !== "" && !range(wip, 1, 99) ? { field: "settings-wip", msg: "Enter a WIP limit from 1 to 99, or leave blank to turn warnings off." }
+        : !range(stale, 0, 3650) ? { field: "settings-stale", msg: "Enter stale days from 0 to 3,650 (0 turns highlighting off)." }
+          : null;
+    if (invalid) { setInvalidField(invalid.field); setError(invalid.msg); document.getElementById(invalid.field)?.focus(); return; }
     p.onMutation({ command: "save_planning_settings", request: { context: { operationId: crypto.randomUUID(), requestEpoch: base.epoch },
       expectedGeneration: base.generation, expectedRevision: base.settings.revision, focusTarget: Number(focus), wipLimit: wip === "" ? null : Number(wip), staleAfterDays: Number(stale) } },
       () => { p.onDirty(false); setSaved(true); setMessage("Planning settings saved on this device."); });
@@ -62,10 +66,13 @@ export function PlanningSettings(p: M3Props & { settings: Settings; epoch: strin
       <form className="card settings-form" onSubmit={e => { e.preventDefault(); save(); }}><fieldset disabled={p.frozen}>
         <legend>Advisory defaults</legend>
         <label htmlFor="settings-focus">Focus target (1–99)</label><input id="settings-focus" inputMode="numeric" value={focus} aria-invalid={invalidField === "settings-focus"} aria-describedby={invalidField === "settings-focus" ? "settings-error" : undefined} onChange={edit(setFocus)} />
+        {invalidField === "settings-focus" && error && <p id="settings-error" role="alert" className="field-error"><Icon name="error" /><span>{error}</span></p>}
         <label htmlFor="settings-wip">WIP warning limit (blank turns warning off)</label><input id="settings-wip" inputMode="numeric" value={wip} aria-invalid={invalidField === "settings-wip"} aria-describedby={invalidField === "settings-wip" ? "settings-error" : undefined} onChange={edit(setWip)} />
+        {invalidField === "settings-wip" && error && <p id="settings-error" role="alert" className="field-error"><Icon name="error" /><span>{error}</span></p>}
         <label htmlFor="settings-stale">Stale threshold in local calendar days (0 turns stale highlighting off)</label><input id="settings-stale" inputMode="numeric" value={stale} aria-invalid={invalidField === "settings-stale"} aria-describedby={invalidField === "settings-stale" ? "settings-error" : undefined} onChange={edit(setStale)} />
+        {invalidField === "settings-stale" && error && <p id="settings-error" role="alert" className="field-error"><Icon name="error" /><span>{error}</span></p>}
       </fieldset>
-        {dirty && <p className="draft-state is-dirty">● Not saved</p>}{error && <p id="settings-error" role="alert" className="field-error">{error}</p>}
+        {dirty && <p className="draft-state is-dirty">● Not saved</p>}
         <div className="actions"><button className="primary" disabled={p.frozen || conflict}>Save planning settings</button>
           <button type="button" disabled={p.frozen} onClick={cancel}>Cancel settings</button></div>
       </form>

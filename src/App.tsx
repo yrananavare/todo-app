@@ -43,7 +43,8 @@ type Dialog =
   | { kind: "close" };
 type Model = {
   query: Query; screen: Screen; page: Page | null; catalog: Catalog | null;
-  capture: string; detail: Detail | null; draft: EditableTask | null; estimateDraft: string; conflict: Detail | null;
+  capture: string; captureValidation: string | null; groupValidation: string | null;
+  detail: Detail | null; draft: EditableTask | null; estimateDraft: string; conflict: Detail | null;
   editorValidation: { field: string; message: string } | null;
   busy: "load" | "detail" | "save" | "files" | null; pending: Pending | null;
   error: AppError | null; savedButStale: boolean; stale: boolean; status: string;
@@ -52,7 +53,7 @@ type Model = {
   planning: BrowsePlanning | null; planDate: string | null; planTaskId: string | null; reviewEditing: ReviewEditing | null;
 };
 const initial: Model = { query: initialQuery, screen: "browse", page: null, catalog: null,
-  capture: "", detail: null, draft: null, estimateDraft: "", conflict: null, editorValidation: null,
+  capture: "", captureValidation: null, groupValidation: null, detail: null, draft: null, estimateDraft: "", conflict: null, editorValidation: null,
   busy: null, pending: null, error: null, savedButStale: false, stale: false, status: "",
   dialog: null, windowReady: false, windowError: null, otherDirty: false, componentKey: 0, undo: null,
   planning: null, planDate: null, planTaskId: null, reviewEditing: null };
@@ -64,6 +65,7 @@ export default function App() {
   const [todayCaptureOpen, setTodayCaptureOpen] = useState(false);
   const [todayDate, setTodayDate] = useState<string | null>(null);
   const [todayCount, setTodayCount] = useState<number | undefined>(undefined);
+  const [copiedError, setCopiedError] = useState(false);
   const current = useRef(model);
   const captureInput = useRef<HTMLInputElement>(null);
   const captureToggle = useRef<HTMLButtonElement>(null);
@@ -172,14 +174,14 @@ export default function App() {
     setSearchDraft(""); setPlannedDateInput(null);
     if (historicalView(view)) setTodayCaptureOpen(false);
     const query = { ...initialQuery, view, projectId, sort: view === "upcoming" ? "due" as const : view === "waiting" ? "follow_up" as const : "newest" as const };
-    update({ screen: "browse", detail: null, draft: null, estimateDraft: "", conflict: null, otherDirty: false, query, pending: null, reviewEditing: null, componentKey: current.current.componentKey + 1 });
+    update({ screen: "browse", detail: null, draft: null, estimateDraft: "", conflict: null, otherDirty: false, query, pending: null, reviewEditing: null, captureValidation: null, groupValidation: null, componentKey: current.current.componentKey + 1 });
     void refresh(query);
   });
   const selectScreen = (screen: Screen) => navigate(() => {
     if (searchTimer.current !== null) window.clearTimeout(searchTimer.current);
     setTodayCaptureOpen(false);
     if (screen === "today") setTodayDate(null);
-    update({ screen, detail: null, draft: null, estimateDraft: "", conflict: null, otherDirty: false, pending: null, reviewEditing: null, componentKey: current.current.componentKey + 1 });
+    update({ screen, detail: null, draft: null, estimateDraft: "", conflict: null, otherDirty: false, pending: null, reviewEditing: null, captureValidation: null, groupValidation: null, componentKey: current.current.componentKey + 1 });
   });
   const openPlanner = (date: string, taskId: string | null = null) => navigate(() => {
     setTodayCaptureOpen(false);
@@ -189,7 +191,7 @@ export default function App() {
     if (current.current.detail?.task.id !== id)
       detailInvoker.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const token = ++sequence.current;
-    update({ busy: "detail", error: null, detail: null, draft: null, estimateDraft: "", conflict: null, editorValidation: null, reviewEditing: null });
+    update({ busy: "detail", error: null, captureValidation: null, detail: null, draft: null, estimateDraft: "", conflict: null, editorValidation: null, reviewEditing: null });
     try {
       const detail = await m2Api.detail(id);
       if (!mounted.current || sequence.current !== token) return;
@@ -266,15 +268,30 @@ export default function App() {
     const previouslyUnknown = options.safeRetry && !!current.current.pending?.unknown;
     mutationGate.current = true;
     const pending: Pending = { intent, done, unknown: false, cancelNavigationOnFailure: !!options.cancelNavigationOnFailure };
-    update({ busy: "save", pending, error: null, status: intent.command === "apply_import" ? "Creating a verified recovery copy, then applying the reviewed restore..." : "Saving changes..." });
+    update({ busy: "save", pending, error: null, captureValidation: null, groupValidation: null, status: intent.command === "apply_import" ? "Creating a verified recovery copy, then applying the reviewed restore..." : "Saving changes..." });
     try {
       const ack = await m2Api.mutate(intent);
       if (!mounted.current) return;
-      if (intent.command === "create_task_v2") update({ capture: "" });
+      if (intent.command === "create_task_v2") update({ capture: "", captureValidation: null });
       await settle(ack, done);
     } catch (e: unknown) {
       if (!mounted.current) return;
       const error = safeError(e, true);
+      if (!previouslyUnknown && error.writeOutcome === "notCommitted" && (intent.command === "save_project" || intent.command === "save_tag") &&
+        (error.code === "NAME_CONFLICT" || error.code === "NAME_INVALID" || error.code === "NAME_TOO_LONG")) {
+        const kind = intent.command === "save_project" ? "project" : "tag";
+        const inlineMsg = error.code === "NAME_CONFLICT"
+          ? `Another ${kind} already uses “${intent.request.name}”. Choose a different name.`
+          : messages[error.code];
+        update({ busy: null, pending: null, error: null, groupValidation: inlineMsg, status: "" });
+        return;
+      }
+      if (!previouslyUnknown && error.writeOutcome === "notCommitted" && intent.command === "create_task_v2" &&
+        (error.code === "TITLE_EMPTY" || error.code === "TITLE_TOO_LONG" || error.code === "TITLE_CONTROL_CHARACTER" || error.code === "TITLE_INVALID_UNICODE")) {
+        update({ busy: null, pending: null, error: null, captureValidation: messages[error.code], status: "" });
+        focusCapture();
+        return;
+      }
       update({ busy: null, pending: { ...pending, done: options.cancelNavigationOnFailure ? () => {} : done,
         unknown: previouslyUnknown || error.writeOutcome !== "notCommitted" }, error, status: "" });
       if (["REVISION_CONFLICT", "CATALOG_CHANGED", "STALE_DATASET", "PLAN_CONFLICT", "REVIEW_CANDIDATE_CHANGED", "REVIEW_CONFLICT"].includes(error.code) && current.current.detail) {
@@ -329,7 +346,8 @@ export default function App() {
     const state = current.current;
     if (state.busy || acknowledged.current || composing.current || !state.page || state.pending?.unknown) return;
     const invalid = titleError(state.capture);
-    if (invalid) { update({ error: safeError({ code: invalid, diagnosticId: crypto.randomUUID(), writeOutcome: "notCommitted", field: "title" }, true) }); focusCapture(); return; }
+    if (invalid) { update({ captureValidation: messages[invalid], error: null }); focusCapture(); return; }
+    update({ captureValidation: null });
     void execute({ command: "create_task_v2", request: { context: context(), title: normalizeTitle(state.capture) } }, done, { cancelNavigationOnFailure });
   };
   const saveEditor = (done: Completion = () => {}, cancelNavigationOnFailure = false) => {
@@ -517,7 +535,7 @@ export default function App() {
       update({ detail: state.conflict, catalog: state.conflict.catalog, conflict: null, pending: null, error: null, reviewEditing: reviewed });
   };
   const discard = (next: () => void) => {
-    update({ dialog: null, capture: "", draft: current.current.detail ? editable(current.current.detail.task) : null,
+    update({ dialog: null, capture: "", captureValidation: null, groupValidation: null, draft: current.current.detail ? editable(current.current.detail.task) : null,
       estimateDraft: current.current.detail ? current.current.detail.task.estimateMinutes?.toString() ?? "" : "",
       conflict: null, pending: null, otherDirty: false, componentKey: current.current.componentKey + 1 });
     next();
@@ -634,7 +652,7 @@ export default function App() {
   const liveStatus = model.busy === "load" ? model.page ? "Refreshing your tasks..." : "Opening your tasks..." :
     model.busy === "detail" ? "Opening task details..." : model.status;
   const isInlineCapture = captureInline(model.screen, model.query.view);
-  const captureVisible = isInlineCapture || todayCaptureOpen || !!model.capture || model.error?.field === "title";
+  const captureVisible = isInlineCapture || todayCaptureOpen || !!model.capture || !!model.captureValidation || model.error?.field === "title";
   const todayActiveDate = todayDate ?? model.page?.localDate ?? localToday();
   const openDailyReview = model.planning?.reviewRuns.some(r => r.kind === "daily" && r.state === "open") ?? false;
   const openWeeklyReview = model.planning?.reviewRuns.some(r => r.kind === "weekly" && r.state === "open") ?? false;
@@ -732,39 +750,66 @@ export default function App() {
             </button>}
           </div>}
           <button type="button" className="icon subtle" aria-label="Keyboard shortcuts" title="Keyboard shortcuts" onClick={() => update({ dialog: { kind: "shortcuts" } })}><Icon name="keyboard" /></button></div></header>
-        {model.windowError && <section className="notice" role="alert"><p>Cue couldn't prepare or close its window safely. Reopen Cue before making changes.</p><p>Diagnostic ID: {model.windowError.diagnosticId}</p></section>}
-        {model.error && <section className={`notice ${model.stale || model.pending?.unknown ? "warning" : ""}`} role="alert">
-          <h2><Icon name={model.stale || model.pending?.unknown ? "warning" : "error"} />{model.savedButStale
-            ? acknowledged.current?.ack.effect.kind === "import"
-              ? "Your restore committed, but the view could not refresh."
-              : "Your change was saved, but the view could not refresh."
-            : model.pending?.unknown
-              ? model.pending.intent.command === "apply_import" ? "We couldn't confirm the restore." : "We couldn't confirm this change."
-              : hardStops.has(model.error.code) ? "Cue couldn't safely open this data."
-                : model.stale ? "Couldn't refresh. Showing the last successful result."
-                  : model.pending?.intent.command === "apply_import" ? "The import did not commit. Your prior data is unchanged."
-                    : "This action couldn't finish. Your draft is still here."}</h2>
-          <p>{messages[model.error.code]}</p>
-          {hardStops.has(model.error.code) && <p>Preserve your data folder and sidecars. Cue won't reset, downgrade, or silently skip invalid records.</p>}
-          {model.pending?.unknown && <p>Keep this exact intent unchanged. Check its receipt or retry the same operation, never a new one.</p>}
-          <details><summary>Technical details</summary><dl><dt>Code</dt><dd>{model.error.code}</dd>
-            <dt>Write outcome</dt><dd>{model.pending?.unknown ? "unknown" : model.error.writeOutcome}</dd>
-            <dt>Diagnostic ID</dt><dd>{model.error.diagnosticId}</dd>
-            {model.error.field && <><dt>Field</dt><dd>{model.error.field}</dd></>}
-            {model.error.jsonPointer !== undefined && <><dt>JSON path</dt><dd>{model.error.jsonPointer || "(document)"}</dd></>}
-            {!!model.error.additionalIssues && <><dt>Additional issues</dt><dd>{model.error.additionalIssues}</dd></>}
-            {model.error.details?.databasePath && <><dt>Data location</dt><dd>{model.error.details.databasePath}</dd></>}
-          </dl></details>
+        {model.windowError && <section className="notice calm-notice" role="alert">
+          <div className="calm-notice-head">
+            <span className="calm-notice-icon" aria-hidden="true"><Icon name="error" /></span>
+            <div className="calm-notice-copy">
+              <h2>Window safety check failed</h2>
+              <p>Cue couldn't prepare or close its window safely. Reopen Cue before making changes.</p>
+            </div>
+          </div>
+          <details className="support-details"><summary>Technical details</summary><p>Diagnostic ID: {model.windowError.diagnosticId}</p></details>
         </section>}
-        {model.savedButStale && acknowledged.current && <button disabled={!!model.busy || !!model.windowError || !model.windowReady}
+        {model.error && <section className={`notice calm-notice ${model.stale || model.pending?.unknown ? "warning" : ""}${model.pending ? " has-pending-actions" : ""}`} role="alert">
+          <div className="calm-notice-head">
+            <span className="calm-notice-icon" aria-hidden="true"><Icon name={model.stale || model.pending?.unknown ? "warning" : "error"} /></span>
+            <div className="calm-notice-copy">
+              <h2>{model.savedButStale
+                ? acknowledged.current?.ack.effect.kind === "import"
+                  ? "Your restore committed, but the view could not refresh."
+                  : "Your change was saved, but the view could not refresh."
+                : model.pending?.unknown
+                  ? model.pending.intent.command === "apply_import" ? "We couldn't confirm the restore." : "We couldn't confirm this change."
+                  : hardStops.has(model.error.code) ? "Cue couldn't safely open this data."
+                    : model.stale ? "Couldn't refresh. Showing the last successful result."
+                      : model.pending?.intent.command === "apply_import" ? "The import did not commit. Your prior data is unchanged."
+                        : "This action couldn't finish. Your draft is still here."}</h2>
+              <p>{messages[model.error.code]}</p>
+              {hardStops.has(model.error.code) && <p>Preserve your data folder and sidecars. Cue won't reset, downgrade, or silently skip invalid records.</p>}
+              {model.pending?.unknown && <p>Keep this exact intent unchanged. Check its receipt or retry the same operation, never a new one.</p>}
+            </div>
+          </div>
+          <details className="support-details"><summary>Technical details</summary>
+            <div className="support-details-body">
+              <dl><dt>Code</dt><dd>{model.error.code}</dd>
+                <dt>Write outcome</dt><dd>{model.pending?.unknown ? "unknown" : model.error.writeOutcome}</dd>
+                <dt>Diagnostic ID</dt><dd>{model.error.diagnosticId}</dd>
+                {model.error.field && <><dt>Field</dt><dd>{model.error.field}</dd></>}
+                {model.error.jsonPointer !== undefined && <><dt>JSON path</dt><dd>{model.error.jsonPointer || "(document)"}</dd></>}
+                {!!model.error.additionalIssues && <><dt>Additional issues</dt><dd>{model.error.additionalIssues}</dd></>}
+                {model.error.details?.databasePath && <><dt>Data location</dt><dd>{model.error.details.databasePath}</dd></>}
+              </dl>
+              <button type="button" className="compact subtle" onClick={() => {
+                const err = model.error!;
+                const lines = [`Code: ${err.code}`, `Write outcome: ${model.pending?.unknown ? "unknown" : err.writeOutcome}`,
+                  `Diagnostic ID: ${err.diagnosticId}`,
+                  err.field ? `Field: ${err.field}` : null,
+                  err.jsonPointer !== undefined ? `JSON path: ${err.jsonPointer || "(document)"}` : null,
+                  err.details?.databasePath ? `Data location: ${err.details.databasePath}` : null].filter(Boolean).join("\n");
+                void navigator.clipboard?.writeText(lines).then(() => { setCopiedError(true); window.setTimeout(() => setCopiedError(false), 2000); }).catch(() => {});
+              }}><Icon name={copiedError ? "check" : "copy"} />{copiedError ? "Copied" : "Copy"}</button>
+            </div>
+          </details>
+        </section>}
+        {model.savedButStale && acknowledged.current && <button className="primary compact" disabled={!!model.busy || !!model.windowError || !model.windowReady}
           onClick={() => { const saved = acknowledged.current!; void settle(saved.ack, saved.done); }}>Refresh saved change</button>}
-        {model.pending && <div className="actions">
-          <button disabled={!!model.busy} onClick={() => void checkOperation()}>Check operation</button>
-          <button disabled={!!model.busy || !!model.conflict || !model.windowReady || (!model.pending.unknown && !!model.error && staleIntentCodes.has(model.error.code))} onClick={() => {
+        {model.pending && <div className="actions pending-actions">
+          <button className={model.pending.unknown ? "primary compact" : "compact subtle"} disabled={!!model.busy} onClick={() => void checkOperation()}>Check operation</button>
+          <button className={!model.pending.unknown ? "primary compact" : "compact"} disabled={!!model.busy || !!model.conflict || !model.windowReady || (!model.pending.unknown && !!model.error && staleIntentCodes.has(model.error.code))} onClick={() => {
             const pending = current.current.pending!;
             void execute(pending.intent, pending.done, { safeRetry: true, cancelNavigationOnFailure: pending.cancelNavigationOnFailure });
           }}>Retry same operation</button>
-          {!model.pending.unknown && <button disabled={!!model.busy} onClick={() => update({ pending: null, error: null })}>Keep editing</button>}
+          {!model.pending.unknown && <button className="compact subtle" disabled={!!model.busy} onClick={() => update({ pending: null, error: null })}>Keep editing</button>}
         </div>}
         {model.undo && !model.pending?.unknown && <div className="undo-message" role="status"><span>Task moved to Trash. Any plan reservation remains and still counts until explicitly removed.</span>
           <span className="undo-actions"><button disabled={frozen} onClick={() => {
@@ -777,18 +822,19 @@ export default function App() {
         {!model.page && !model.busy && <button disabled={frozen} onClick={() => void refresh()}>Retry opening tasks</button>}
         <div id="today-capture-slot" className="today-capture-slot" hidden={!captureVisible}
           onKeyDown={e => {
-            if (e.key === "Escape" && !isInlineCapture && !model.capture && model.error?.field !== "title") {
+            if (e.key === "Escape" && !isInlineCapture && !model.capture && !model.captureValidation && model.error?.field !== "title") {
               e.preventDefault(); e.stopPropagation(); setTodayCaptureOpen(false); captureToggle.current?.focus();
             }
           }}>
-          <CaptureBar inputRef={captureInput} composing={composing} value={model.capture} invalid={model.error?.field === "title"}
+          <CaptureBar inputRef={captureInput} composing={composing} value={model.capture} invalid={!!model.captureValidation || model.error?.field === "title"}
+            error={model.captureValidation}
             inputDisabled={!model.page || !model.windowReady || !!model.windowError || (!!model.error && hardStops.has(model.error.code))}
             readOnly={model.busy === "save" || !!acknowledged.current || !!model.pending?.unknown} submitDisabled={frozen || !model.page}
-            onChange={value => { if (model.busy !== "save" && !model.pending?.unknown) update({ capture: value, pending: null, error: null }); }}
+            onChange={value => { if (model.busy !== "save" && !model.pending?.unknown) update({ capture: value, captureValidation: null, pending: null, error: null }); }}
             onPaste={e => {
               const el = e.currentTarget; const next = model.capture.slice(0, el.selectionStart ?? 0) + e.clipboardData.getData("text") + model.capture.slice(el.selectionEnd ?? model.capture.length);
               const code = titleError(next); if (code === "TITLE_CONTROL_CHARACTER" || code === "TITLE_INVALID_UNICODE") {
-                e.preventDefault(); update({ error: safeError({ code, diagnosticId: crypto.randomUUID(), writeOutcome: "notCommitted", field: "title" }, true) });
+                e.preventDefault(); update({ captureValidation: messages[code] });
               }
             }}
             onSubmit={() => submitCapture()} />
@@ -850,8 +896,9 @@ export default function App() {
           })}</ul>
         </section>}
         {model.screen === "groups" && model.catalog && <Groups key={model.componentKey} inShell catalog={model.catalog} frozen={frozen}
+          serverError={model.groupValidation}
           onDirty={otherDirty => update({ otherDirty })} onRemove={removeGroup}
-          onClearPending={() => { if (!current.current.pending?.unknown) update({ pending: null, error: null }); }}
+          onClearPending={() => { if (!current.current.pending?.unknown) update({ pending: null, error: null, groupValidation: null }); }}
           onSave={(kind, id, name, expectedRevision, epoch, done) => void execute({ command: kind === "project" ? "save_project" : "save_tag",
             request: { context: context(epoch), id, name, expectedRevision } }, done)} />}
         {model.screen === "backup" && model.page && <Backup key={model.componentKey} inShell generation={model.page.generation} frozen={frozen && model.busy !== "files"}

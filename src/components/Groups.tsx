@@ -1,10 +1,10 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { Catalog, Group } from "../lib/m2";
 import { normalizeTitle, titleError } from "../lib/title";
 import { Icon } from "./ui/Icon";
 
-export function Groups({ catalog, frozen, inShell = false, onSave, onRemove, onDirty, onClearPending }: {
-  catalog: Catalog; frozen: boolean; inShell?: boolean;
+export function Groups({ catalog, frozen, inShell = false, serverError = null, onSave, onRemove, onDirty, onClearPending }: {
+  catalog: Catalog; frozen: boolean; inShell?: boolean; serverError?: string | null;
   onSave: (kind: "project" | "tag", id: string, name: string, revision: number | null, epoch: string, done: () => void) => void;
   onRemove: (kind: "project" | "tag", group: Group, catalog: Catalog) => void; onDirty: (dirty: boolean) => void;
   onClearPending?: () => void;
@@ -12,6 +12,8 @@ export function Groups({ catalog, frozen, inShell = false, onSave, onRemove, onD
   const [draft, setDraft] = useState<{ kind: "project" | "tag"; id: string; name: string; revision: number | null; epoch: string } | null>(null);
   const [validation, setValidation] = useState("");
   const input = useRef<HTMLInputElement>(null);
+  const shownError = validation || serverError || "";
+  useEffect(() => { if (serverError) input.current?.focus(); }, [serverError]);
   const edit = (next: typeof draft) => {
     onClearPending?.();
     setDraft(next); setValidation("");
@@ -50,12 +52,12 @@ export function Groups({ catalog, frozen, inShell = false, onSave, onRemove, onD
           }}>
             <label htmlFor="group-name">{draft.revision === null ? "New" : "Rename"} {kind} name</label>
             <div className="field-line"><input autoFocus ref={input} id="group-name" dir="auto" value={draft.name} disabled={frozen}
-              aria-invalid={!!validation} aria-describedby={validation ? "group-error" : undefined}
+              aria-invalid={!!shownError} aria-describedby={shownError ? "group-error" : undefined}
               onChange={e => edit({ ...draft, name: e.target.value })} />
               <button className="primary compact" disabled={frozen} type="submit">Save {kind}</button>
               <button className="compact" disabled={frozen} type="button" onClick={() => edit(null)}>Cancel</button></div>
-            <p className="helper">{Array.from(normalizeTitle(draft.name)).length} / {kind === "project" ? 80 : 40} characters. Names are unique under Unicode normalization and case folding.</p>
-            {validation && <p id="group-error" role="alert" className="field-error">{validation}</p>}
+            {shownError && <p id="group-error" role="alert" className="field-error"><Icon name="error" /><span>{shownError}</span></p>}
+            <p className="helper">{Array.from(normalizeTitle(draft.name)).length} / {kind === "project" ? 80 : 40} characters · {kind === "project" ? "Project" : "Tag"} names must be unique.</p>
           </form>}
         </section>;
       })}

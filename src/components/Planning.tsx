@@ -837,9 +837,9 @@ export function Planner(p: M3Props & { date: string; initialTaskId?: string | nu
       </p>}
     </div>
 
-    {validation?.field === "plan-date" && <p id="plan-date-error" role="alert" className="field-error">{validation.message}</p>}
+    {validation?.field === "plan-date" && <p id="plan-date-error" role="alert" className="field-error"><Icon name="error" /><span>{validation.message} Your draft still belongs to {date}.</span></p>}
     {p.submitPlan && <p className="notice planner-banner">This Save also acknowledges the selected review item. Include that item in the plan or explicitly remove its existing reservation; no unrelated task is silently acknowledged.</p>}
-    {dateInput !== date && <p className="notice warning planner-banner">Date navigation has not been applied. This draft and Save still belong to {date}. Choose Review date to switch deliberately.</p>}
+    {dateInput !== date && validation?.field !== "plan-date" && <p className="notice warning planner-banner">Date navigation has not been applied. This draft and Save still belong to {date}. Choose Review date to switch deliberately.</p>}
     {nativeDate && base && nativeDate !== base.localDate && dismissedDate !== nativeDate && <div className="notice warning planner-banner">
       The day changed. {dirty ? `Your unsaved plan is still for ${base.plan.date}.` : `You are viewing the plan for ${base.plan.date}.`}
       <button disabled={disabled} onClick={() => setDismissedDate(nativeDate)}>Keep editing {base.plan.date}</button>
@@ -1011,7 +1011,7 @@ export function Planner(p: M3Props & { date: string; initialTaskId?: string | nu
                 </label>
                 <input id="plan-budget" className="planner-budget-input" inputMode="numeric" value={budget} disabled={disabled}
                   placeholder="—" aria-invalid={!validBudget}
-                  aria-describedby={validation?.field === "plan-budget" ? "plan-budget-error" : undefined}
+                  aria-describedby={!validBudget || validation?.field === "plan-budget" ? "plan-budget-error" : undefined}
                   onChange={e => { setBudget(e.target.value); setValidation(old => old?.field === "plan-budget" ? null : old); }} />
                 <span className="planner-budget-unit">min{validBudget && budgetValue !== null && budgetValue > 0 ? ` (${formatMinutes(budgetValue)})` : ""}</span>
                 <div className="planner-presets" role="group" aria-label="Capacity presets">
@@ -1027,7 +1027,7 @@ export function Planner(p: M3Props & { date: string; initialTaskId?: string | nu
                 </div>
               </div>
             </div>
-            {validation?.field === "plan-budget" && <p id="plan-budget-error" role="alert" className="field-error">{validation.message}</p>}
+            {(!validBudget || validation?.field === "plan-budget") && <p id="plan-budget-error" role="alert" className="field-error"><Icon name="error" /><span>{validation?.field === "plan-budget" ? validation.message : messages.CAPACITY_INVALID}</span></p>}
 
             {activeCapacity && activeCapacity.budgetMinutes !== null && (
               <meter className="capacity-meter" min={0} max={Math.max(activeCapacity.budgetMinutes, activeCapacity.knownMinutes, 1)}
@@ -1126,6 +1126,7 @@ export function Planner(p: M3Props & { date: string; initialTaskId?: string | nu
                     <div className="plan-est-custom">
                       <label htmlFor={`quick-est-${entry.taskId}`} className="sr-only">Estimate in minutes</label>
                       <input id={`quick-est-${entry.taskId}`} inputMode="numeric" value={estimateDraft} disabled={estimateSaving}
+                        aria-invalid={!!estimateError} aria-describedby={estimateError ? `quick-est-err-${entry.taskId}` : undefined}
                         placeholder="Minutes" autoFocus onChange={e => { setEstimateDraft(e.target.value); setEstimateError(""); }} />
                       <span className="planner-budget-unit">min</span>
                       {task.estimateMinutes !== null && <button type="button" className="compact subtle" disabled={estimateSaving} onClick={() => void saveQuickEstimate(entry.taskId, "")}>Clear</button>}
@@ -1133,7 +1134,7 @@ export function Planner(p: M3Props & { date: string; initialTaskId?: string | nu
                         {estimateSaving ? "Saving…" : "Save estimate"}
                       </button>
                     </div>
-                    {estimateError && <p role="alert" className="field-error">{estimateError}</p>}
+                    {estimateError && <p id={`quick-est-err-${entry.taskId}`} role="alert" className="field-error"><Icon name="error" /><span>{estimateError}</span></p>}
                   </div>}
                 </div>
                 <div className="plan-entry-tools">

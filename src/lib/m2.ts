@@ -159,7 +159,7 @@ export function editorError(task: EditableTask): { field: string; message: strin
   if (task.followUpOn && !validDate(task.followUpOn)) return { field: "edit-follow-up", message: messages.DATE_INVALID };
   if (task.estimateMinutes !== null && (!Number.isInteger(task.estimateMinutes) || task.estimateMinutes < 1 || task.estimateMinutes > 1440)) return { field: "edit-estimate", message: messages.ESTIMATE_INVALID };
   const badChild = task.subtasks.find(s => titleError(s.title));
-  if (badChild) return { field: `child-${badChild.id}`, message: "Every checklist item needs a valid single-line title of 1-240 characters." };
+  if (badChild) return { field: `child-${badChild.id}`, message: "Enter a single-line title (1–240 characters) for this checklist item." };
   return null;
 }
 const checklist = (x: unknown): x is ChecklistItem => object(x) && id(x.id) && canonicalTitle(x.title) && typeof x.completed === "boolean";

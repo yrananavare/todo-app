@@ -1058,3 +1058,41 @@ it("compares the saved version with the draft field by field when a save conflic
   expect(conflict.getByText(/Changed fields:/)).toBeInTheDocument();
   expect(conflict.getByRole("button", { name: "Review and reapply draft" })).toBeEnabled();
 });
+
+it("keeps Capture, Group conflict, Task details, and Browse date validation errors inline without global crash banners", async () => {
+  const { input, user } = await start();
+  await user.click(screen.getByRole("button", { name: "Add to Inbox" }));
+  const captureErr = document.getElementById("field-error")!;
+  expect(captureErr).toHaveTextContent("Enter a task title.");
+  expect(document.querySelector(".notice")).not.toBeInTheDocument();
+  expect(screen.queryByText("Technical details")).not.toBeInTheDocument();
+  await user.type(input, "A");
+  expect(document.getElementById("field-error")).not.toBeInTheDocument();
+  await user.clear(input);
+
+  await user.click(screen.getByRole("button", { name: "Filters" }));
+  await user.selectOptions(screen.getByLabelText("Planned date filter"), "on_date");
+  const planned = screen.getByLabelText(/Planned on/);
+  await user.clear(planned);
+  await user.type(planned, "2026-02-30");
+  expect(document.getElementById("planned-filter-error")).toHaveTextContent(/real date in YYYY-MM-DD/i);
+
+  await open(user);
+  const estimate = screen.getByLabelText(/Estimate in whole minutes/);
+  await user.type(estimate, "90m");
+  await user.click(screen.getByRole("button", { name: "Save changes" }));
+  const editorErr = document.getElementById("editor-field-error")!;
+  expect(editorErr).toBeInTheDocument();
+  expect(estimate.nextElementSibling).toBe(editorErr);
+  await user.click(screen.getByRole("button", { name: "Cancel" }));
+  await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Discard changes" }));
+
+  await user.click(screen.getByRole("button", { name: "Manage groups" }));
+  await user.click(screen.getByRole("button", { name: "Create tag" }));
+  await user.type(screen.getByLabelText("New tag name"), "Finance");
+  vi.mocked(m2Api.mutate).mockRejectedValueOnce(failure("NAME_CONFLICT", "notCommitted"));
+  await user.click(screen.getByRole("button", { name: "Save tag" }));
+  await waitFor(() => expect(document.getElementById("group-error")).toHaveTextContent(/Another tag already uses/));
+  expect(document.querySelector(".notice")).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Check operation" })).not.toBeInTheDocument();
+});

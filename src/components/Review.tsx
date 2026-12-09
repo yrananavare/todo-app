@@ -333,7 +333,7 @@ export function Review(p: M3Props & { kind: ReviewKind; date: string; inShell?: 
                 setFollowError(old => { const next = { ...old }; delete next[c.entityId]; return next; });
               }}>Cancel follow-up draft</button>
             </div>
-            {followError[c.entityId] && <p id={`follow-err-${c.entityId}`} role="alert" className="field-error">{followError[c.entityId]}</p>}
+            {followError[c.entityId] && <p id={`follow-err-${c.entityId}`} role="alert" className="field-error"><Icon name="error" /><span>{followError[c.entityId]}</span></p>}
           </form>}
         </li>)}</ul>
         {page.nextCursor && <button className="load-more" disabled={disabled} onClick={() => void load(true)}>Load more review candidates</button>}

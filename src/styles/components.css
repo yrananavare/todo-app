@@ -111,6 +111,75 @@
 .notice button { margin-top: var(--sp-3); }
 .notice details { margin-top: var(--sp-2); font-size: var(--fs-small); }
 
+/* Customer-first calm recovery card for Backup & system/storage errors */
+.notice.calm-notice {
+  display: grid;
+  gap: var(--sp-3);
+  padding: var(--sp-4) var(--sp-5);
+  border: 1px solid var(--line);
+  border-inline-start: 4px solid var(--danger);
+  border-radius: var(--r-3);
+  background: var(--surface);
+  box-shadow: var(--shadow-card);
+  color: var(--text);
+}
+.notice.calm-notice.warning { border-color: var(--line); border-inline-start-color: var(--warning); background: var(--surface); color: var(--text); }
+.notice.calm-notice.has-pending-actions { margin-bottom: 0; border-end-start-radius: 0; border-end-end-radius: 0; border-bottom-color: var(--line); }
+.calm-notice-head { display: flex; align-items: flex-start; gap: var(--sp-3); }
+.calm-notice-icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--r-full);
+  background: var(--danger-subtle);
+  color: var(--danger);
+}
+.notice.calm-notice.warning .calm-notice-icon { background: var(--warning-subtle); color: var(--warning); }
+.calm-notice-icon .icon { width: 16px; height: 16px; vertical-align: baseline; }
+.calm-notice-copy { display: grid; gap: var(--sp-1); min-width: 0; }
+.calm-notice-copy h2, .calm-notice-copy h3 { font-size: var(--fs-title); line-height: var(--lh-title); color: var(--text); }
+.calm-notice-copy p { margin: 0; color: var(--muted); font-size: var(--fs-small); line-height: var(--lh-small); }
+.calm-notice-facts { margin: 0; padding: var(--sp-2) var(--sp-3); border-radius: var(--r-2); background: var(--canvas); color: var(--text); font-size: var(--fs-small); line-height: var(--lh-small); }
+.calm-notice-foot { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: var(--sp-3); padding-top: var(--sp-3); border-top: 1px solid var(--line); }
+.calm-notice-btns { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-3); }
+.calm-notice button { margin-top: 0; }
+.notice.calm-notice .support-details { margin-top: 0; color: var(--muted); font-size: var(--fs-caption); line-height: var(--lh-caption); }
+.support-details summary { cursor: pointer; font-weight: var(--fw-medium); color: var(--muted); user-select: none; }
+.support-details summary:hover { color: var(--text); }
+.support-details-body {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  margin-top: var(--sp-2);
+  padding: var(--sp-2) var(--sp-3);
+  border: 1px solid var(--line);
+  border-radius: var(--r-2);
+  background: var(--canvas);
+  color: var(--muted);
+}
+.support-details-body p { margin: 0; font-family: ui-monospace, Consolas, monospace; font-size: var(--fs-caption); }
+.support-details-body p + p { margin-top: 2px; }
+.support-details-body dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 2px var(--sp-3); margin: 0; }
+.support-details-body dt { margin: 0; font-weight: var(--fw-semibold); color: var(--text); }
+.support-details-body dd { margin: 0; font-family: ui-monospace, Consolas, monospace; overflow-wrap: anywhere; }
+.pending-actions {
+  margin: 0 0 var(--sp-4);
+  padding: var(--sp-3) var(--sp-5);
+  border: 1px solid var(--line);
+  border-top: 0;
+  border-inline-start: 4px solid var(--danger);
+  border-end-start-radius: var(--r-3);
+  border-end-end-radius: var(--r-3);
+  background: var(--surface);
+  box-shadow: var(--shadow-card);
+  gap: var(--sp-3);
+}
+.notice.calm-notice.warning + .pending-actions { border-inline-start-color: var(--warning); }
+
 .empty {
   display: grid;
   justify-items: center;
@@ -149,7 +218,8 @@
 
 /* Shared text and form-layout helpers used across screens. */
 .helper { margin-top: var(--sp-2); color: var(--muted); font-size: var(--fs-small); line-height: var(--lh-small); overflow-wrap: anywhere; }
-.field-error { margin-top: var(--sp-2); color: var(--danger); font-size: var(--fs-small); line-height: var(--lh-small); overflow-wrap: anywhere; }
+.field-error { display: flex; align-items: flex-start; gap: 6px; margin-top: var(--sp-1); color: var(--danger); font-size: var(--fs-small); line-height: var(--lh-small); font-weight: var(--fw-medium); overflow-wrap: anywhere; }
+.field-error > .icon { flex: none; width: 15px; height: 15px; margin-top: 2px; vertical-align: baseline; }
 .warning-text { color: var(--warning); font-weight: var(--fw-semibold); }
 .draft-state { margin: var(--sp-3) 0; color: var(--accent); font-weight: var(--fw-semibold); }
 .field-line, .actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); }
@@ -157,6 +227,7 @@
 .actions { margin-top: var(--sp-3); }
 @media (forced-colors: active) {
   .warning-text, .draft-state, .field-error { color: CanvasText; }
+  .notice.calm-notice, .pending-actions, .support-details-body { border-color: CanvasText; }
 }
 
 /* Motion: one-shot and subtle. base.css turns every animation and transition off under reduced motion,

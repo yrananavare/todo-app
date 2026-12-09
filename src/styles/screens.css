@@ -145,7 +145,7 @@ button.complete-control:hover:not(:disabled):not([aria-disabled="true"]) { backg
   .workspace-grid.has-editor .today { display: block; scroll-padding-block: var(--sp-2); }
   .workspace-grid.has-editor .today { padding-inline-end: var(--sp-2); }
   .workspace-grid.has-editor .browse:has(.section-header) { scroll-padding-block-start: 2.75rem; }
-  .workspace-grid.has-editor .editor { scroll-padding-block-end: 5rem; }
+  .workspace-grid.has-editor .editor { scroll-padding-block-end: 7.5rem; }
 }
 
 /* Task editor */
@@ -172,6 +172,7 @@ button.complete-control:hover:not(:disabled):not([aria-disabled="true"]) { backg
 .editor .tag-options label { display: inline-flex; align-items: center; min-height: var(--control-h); margin: 0 var(--sp-4) 0 0; font-weight: var(--fw-regular); overflow-wrap: anywhere; }
 .checklist { display: grid; gap: var(--sp-3); margin: 0 0 var(--sp-4); padding: 0; list-style: none; }
 .checklist-item { display: grid; grid-template-columns: var(--hit) minmax(0, 1fr) auto; align-items: center; gap: var(--sp-3); }
+.checklist-item > .field-error { grid-column: 2 / -1; margin-top: calc(var(--sp-2) * -1); }
 .check-complete { display: flex; align-items: center; justify-content: center; min-height: var(--hit); margin: 0; }
 .checklist-actions { display: inline-flex; gap: var(--sp-3); } /* Leave room for the compact buttons' 44 px hit areas. */
 @container task-details (max-width: 480px) {

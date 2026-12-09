@@ -50,7 +50,10 @@ export function TaskEditor(p: Props) {
     checklistFocus.current = null;
   }, [p.draft.subtasks]);
   useEffect(() => {
-    if (p.validation) document.getElementById(p.validation.field)?.focus();
+    if (!p.validation) return;
+    document.getElementById(p.validation.field)?.focus();
+    const err = document.getElementById("editor-field-error");
+    if (err && typeof err.scrollIntoView === "function") err.scrollIntoView({ block: "nearest", inline: "nearest" });
   }, [p.validation]);
   useEffect(() => {
     if (wasFrozen.current && !p.frozen && document.activeElement === document.body) {
@@ -130,6 +133,10 @@ export function TaskEditor(p: Props) {
     p.detail.task.workMode === "waiting" ? "clear the blocker and follow-up" : null,
     p.detail.task.plannedOn ? `remove the ${p.detail.task.plannedOn} plan reservation` : null,
   ].filter(Boolean);
+  const inlineFields = new Set(["edit-title", "edit-notes", "edit-reason", "edit-follow-up", "edit-estimate", "edit-due", ...p.draft.subtasks.map(s => `child-${s.id}`)]);
+  const fieldError = (id: string) => p.validation?.field === id
+    ? <p id="editor-field-error" role="alert" className="field-error"><Icon name="error" /><span>{p.validation.message}</span></p>
+    : null;
   return <section className="editor card" aria-labelledby="editor-heading" aria-busy={p.frozen}
     onFocusCapture={e => { if (e.target instanceof HTMLElement) lastFocused.current = e.target; }}>
     <div className="editor-head"><button ref={back} type="button" className="subtle" disabled={p.frozen} onClick={p.onCancel}><Icon name="chevron-left" />Back to tasks</button>
@@ -167,10 +174,12 @@ export function TaskEditor(p: Props) {
         <input id="edit-title" ref={title} dir="auto" value={p.draft.title}
           aria-invalid={p.validation?.field === "edit-title"} aria-describedby={p.validation?.field === "edit-title" ? "editor-field-error" : undefined}
           onChange={e => change({ title: e.target.value })} />
+        {fieldError("edit-title")}
         <label htmlFor="edit-notes">Notes (plain text)</label>
         <textarea id="edit-notes" dir="auto" rows={5} value={p.draft.notes}
           aria-invalid={p.validation?.field === "edit-notes"} aria-describedby={p.validation?.field === "edit-notes" ? "editor-field-error" : undefined}
           onChange={e => change({ notes: e.target.value })} />
+        {fieldError("edit-notes")}
         <p className={notesLength > 10000 ? "helper over" : "helper"}>{notesLength} / 10,000 characters. Tabs and newlines are preserved.</p>
         <h3 className="editor-section">Status and priority</h3>
         <div className="form-grid">
@@ -192,12 +201,14 @@ export function TaskEditor(p: Props) {
           <label htmlFor="edit-reason">Blocking reason (required, plain text)</label>
           <textarea id="edit-reason" dir="auto" rows={3} value={p.draft.waitingReason ?? ""} aria-invalid={p.validation?.field === "edit-reason"}
             aria-describedby={p.validation?.field === "edit-reason" ? "editor-field-error" : undefined} onChange={e => change({ waitingReason: e.target.value })} />
+          {fieldError("edit-reason")}
           <p className={reasonLength > 1000 ? "helper over" : "helper"}>{reasonLength} / 1,000 characters.</p>
           <label htmlFor="edit-follow-up">Follow-up (YYYY-MM-DD, not a deadline or reminder)</label><div className="field-line">
             <input id="edit-follow-up" value={p.draft.followUpOn ?? ""} inputMode="numeric" placeholder="YYYY-MM-DD"
               aria-invalid={p.validation?.field === "edit-follow-up"} aria-describedby={p.validation?.field === "edit-follow-up" ? "editor-field-error" : undefined}
               onChange={e => change({ followUpOn: e.target.value || null })} />
             <button type="button" className="compact" onClick={() => change({ followUpOn: null })}>Clear follow-up</button></div>
+          {fieldError("edit-follow-up")}
           <p className="helper">Waiting retains Todo/In progress. Started waiting work remains in global WIP.</p>
           {(p.draft.status === "done" || p.detail.task.archivedAt || p.detail.task.trashedAt) && <p className="helper">These blocking details and follow-up are historical while the task is completed or unavailable; they are not active reminders.</p>}
         </>}
@@ -216,6 +227,7 @@ export function TaskEditor(p: Props) {
             if (p.onEstimateText) p.onEstimateText(raw);
             else change({ estimateMinutes: raw === "" ? null : /^\d+$/.test(raw) ? Number(raw) : Number.NaN });
           }} />
+        {fieldError("edit-estimate")}
         <p className="helper">Estimate covers the whole task, not an additional sum of checklist items. Changes recalculate its current reservation, even in a past plan.</p>
         <label htmlFor="edit-due">Deadline (YYYY-MM-DD, date only)</label>
         <div className="field-line"><input id="edit-due" type="text" inputMode="numeric" placeholder="YYYY-MM-DD"
@@ -223,6 +235,7 @@ export function TaskEditor(p: Props) {
           aria-describedby={p.validation?.field === "edit-due" ? "editor-field-error" : undefined}
           onChange={e => change({ dueOn: e.target.value || null })} />
           <button type="button" className="compact" onClick={() => change({ dueOn: null })}>Clear date</button></div>
+        {fieldError("edit-due")}
         <DateShortcuts field="Deadline" today={p.today} onPick={iso => change({ dueOn: iso })} />
         {p.draft.dueOn && validDate(p.draft.dueOn) && <p className="helper">{deadlineLabel(p.draft.dueOn, p.today,
           p.detail.task.status !== "done" && !p.detail.task.archivedAt && !p.detail.task.trashedAt, uiLocale).text}</p>}
@@ -255,6 +268,7 @@ export function TaskEditor(p: Props) {
                 checklistFocus.current = (p.draft.subtasks[i + 1] ?? p.draft.subtasks[i - 1])?.id ?? "add";
                 change({ subtasks: p.draft.subtasks.filter(v => v.id !== s.id) });
               }}><Icon name="close" /></button></div>
+            {fieldError(`child-${s.id}`)}
           </li>)}</ol>
           <button type="button" ref={addItem} className="compact" onClick={() => {
             const id = crypto.randomUUID(); checklistFocus.current = id;
@@ -263,7 +277,7 @@ export function TaskEditor(p: Props) {
           }}>Add checklist item</button>
         </fieldset>
       </fieldset>
-      {p.validation && <p id="editor-field-error" role="alert" className="field-error">{p.validation.message}</p>}
+      {p.validation && !inlineFields.has(p.validation.field) && <p id="editor-field-error" role="alert" className="field-error"><Icon name="error" /><span>{p.validation.message}</span></p>}
       {!p.detail.task.trashedAt && <div className="actions editor-actions"><button className="primary" type="submit" disabled={p.frozen || !!p.conflict}>Save changes</button>
         <button type="button" disabled={p.frozen} onClick={p.onCancel}>Cancel</button></div>}
     </form>

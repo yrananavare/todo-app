@@ -46,6 +46,7 @@ export function Backup(p: Props) {
   const [copies, setCopies] = useState<Recovery[] | null>(null);
   const [status, setStatus] = useState("");
   const [error, setError] = useState<AppError | null>(null);
+  const [copiedError, setCopiedError] = useState(false);
   const [working, setWorking] = useState(false);
   const active = useRef(true);
   const sequence = useRef(0);
@@ -128,10 +129,42 @@ export function Backup(p: Props) {
     <h2 id="backup-heading" className={p.inShell ? "sr-only" : undefined}>Backup &amp; restore</h2>
     {working && <p role="status" className="backup-working">Preparing and validating the selected backup...</p>}
     {status && <p role="status" className="backup-result">{status}</p>}
-    {error && <div role="alert" className="notice"><p>{messages[error.code]}</p><p>Code: {error.code} · Diagnostic ID: {error.diagnosticId}</p>
-      {error.field && <p>Field: {error.field}</p>}
-      {error.jsonPointer !== undefined && <p>JSON path: {error.jsonPointer || "(document)"}</p>}
-      {!!error.additionalIssues && <p>{error.additionalIssues} additional validation issues.</p>}</div>}
+    {error && <div role="alert" className="notice calm-notice">
+      <div className="calm-notice-head">
+        <span className="calm-notice-icon" aria-hidden="true"><Icon name="error" /></span>
+        <div className="calm-notice-copy">
+          <h3>{messages[error.code]}</h3>
+          <p>Nothing was imported and your current tasks weren't changed.</p>
+        </div>
+      </div>
+      {(error.field || !!error.additionalIssues) && <p className="calm-notice-facts">
+        Found <strong>{1 + (error.additionalIssues ?? 0)}</strong> {error.additionalIssues ? "validation issues" : "validation issue"} in this file.
+      </p>}
+      <div className="calm-notice-foot">
+        <div className="calm-notice-btns">
+          <button type="button" className="primary compact" disabled={disabled} onClick={() => choose()}>Choose another backup</button>
+          <button type="button" className="compact subtle" disabled={disabled} onClick={() => { setError(null); setCopiedError(false); }}>Dismiss</button>
+        </div>
+        <details className="support-details">
+          <summary>Support details</summary>
+          <div className="support-details-body">
+            <div>
+              <p>Code: {error.code} · Diagnostic ID: {error.diagnosticId}</p>
+              {error.field && <p>Field: {error.field}</p>}
+              {error.jsonPointer !== undefined && <p>JSON path: {error.jsonPointer || "(document)"}</p>}
+              {!!error.additionalIssues && <p>{error.additionalIssues} additional validation issues.</p>}
+            </div>
+            <button type="button" className="compact subtle" onClick={() => {
+              const lines = [`Code: ${error.code}`, `Diagnostic ID: ${error.diagnosticId}`,
+                error.field ? `Field: ${error.field}` : null,
+                error.jsonPointer !== undefined ? `JSON path: ${error.jsonPointer || "(document)"}` : null,
+                error.additionalIssues ? `Additional issues: ${error.additionalIssues}` : null].filter(Boolean).join("\n");
+              void navigator.clipboard?.writeText(lines).then(() => { setCopiedError(true); window.setTimeout(() => setCopiedError(false), 2000); }).catch(() => {});
+            }}><Icon name={copiedError ? "check" : "copy"} />{copiedError ? "Copied" : "Copy"}</button>
+          </div>
+        </details>
+      </div>
+    </div>}
     <div className="backup-grid">
       <section className="card backup-portable" aria-label="Portable backup">
         <div className="list-heading">
@@ -293,7 +326,8 @@ function PlanConflictEditor({ local, incoming, titles, disabled, onResolve }: {
     e.preventDefault();
     if (budget !== "" && (!/^\d+$/.test(budget) || Number(budget) > 1440)) { setError("Capacity must be blank or 0–1,440 whole minutes."); return; }
     onResolve({ date: local.date, budgetMinutes: budget === "" ? null : Number(budget), entries });
-  }}><label>Resulting capacity<input disabled={disabled} inputMode="numeric" value={budget} onChange={e => setBudget(e.target.value)} /></label>
+  }}><label>Resulting capacity<input disabled={disabled} inputMode="numeric" value={budget} aria-invalid={!!error} onChange={e => { setBudget(e.target.value); setError(""); }} /></label>
+    {error && <p role="alert" className="field-error"><Icon name="error" /><span>{error}</span></p>}
     <ol className="plan-edit-list">{entries.map((entry, i) => <li key={entry.taskId}><bdi>{title(entry.taskId)}</bdi><label><input disabled={disabled} type="checkbox" checked={entry.focus}
       onChange={e => setEntries(entries.map(v => v.taskId === entry.taskId ? { ...v, focus: e.target.checked } : v))} />Focus</label>
       <button type="button" disabled={disabled || i === 0} aria-label={`Move up: ${title(entry.taskId)}`} onClick={() => { const next = [...entries]; [next[i - 1], next[i]] = [next[i], next[i - 1]]; setEntries(next); }}>Move up</button>
@@ -301,6 +335,6 @@ function PlanConflictEditor({ local, incoming, titles, disabled, onResolve }: {
       <button type="button" disabled={disabled} aria-label={`Remove reservation: ${title(entry.taskId)}`} onClick={() => setEntries(entries.filter(v => v.taskId !== entry.taskId))}>Remove reservation</button></li>)}</ol>
     {[...local.entries, ...incoming.entries].filter((e, i, all) => all.findIndex(v => v.taskId === e.taskId) === i && !entries.some(v => v.taskId === e.taskId)).map(e =>
       <button type="button" disabled={disabled} key={e.taskId} onClick={() => setEntries([...entries, e])}>Add reservation: {title(e.taskId)}</button>)}
-    {error && <p role="alert">{error}</p>}<button disabled={disabled}>Use this explicitly edited plan</button>
+    <button disabled={disabled}>Use this explicitly edited plan</button>
   </form></details>;
 }

@@ -7,6 +7,7 @@ type Props = {
   composing: RefObject<boolean>;
   value: string;
   invalid: boolean;
+  error?: string | null;
   inputDisabled: boolean;
   readOnly: boolean;
   submitDisabled: boolean;
@@ -15,15 +16,17 @@ type Props = {
   onSubmit: () => void;
 };
 
-/** One-line capture bar. The hint is always linked by aria-describedby and revealed on focus or while a draft exists. */
-export function CaptureBar({ inputRef, composing, value, invalid, inputDisabled, readOnly, submitDisabled, onChange, onPaste, onSubmit }: Props) {
+/** One-line capture bar. Inline validation replaces the passive hint smoothly with zero layout shift. */
+export function CaptureBar({ inputRef, composing, value, invalid, error, inputDisabled, readOnly, submitDisabled, onChange, onPaste, onSubmit }: Props) {
   const count = Array.from(normalizeTitle(value)).length;
-  return <form className={value ? "capture has-text" : "capture"} onSubmit={e => { e.preventDefault(); onSubmit(); }}>
+  const hasError = !!error || invalid;
+  const describedBy = error ? "field-error capture-hint" : "capture-hint";
+  return <form className={`capture${value ? " has-text" : ""}${hasError ? " has-error" : ""}`} onSubmit={e => { e.preventDefault(); onSubmit(); }}>
     <label className="sr-only" htmlFor="task-title">Add to Inbox</label>
     <div className="capture-line input-shell">
       <Icon name="plus" />
-      <input id="task-title" ref={inputRef} dir="auto" value={value} placeholder="What do you need to do?" aria-describedby="capture-hint"
-        aria-invalid={invalid} disabled={inputDisabled} readOnly={readOnly} autoComplete="off"
+      <input id="task-title" ref={inputRef} dir="auto" value={value} placeholder="What do you need to do?" aria-describedby={describedBy}
+        aria-invalid={hasError} disabled={inputDisabled} readOnly={readOnly} autoComplete="off"
         onChange={e => onChange(e.target.value)}
         onCompositionStart={() => { composing.current = true; }} onCompositionEnd={() => { composing.current = false; }}
         onKeyDown={e => { if (e.key === "Enter" && (e.nativeEvent.isComposing || composing.current || e.keyCode === 229)) e.preventDefault(); }}
@@ -31,7 +34,8 @@ export function CaptureBar({ inputRef, composing, value, invalid, inputDisabled,
       <button className="primary" type="submit" disabled={submitDisabled}>Add{" "}<span className="sr-only">to Inbox</span></button>
     </div>
     <div className="capture-meta">
-      <p className="capture-hint" id="capture-hint">Only saved changes persist. Capture never automatically adds work to a day plan.</p>
+      {error && <p id="field-error" role="alert" className="field-error capture-error"><Icon name="error" /><span>{error}</span></p>}
+      <p className={error ? "capture-hint sr-only" : "capture-hint"} id="capture-hint">Only saved changes persist. Capture never automatically adds work to a day plan.</p>
       <span id="counter" className={count > 240 ? "counter over" : "counter"}>{count} / 240</span>
     </div>
   </form>;
